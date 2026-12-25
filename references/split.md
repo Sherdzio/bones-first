@@ -34,10 +34,13 @@ Do not cut when a part would have to guess what another one decides, or when han
 | `assumes` | What it takes for granted. The critic compares these lists: here hidden links show up |
 | `uses` | Things that are not files and cannot be shared: a database, a port, a device. Never used twice at the same time |
 | `check` | Shows that this task is done, without tasks it does not need. `expect`, `must_fail` and `timeout` work as for criteria |
+| `replaces` | Tasks whose result this one may correct, for example a second reader who undoes wrong repairs of the first. When it is done, its check counts instead of theirs |
 | `own_lead` | `true` for a task that is still too large: its worker cuts again |
 
 4. Give the layer a criterion that tests **all parts together**. Tasks prove the parts, only this proves the whole.
 5. `bones.py status` shows the waves and the longest chain. More agents do not shorten that chain, a format settled earlier does.
+
+**Searching, checking, reading a lot?** One agent overlooks things, and no command can show what is missing. Plan a second wave: fresh readers for the same material who first look themselves and only then compare (`needs` and `replaces` the first).
 
 ## When two tasks may run at the same time
 

@@ -461,6 +461,11 @@ def tasks_of(x):
     return ts if isinstance(ts, list) else []
 
 
+def replaced(ts):
+    """Tasks whose result a later task may correct: once that one is done, its check counts instead."""
+    return {n for t in ts for n in t.get("replaces", [])}
+
+
 def touch_of(x):
     return x.get("touch", []) + [p for t in tasks_of(x) for p in t.get("writes", [])]
 
@@ -594,7 +599,7 @@ def check_problems(k, cid):
 
 
 CARD = {"id", "goal", "needs", "reads", "writes", "gives", "assumes", "uses", "check", "expect", "must_fail", "timeout",
-        "own_lead", "name", "note"}
+        "own_lead", "replaces", "name", "note"}
 RESERVED = {"lead", "all", "con", "prn", "aux", "nul"}
 
 
@@ -615,7 +620,7 @@ def task_problems(x, seen):
             e.append(f"{tid}: unknown field {', '.join(sorted(set(t) - CARD))} (known: {', '.join(sorted(CARD))})")
         if not text(t.get("goal"), 15):
             e.append(f"{tid}: goal: what is true when this task is done")
-        for k in ("reads", "writes", "needs", "uses", "assumes"):
+        for k in ("reads", "writes", "needs", "uses", "assumes", "replaces"):
             if not str_list(t.get(k, [])):
                 e.append(f"{tid}: {k} must be a list of texts")
         if not t.get("writes"):
@@ -637,6 +642,8 @@ def task_problems(x, seen):
         return e
     ids = {t["id"] for t in ts}
     e += [f"{t['id']}: needs unknown task {n}" for t in ts for n in t.get("needs", []) if n not in ids]
+    e += [f"{t['id']}: replaces {n}, so {n} has to be in needs" for t in ts for n in t.get("replaces", [])
+          if n not in t.get("needs", [])]
     if e:
         return e
     try:
@@ -1133,7 +1140,7 @@ def evaluate(root, s, c, upto, final=False):
         for x in todo:
             if s["closed"].get(x["id"], {}).get("how") == "accepted by user":
                 continue
-            for k in [{**t, "text": t["goal"]} for t in tasks_of(x)] + x["criteria"]:
+            for k in [{**t, "text": t["goal"]} for t in tasks_of(x) if t["id"] not in replaced(tasks_of(x))] + x["criteria"]:
                 if k.get("check"):
                     r = run_criterion(k, root)
                     results.append(r)
@@ -2566,7 +2573,8 @@ def finish_task(root, tid, kept=""):
                     with contextlib.suppress(OSError):
                         os.removedirs(os.path.dirname(dst))
             linked = {k for k, up in taskgraph.ancestors(ts).items() if tid in up}
-            others = [k for k in ts if k["id"] != tid and s["tasks"].get(k["id"], {}).get("state") == "done"]
+            done = [k for k in ts if k["id"] == tid or s["tasks"].get(k["id"], {}).get("state") == "done"]
+            others = [k for k in done if k["id"] != tid and k["id"] not in replaced(done)]
             for i, k in enumerate([t] + sorted(others, key=lambda k: k["id"] not in linked)):
                 if i and (busy & set(k.get("uses", [])) or k["id"] not in linked and time.time() - t0 > MERGE_BUDGET):
                     later += 1

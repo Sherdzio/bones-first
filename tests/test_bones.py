@@ -1168,6 +1168,22 @@ class Tasks(Case):
         self.assertIn("new version of parts/rates.py", self.ok("task", "sync", "T2"))
         self.ok("task", "done", "T2")
 
+    def test_second_reader_may_correct_the_first(self):
+        first = card("T1", check=self.py("import parts.t1 as p; assert p.value() == 1"))
+        second = card("U1", needs=["T1"], writes=["parts/t1.py"], check=self.py("import parts.t1 as p; assert p.value() == 2"))
+        self.go(first, card("T2"), {**second, "replaces": ["T1"]})
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start", "U1")
+        self.work("U1", "def value():\n    return 2\n", "parts/t1.py")
+        self.ok("task", "done", "U1")
+        self.work("T2")
+        self.ok("task", "done", "T2")
+        self.ok("check")
+        self.put(".bones/contract.json", self.cut(first, {**second, "needs": [], "replaces": ["T1"]}))
+        self.assertIn("T1 has to be in needs", "\n".join(bones.contract_problems(json.loads(self.get(".bones/contract.json")))))
+
     def test_shared_resource_is_never_used_twice(self):
         self.go(card("T1", uses=["db"]), card("T2", uses=["db"]), card("T3"))
         self.ok("task", "start")

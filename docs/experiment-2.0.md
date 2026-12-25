@@ -1,6 +1,6 @@
 # Does it help? What we measured for 2.0
 
-December 2026, Claude Sonnet 5.6 with medium effort in every role. One run per cell, so these are observations, not statistics. The author of the skill also built the tasks.
+December 2026, Claude Sonnet 5.6 with medium effort, with one exception: in the complete library run the lead was Claude Opus 5.6, the same agent that had built the task and knew the answers. That run is therefore not a fair comparison with the others. One run per cell, so these are observations, not statistics. The author of the skill also built the tasks.
 
 ## Tasks that fit into one agent
 
@@ -40,7 +40,7 @@ A real library of 17,000 lines in 29 files. A program had changed 34 single line
 | B: one agent, five more passes | 32 | 0 | 4 | 16 min |
 | Planned with the skill, then carried out by one agent | 33 | 0 | 2 | 6.3 min |
 | Skill, first wave: 10 workers side by side | 33 | **2** | 2 | 2.7 min for the wave |
-| Skill, complete: second wave of 10 fresh readers, critic, verifier | 33 | 0 | 2 | about 18 min in all |
+| Skill, complete (lead: Opus, knew the answers): second wave of 10 fresh readers, critic, verifier | 33 | 0 | 2 | about 18 min in all |
 
 - The difference is small: one or two of 34. With one run each it could be chance.
 - The second wave found nothing new, but took back both wrong repairs of the first.

@@ -1,0 +1,33 @@
+# You work on one task: TASK
+
+Others work on other tasks of the same project right now. You cannot see their unfinished work, and they cannot see yours.
+
+- Work **only in your copy** (`your_copy` below). Never change the project outside it.
+- Change only what matches `writes` in your card. Read whatever you need.
+- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
+- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
+- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+
+Talk only when it matters to others. Be exact: what was, what is now, what you need.
+
+```
+BONES tell TASK assumption "..."   you take something for granted that is not written down
+BONES tell TASK change "..."       something others rely on is different from what was agreed
+BONES tell TASK question "..."     you cannot decide it alone and it matters to others
+BONES inbox TASK                   messages for you and answers to you
+BONES reply N TASK "..."           what a message means for your work
+```
+
+Do not wait for an answer if you can go on with a sensible assumption. Send that assumption instead.
+
+When you are ready:
+
+```
+BONES task done TASK
+```
+
+It runs your check, merges your work and tests it together with the others. If it is refused, do what `NEXT:` says. After three failures stop and report: the cause is probably outside your task.
+
+If your context is getting full (about 60%): `BONES task handover TASK --note "what is done, what is missing, what I learned"`, then end.
+
+End with at most five lines: what exists now, what you assumed, what you are not sure about, what you noticed outside your task.

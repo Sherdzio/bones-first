@@ -1,10 +1,10 @@
 ---
 name: bones-first
-description: Keeps an agent honest on any multi-step task - code, research, writing, planning, operations. A small script enforces the order big picture first, details later, and lets nothing count as done without proof. It demands a contract, an independent critic before the work, automatic checks, an independent verifier after it, and a proven cause after three failed attempts. Use when a task has several steps, when quality matters more than speed, when work must be verified, when an agent skips steps, polishes details too early, goes in circles or says "done" without evidence. Not for one-line answers or trivial edits.
+description: Keeps an agent honest on any multi-step task - code, research, writing, planning, operations. Sharpens a rough request, puts the big picture before the details, cuts large work into tasks that agents do in parallel without collisions, and lets nothing count as done without proof. A small script enforces it: an independent critic before the work, checks, an independent verifier after it, a proven cause after three failures. Use when a task has several steps or is too large for one agent, when quality matters more than speed, when work must be verified, when an agent skips steps, polishes details too early, goes in circles or says "done" without evidence. Not for one-line answers or trivial edits.
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "1.2.0"
+  version: "2.0.0"
 ---
 
 # bones-first
@@ -25,7 +25,7 @@ Below, `bones.py` stands for that full command. Run it in the project folder. Us
 |---|---|
 | A question, a one-line edit | do not use this skill |
 | One result, at most 3 files | `bones.py init --size small ...` (one layer, no reviewer) |
-| Anything else | `bones.py init --kind general\|code\|research --goal "..."` |
+| Anything else | `bones.py init --kind general\|code\|research --request "the user's own words, complete"` |
 
 `code` adds a conflict check and a check that must fail. `research` adds sources for every fact. You need nothing else from the reference files unless `NEXT:` or this page points to them.
 
@@ -41,7 +41,11 @@ A role with its own command: `bones.py ask critic|worker|verifier|diagnose` send
 
 ## 1. Plan: `.bones/contract.json`
 
-`init` writes a template with five layers. Keep the order, replace every TODO and **drop what you do not need**: two or three layers are enough for a one-page result, and every layer costs a round of proof.
+The user gives a vision. Understanding it, planning and splitting are **your** job: never tell the user to phrase it better, to use a command or to ask for agents.
+
+**Sharpen first.** Fill in `sharpened`: what the user really wants, what an expert would add, what would prove it. Deeper, not bigger; ideas beyond the request go into `proposals`. Tell the user in two or three sentences what you understood and go on. How: [references/request.md](references/request.md).
+
+**Then the layers.** `init` writes a template with five. Keep the order, replace every TODO and **drop what you do not need**: two or three layers are enough for a one-page result, and every layer costs a round of proof.
 
 | Scale | Layer | Question it answers |
 |---|---|---|
@@ -61,6 +65,8 @@ Words such as "good" or "works properly" are refused. Write what one would see o
 Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it.
 Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
 
+**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions and work too large for one agent; the critic looks for hidden links. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+
 ## 2. Critic, conflicts, lock
 
 - `bones.py brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones.py critic FILE`.
@@ -69,6 +75,7 @@ Put questions for the user into `questions`. `answered` means the user or the ma
 
 ## 3. Work, one layer at a time
 
+- If the layer has tasks: `bones.py tasks` and do what `NEXT:` says. Start all ready workers **at the same time**, each as a fresh subagent with the one-line prompt that is printed. Do not do their work and do not read their files before they are merged. No subagents available? Then do the tasks yourself, one after another, with the same commands.
 - Do only the current layer. Work on a later one is refused as `out of order`.
 - Change only files in `in_scope`. For anything else you notice: `bones.py note "..."`.
 - `bones.py check --dry` rehearses for free. `bones.py check` counts as an attempt.
@@ -111,6 +118,8 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 
 `bones.py run COMMAND` keeps the full output in a file and shows only the telling lines. Search the rest with `bones.py out N --grep WORD`. Do many small steps in one script and print only the result. More: [references/tokens.md](references/tokens.md).
 
+A fresh subagent that can run commands needs no pasted brief: tell it to run `bones.py --root PROJECT brief critic` (or `brief verifier --only L3.1`) and to do what it says.
+
 ## Several agents
 
-Use them for **independence** (critic, verifier) and for parts that truly do not touch each other. Do not split one piece of work into a chain of job titles: every handover loses context. Roles and limits: [references/structure.md](references/structure.md).
+Use them for **independence** (critic, verifier) and for **tasks** that do not wait for each other. The structure follows from the work, not from job titles. Roles and limits: [references/structure.md](references/structure.md).

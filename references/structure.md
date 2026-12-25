@@ -16,13 +16,15 @@ With one agent, lead and worker are the same. Critic and verifier are always a f
 
 ## How many workers
 
-More agents are not automatically better. In a [study of 180 configurations](https://arxiv.org/html/2512.08296v1), a coordinated team was much better on work that splits into parallel parts, and every team was worse on work that builds step by step. Agents without a coordinator multiplied errors the most.
+As many as there are pieces that do not wait for each other. The structure is not chosen from a list of job titles, it follows from the work:
 
-So:
-- one worker per layer is the default,
-- several workers only for parts that share no files and no open decision,
-- they all report to the lead, never to each other,
-- no chain planner -> programmer -> tester -> reviewer for the same piece of work.
+- small task: one agent,
+- several independent pieces: one worker each, at the same time ([split.md](split.md)),
+- a piece that is itself too large: its worker becomes a lead and cuts again.
+
+More agents are not automatically better. In a [study of 180 configurations](https://arxiv.org/html/2512.08296v1), a coordinated team was much better on work that splits into parallel parts, and every team was worse on work that builds step by step. So the cut decides, not the number. No chain planner -> programmer -> tester -> reviewer for the same piece of work: every handover loses context.
+
+Verifiers work side by side too: `bones.py brief verifier --only L3.1,L3.2`.
 
 ## What the gate cannot do
 

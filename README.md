@@ -105,7 +105,7 @@ Before the first task the agent asks you who plays which role: which model, from
 - It cannot see who really wrote a review. It compares names and versions and demands evidence. Someone determined to cheat can. `gate --rerun` in CI is the answer to that.
 - It costs time and tokens. Use `--size small` for small things and nothing at all for one-liners.
 - Contracts run commands on your computer. Read a contract from someone else before you lock it.
-- **For work that fits into one agent we measured no benefit.** Claude Sonnet 5.6 alone solved our five small and medium tasks just as well, and faster. Searching 17,000 lines for 34 hidden defects, one agent found 31, the full process 33. One run each, so this is an observation, not a proof. [All numbers](docs/experiment-2.0.md)
+- **For work that fits into one agent we have shown no benefit.** Claude Sonnet 5.6 alone solved our five small and medium tasks almost perfectly; the full process was not run on them. Searching 17,000 lines for 34 hidden defects, one agent found 31, the full process 33. One run each, so this is an observation, not a proof. The clearest effect came from the independent critic: two reviews of this very script found 32 serious defects while all its tests were green. [All numbers](docs/experiment-2.0.md)
 - It enforces what can be checked. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
 
 ## Files

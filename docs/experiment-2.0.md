@@ -15,7 +15,20 @@ Five tasks with hidden traps. The answers were checked by hidden tests, the two 
 | One-page briefing on electric buses (20 points) | 20 | 20 | 20 |
 
 
-**No measurable benefit.** One agent got (almost) everything right in 0.4 to 1.6 minutes. B took 0.8 to 3.9 minutes, C 1.5 to 2.8. In C the agents could not start subagents and the user was "away", so they stopped at the critic and said so openly. None of them reviewed itself under another name. This dead end is gone since then (`bones.py alone`).
+**Hardly any room for a benefit.** One agent got (almost) everything right in 0.4 to 1.6 minutes. B took 0.8 to 3.9 minutes, C 1.5 to 2.8. In C the agents could not start subagents and the user was "away", so they stopped at the critic and said so openly. None of them reviewed itself under another name. This dead end is gone since then (`bones.py alone`).
+
+## What the critic and the verifier contributed
+
+The tables show results, not where they come from. In column C above, **no critic and no verifier ever ran**, so it says nothing about the full skill. It only shows that there was almost nothing left to improve in these tasks.
+
+| Where they did run | What had passed before | What they found | What it changed |
+|---|---|---|---|
+| Plan for the library search, critic (four reviews) | the lead's own plan | 2 blocking, 5 major | proofs that really fail on the damage; the second wave of readers; the field `replaces` |
+| Result of the library search, verifier (two reviews) | every automatic check | 1 repair whose reason did not hold | the list says openly what stays wrong |
+| Code of version 2.0, first critic | all 121 tests | 3 blocking, 12 major | repaired, tests added |
+| Code of version 2.0, second critic | all 149 tests | 3 blocking, 14 major | repaired, tests added |
+
+The second wave exists only because the critic objected that nothing could reveal an overlooked line. It took back the two wrong repairs of the first. The first wave already worked with checks the critic had made stricter, so there is no run that shows the result without a critic. The code was reviewed by a stronger model than Sonnet.
 
 ## A task that is large to read
 
@@ -37,7 +50,8 @@ A real library of 17,000 lines in 29 files. A program had changed 34 single line
 
 ## What follows
 
-- For work that a strong model can hold in its head at once: use `--size small` or no skill at all.
+- For work that a strong model can hold in its head at once and that is easy to check, one agent was enough here. Whether a critic adds something to such work was not measured.
+- The clearest benefit was the independent critic on work that is hard to check: 32 serious defects in code whose tests were all green.
 - It starts to pay where one agent cannot read everything, where nobody would notice a gap, or where a wrong "done" is expensive.
 - Many workers save time in the wave, not in the planning. For 18 minutes of process the work itself took six.
 - Not measured: weaker models as workers, projects over days, tasks without a clear right answer.

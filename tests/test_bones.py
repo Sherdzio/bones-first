@@ -1663,6 +1663,41 @@ for _name in [n for n in dir(Tasks) if n.startswith("test_") and n not in vars(S
     setattr(Spawn, _name, None)  # only the helpers are inherited
 
 
+class Alone(Case):
+    """No subagents, no user: neither a dead end nor a false "done"."""
+
+    def test_unreviewed_work_is_never_passed_silently(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.contract())
+        self.conflicts()
+        self.no("must not be the worker", "critic", self.review(by="worker"))
+        self.no("say what you tried", "alone", "--why", "lazy")
+        self.ok("alone", "--why", "there is no tool for subagents here and the user does not answer")
+        self.ok("critic", self.review(by="worker"))
+        self.ok("lock")
+        self.ok("check")
+        self.put("docs/guide.md", "An empty list gives 0.\n")
+        self.ok("verdict", self.verdict(by="worker"))
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("NOT independently reviewed", self.ok("status"))
+        self.no("nobody except the worker", "gate")
+        self.assertIn("NOBODY except the worker", self.get(".bones/REPORT.md"))
+        self.ok("decide", "--choice", "accept", "--quote", "fine, I looked at it")
+        self.ok("gate")
+        self.assertIn("accepted by the user", self.get(".bones/REPORT.md"))
+
+    def test_not_when_a_reviewer_can_be_asked(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g")
+        self.roles(critic={"name": "thinker", "command": "think"}, worker={"name": "w1"}, verifier={"name": "v1"})
+        self.no("critic has a command of its own", "alone", "--why", "I would rather review this myself today")
+
+    def test_pause_is_visible(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g")
+        self.ok("pause", "--waiting-for", "a reviewer from the user")
+        self.assertIn("paused, waiting for: a reviewer", self.ok("status"))
+
+
 class Request(Case):
     def test_request_is_needed_and_kept(self):
         self.no("the user's request is missing", "init", "--goal", "g")

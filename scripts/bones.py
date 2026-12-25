@@ -292,7 +292,7 @@ def replay(log):
          "verdicts": {}, "rounds": {}, "analyses": {}, "diagnose": None, "escalated": None, "swings": 0, "reached": set(),
          "paused": None, "done": None, "stopped": None,
          "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {},
-         "synced": {}, "lock_hash": None, "repair": None,
+         "alone": None, "unreviewed_ok": None, "synced": {}, "lock_hash": None, "repair": None,
          "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": []}
 
     def rest(layer):  # a new search or decision gives the tasks of the layer new attempts
@@ -396,7 +396,9 @@ def replay(log):
                 s["rounds"].pop(lid, None)
                 s["analyses"].pop(lid, None)
                 rest(lid)
-            if d["choice"] == "stop":
+            if d.get("unreviewed"):
+                s["unreviewed_ok"] = d["quote"]
+            elif d["choice"] == "stop":
                 s["stopped"] = d
             elif lid and d["choice"] == "accept":
                 s["closed"][lid] = {"how": "accepted by user", "quote": d["quote"]}
@@ -407,6 +409,8 @@ def replay(log):
                                      "conflicts": {}}
         elif t == "task_sync" and x:
             x.update(base=d["base"], since=e["n"], conflicts={**x.get("conflicts", {}), **d.get("conflicts", {})})
+        elif t == "alone":
+            s["alone"] = d["why"]
         elif t == "synced":
             s["synced"].update(d["files"])
         elif t == "task_fail" and x:
@@ -463,10 +467,10 @@ def touch_of(x):
 
 def load(root):
     if not root:
-        raise Stop(["no .bones folder here"], "bones.py init --goal \"...\" --kind general|code|research")
+        raise Stop(["no .bones folder here"], "bones.py init --request \"the user's own words\" --kind general|code|research")
     log = load_log(root)
     if not log:
-        raise Stop(["the log is empty"], "bones.py init --goal \"...\" --kind general|code|research")
+        raise Stop(["the log is empty"], "bones.py init --request \"the user's own words\" --kind general|code|research")
     c = read_json(P(root, "contract.json"), "contract")
     if not isinstance(c, dict):
         raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
@@ -532,7 +536,7 @@ def require_locked(s, c, diagnosing=False):
 
 def plan_next(s, c):
     if contract_problems(c, s["request"]):
-        return "fill in .bones/contract.json, then bones.py lock"
+        return "fill in .bones/contract.json, then bones.py status"
     if (c.get("size") != "small" or s["amends"]) and (s["critic"] or {}).get("contract") != digest(c):
         return via("critic")
     if (s["critic"] or {}).get("open"):
@@ -579,7 +583,7 @@ def check_problems(k, cid):
             return e
     if "expect" in k and not isinstance(k["expect"], str):
         e.append(f"{cid}: expect must be a text")
-    elif re.search(r"(?<!\|)\|(?!\|)", re.sub(r"'[^']*'|\"[^\"]*\"", "", k["check"])) and not k.get("expect"):
+    elif not re.search(r"\|\s*(diff|cmp)\s[^|;&]*$", k["check"]) and re.search(r"(?<!\|)\|(?!\|)", re.sub(r"'[^']*'|\"[^\"]*\"", "", k["check"])) and not k.get("expect"):
         e.append(f"{cid}: in a pipe only the last command counts - add expect, or drop the pipe")
     to = k.get("timeout", 900)
     if isinstance(to, bool) or not isinstance(to, (int, float)) or not 0 < to <= 86400:
@@ -1211,6 +1215,8 @@ def cmd_init(a, root):
 
 
 def not_independent(s, c, by):
+    if s["alone"]:
+        return not text(by, 2)
     same = str(by).strip().lower() == s["worker"].strip().lower()
     return not text(by, 2) or (same and not c.get("allow_self_review"))
 
@@ -1647,9 +1653,13 @@ def cmd_decide(a, root):
     s, c = load(root)
     if len(a.quote.strip()) < 3:
         raise Stop(["quote the user's words"], "bones.py decide --choice ... --quote \"...\"")
-    if a.choice != "stop" and not s["escalated"]:
+    unreviewed = bool(a.choice == "accept" and s["alone"] and s["done"])
+    if a.choice != "stop" and not s["escalated"] and not unreviewed:
         raise Stop(["there is nothing to decide: no layer is escalated"], "bones.py status")
-    record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"])
+    record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"], unreviewed=unreviewed)
+    if unreviewed:
+        report(root)
+        return cmd_status(a, root)
     if s["order"]:
         save_mark(root, c, current(s))
     cmd_status(a, root)
@@ -1735,6 +1745,26 @@ def cmd_finish(a, root):
     print(f"DONE. Report: {path}")
 
 
+UNREVIEWED = ("tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have "
+              "it checked by someone else and start again with reviewers")
+
+
+def cmd_alone(a, root):
+    """No second pair of eyes can be had. The work goes on under all other rules, but it does not count as passed."""
+    s, _ = load(root)
+    if s["alone"]:
+        raise Stop(["already recorded"], "bones.py status")
+    has = [r for r in ("critic", "verifier") if via_command(r)]
+    if has:
+        raise Stop([f"{r} has a command of its own" for r in has], f"bones.py ask {has[0]}")
+    if len(a.why.strip()) < 30:
+        raise Stop(["say what you tried to get a fresh context, and why the user cannot help"], "bones.py alone --why \"...\"")
+    record(root, "alone", why=a.why)
+    print("Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays "
+          "compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.")
+    cmd_status(a, root)
+
+
 def cmd_gate(a, root):
     """Exit 0 only when the task is finished and nothing changed since. For hooks and CI."""
     s, c = load(root)
@@ -1742,6 +1772,8 @@ def cmd_gate(a, root):
     if not s["done"]:
         raise Stop([f"not finished ({'layer ' + current(s) if current(s) else 'finish is missing'})"],
                    "bones.py status")
+    if s["alone"] and not s["unreviewed_ok"]:
+        raise Stop(["finished, but nobody except the worker has looked at it"], UNREVIEWED, user=True)
     if a.rerun:
         _, broken, need, _, other, _ = run_final(root, s, c, elsewhere=True)
         now = manifest(root, c.get("ignore", []))
@@ -1788,6 +1820,11 @@ def cmd_status(a, root):
         how = s["closed"].get(lid, {}).get("how", "")
         how = f" - {how}" if how.startswith("accepted") else ""
         print(f"[{mark}] {lid} scale {x.get('scale')}: {x.get('name')}{how}")
+    if s["done"] and s["alone"] and not s["unreviewed_ok"]:
+        print("STATE: finished, NOT independently reviewed\nNEXT:", UNREVIEWED)
+        return
+    if s["paused"]:
+        print(f"STATE: paused, waiting for: {s['paused']}\nNEXT: when it is there, go on with:")
     if s["done"]:
         print("STATE: done\nNEXT: bones.py gate, then report to the user from .bones/REPORT.md")
         return
@@ -1819,7 +1856,12 @@ def cmd_status(a, root):
         print("  do not touch yet:", ", ".join(later))
     if tasks_of(x):
         return show_tasks(root, s, c)
+    if via_command("worker"):
+        print("NEXT: bones.py ask worker, read what it changed, then bones.py check (check --dry to rehearse)")
+        return
     print("NEXT: do the work of this layer only, then bones.py check (check --dry to rehearse)")
+    if c.get("size") != "small":
+        print(f"  If the user wants a separate worker, its whole prompt is: Run `{me(root)} brief worker` and do exactly what it says.")
 
 
 def report(root, done=None):
@@ -1870,7 +1912,10 @@ def report(root, done=None):
             soft.append(f"- the check of {tid} already passed before its work, so it proves little")
         if x["state"] == "running":
             soft.append(f"- {tid} was never handed in: unfinished work is in {DIR}/work/{tid}")
-    if c.get("allow_self_review"):
+    if s["alone"]:
+        soft.insert(0, f"- NOBODY except the worker has looked at this: {s['alone']}"
+                    + (f" (accepted by the user: \"{s['unreviewed_ok']}\")" if s["unreviewed_ok"] else ""))
+    elif c.get("allow_self_review"):
         who = {(s["critic"] or {}).get("by")} | {v["by"] for v in s["verdicts"].values()}
         if any(str(w or "").strip().lower() == s["worker"].strip().lower() for w in who):
             soft.insert(0, "- reviewed by the worker itself: there was no independent critic or verifier")
@@ -2933,6 +2978,7 @@ def main(argv=None):
     p.add_argument("--choice", choices=["retry", "accept", "stop"], required=True)
     p.add_argument("--quote", required=True)
     add("note", cmd_note, "remember a problem outside the scope").add_argument("text")
+    add("alone", cmd_alone, "no fresh context and no user: go on, openly unreviewed").add_argument("--why", required=True)
     add("pause", cmd_pause, "wait for the user").add_argument("--waiting-for", required=True)
     add("claims", cmd_claims, "check that facts have sources")
     add("cover", cmd_cover, "check that files were read in full").add_argument("--hashes", action="store_true")

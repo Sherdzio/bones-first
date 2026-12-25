@@ -24,8 +24,8 @@ Below, `bones.py` stands for that full command. Run it in the project folder. Us
 | Task | Do this |
 |---|---|
 | A question, a one-line edit | do not use this skill |
-| One result, at most 3 files | `bones.py init --size small ...` (one layer, no reviewer) |
-| Anything else | `bones.py init --kind general\|code\|research --request "the user's own words, complete"` |
+| One result, at most 3 files, and a mistake costs little | `bones.py init --size small ...` (one layer, no reviewer) |
+| Anything else, also one page that matters | `bones.py init --kind general\|code\|research --request "the user's own words, complete"` |
 
 `code` adds a conflict check and a check that must fail. `research` adds sources for every fact. You need nothing else from the reference files unless `NEXT:` or this page points to them.
 
@@ -65,7 +65,7 @@ Words such as "good" or "works properly" are refused. Write what one would see o
 Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it.
 Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
 
-**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions and work too large for one agent; the critic looks for hidden links. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions and work too large for one agent; the critic looks for hidden links. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
 
 ## 2. Critic, conflicts, lock
 
@@ -105,7 +105,7 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 
 ## Rules
 
-- Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict yourself in another name. If you cannot open a fresh context, ask the user to paste the brief into another chat (`bones.py pause --waiting-for "..."`). Only the user may allow you to review yourself: `"allow_self_review": true` in the contract, and the report will say so.
+- Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict yourself in another name. If you cannot open a fresh context, ask the user to paste the brief into another chat (`bones.py pause --waiting-for "..."`). If he is away as well: `bones.py alone --why "..."`. Then the work goes on, but the gate stays shut until he accepts that nobody else has seen it. Say so first when you report. Only the user may allow you to review yourself: `"allow_self_review": true` in the contract, and the report will say so.
 - Never weaken a check to pass it.
 - `decide` records the **user's** words. Never use it on your own.
 - If the user is wrong about a fact, say so and give the source.

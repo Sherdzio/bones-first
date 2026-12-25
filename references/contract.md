@@ -33,7 +33,7 @@ The result has to exist as files. For work outside the computer, that is a plan,
 
 - `check` runs in the project folder. `timeout` is in seconds, default 900.
 - `must_fail` passes only if the command fails **and** prints `expect`. That proves the check can catch the problem.
-- In a pipe (`a \| b`) only the last command counts, so it needs `expect`. Endings such as `\|\| true` are refused.
+- In a pipe (`a \| b`) only the last command counts, so it needs `expect`. (Except `\| diff` and `\| cmp`.) Endings such as `\|\| true` are refused.
 - Ask a `judge` question that two strangers would answer the same way. "Is anything unsuitable?" invites taste; "Does it name date, room and price?" does not.
 - `judge` is answered by the verifier. When **anything** in a file in `watch` changes, the verdict is out of date. A folder needs a slash: `docs/`. With `"recheck": "at_finish"` it is confirmed once at the end instead of at once. Use that when later layers work on the same file.
 

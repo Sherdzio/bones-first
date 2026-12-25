@@ -54,7 +54,8 @@ The critic checks what a script cannot see: whether they assume the same.
 ## Running it
 
 ```
-bones.py spawn                 the worker has its own command: everything runs by itself
+bones.py spawn                 the worker has its own command: everything runs by itself. It takes as long as
+                               the work does: start it in the background if your shell stops long commands
 bones.py task start            otherwise: prints one short prompt per task; start all of them at once
 bones.py tasks                 who is ready, running, done
 ```
@@ -69,6 +70,9 @@ Read the results, not the way there. As lead you answer questions, decide what c
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
 | A finished task needs a repair | `bones.py task again ID --why "..."` |
 | A task failed three times | The joint search for the cause, as for a layer |
-| A worker is gone or full | Start a new one with the same prompt. It goes on in the same copy |
+| A worker is gone or full | `bones.py tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
+| Everything is done, but the layer fails | Find the part at fault, `task again`. A few lines you may repair yourself in the project |
 
 A worker should do one task and end. Pieces so small that they take minutes: put them into one card.
+
+The copy leaves out the git folder and links installed packages (`node_modules`, `.venv`). Symbolic links and a changed "executable" bit are not merged; do those yourself.

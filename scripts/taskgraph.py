@@ -64,7 +64,7 @@ def overlap(p, q):
 
 
 def shared(ps, qs):
-    return next(((p, q) for p in ps for q in qs if overlap(p, q)), None)
+    return next(((p, q) for p in ps for q in qs if overlap(p.lower(), q.lower())), None)  # some disks ignore case
 
 
 def ancestors(tasks):

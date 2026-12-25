@@ -1259,32 +1259,306 @@ class Tasks(Case):
         self.assertEqual((self.state("T1"), self.state("T2")), ("done", "open"))
         self.assertIn("is kept in", self.ok("task", "start", "T2"))
 
+    def inner_task(self, small=False):
+        """A finished bones-first task inside the copy of T1. Returns a Case that works there."""
+        x = Tasks("test_limit_of_workers")
+        x.d = os.path.join(self.d, ".bones/work/T1")
+        if small:
+            x.ok("init", "--size", "small", "--goal", "part T1 exists and returns its value")
+            return x
+        x.ok("init", "--request", "the card of T1", "--goal", "g", "--kind", "general")
+        c = x.contract(kind="general", in_scope=["parts/t1.py", "parts/note.md"], questions=[
+            {"q": "which currency is meant?", "status": "assumed", "answer": "euro"}])
+        c["layers"] = [{"id": "L1", "scale": 1, "name": "Frame", "touch": ["parts/t1.py"], "criteria": [
+            {"id": "L1.1", "text": "value() returns one", "check": card("T1")["check"]}]},
+            {"id": "L2", "scale": 4, "name": "Details", "touch": ["parts/note.md"], "criteria": [
+                {"id": "L2.1", "text": "the note exists and is not empty", "check": x.py("assert open('parts/note.md').read()")}]}]
+        x.put(".bones/contract.json", c)
+        x.ok("critic", x.review())
+        x.ok("lock")
+        self.work("T1", "# uses rates\ndef value():\n    return 1\n")
+        x.ok("check")
+        self.work("T1", "one\n", "parts/note.md")
+        x.ok("check")
+        return x
+
     def test_task_with_its_own_lead(self):
-        self.go(card("T1", own_lead=True), card("T2"))
+        self.go(card("T1", own_lead=True, writes=["parts/t1.py", "parts/note.md"]), card("T2", writes=["parts/t2.py", "parts/rates.py"]))
         self.ok("task", "start")
         self.assertIn("You are a lead yourself", self.ok("brief", "task", "T1"))
         self.work("T1")
         self.no("open a bones-first task in its copy", "task", "done", "T1")
-        ws = os.path.join(self.d, ".bones/work/T1")
-        os.remove(os.path.join(ws, "parts/t1.py"))
-
-        def inner(*args):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = bones.main(["--root", ws, *args])
-            self.assertEqual(code, 0, out.getvalue())
-        inner("init", "--size", "small", "--goal", "part T1 exists and returns its value")
-        c = json.loads(self.get(".bones/work/T1/.bones/contract.json"))
-        c["in_scope"] = ["parts/t1.py"]
-        c["layers"][0]["criteria"] = [{"id": "L1.1", "text": "value() returns one", "check": card("T1")["check"]}]
-        self.put(".bones/work/T1/.bones/contract.json", c)
-        inner("lock")
-        self.work("T1")
+        os.remove(os.path.join(self.d, ".bones/work/T1/parts/t1.py"))
+        x = self.inner_task()
         self.no("inside the copy is not finished", "task", "done", "T1")
-        inner("check")
-        inner("finish")
-        self.ok("task", "done", "T1")
+        x.ok("finish")
+        self.work("T2")
+        self.work("T2", "EUR = 1\n", "parts/rates.py")
+        self.ok("task", "done", "T2")
+        self.no("T2 has changed parts/rates.py", "task", "done", "T1")
+        self.ok("task", "sync", "T1")
+        self.ok("task", "done", "T1")  # what came in with the sync does not reopen the inner task
         self.assertTrue(os.path.exists(os.path.join(self.d, ".bones/evidence/T1-REPORT.md")))
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("- T1: assumption: which currency is meant? -> euro", self.get(".bones/REPORT.md"))
+
+    def test_inner_task_goes_on_after_a_sync(self):
+        self.go(card("T1", own_lead=True, writes=["parts/t1.py", "parts/note.md"]), card("T2"))
+        self.ok("task", "start")
+        x = self.inner_task()
+        self.work("T2")
+        self.ok("task", "done", "T2")
+        self.ok("task", "sync", "T1")
+        x.ok("finish")
+        self.ok("task", "done", "T1")
+
+    def test_small_inner_task_is_no_split(self):
+        self.go(card("T1", own_lead=True), card("T2"))
+        self.ok("task", "start")
+        self.inner_task(small=True)
+        self.work("T1")
+        self.no("size small is no split", "task", "done", "T1")
+
+    # ---- found by the critic of 2.0
+    def cli(self, *args, **kw):
+        return subprocess.Popen([sys.executable, "-B", bones.__file__, "--root", self.d, *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, **kw)
+
+    def killed_merge(self, sig):
+        import time
+        self.put("parts/t1.py", "ORIGINAL = 1\n")
+        flag = os.path.join(self.d, ".bones", "work", "T1")  # in the project, not in the copy, the check is slow
+        slow = f"""{PY} -c "import parts.t1 as p, os, time; v = p.value(); os.path.isdir(r'{flag}') and time.sleep(20); assert v" """
+        self.go(card("T1", check=slow), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        p = self.cli("task", "done", "T1")
+        t0 = time.time()
+        while time.time() - t0 < 15 and "return 1" not in self.get("parts/t1.py"):
+            time.sleep(0.05)
+        self.assertIn("return 1", self.get("parts/t1.py"))
+        p.send_signal(sig)
+        p.wait(15)
+        p.stdout.close()
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_terminated_merge_is_undone(self):
+        import signal
+        self.killed_merge(signal.SIGTERM)
+        self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
+        self.assertFalse(os.path.exists(os.path.join(self.d, ".bones/merge.lock")))
+        self.work("T2")
+        self.ok("task", "done", "T2")
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_killed_merge_is_undone_by_the_next_one(self):
+        import signal
+        self.killed_merge(signal.SIGKILL)
+        self.assertIn("return 1", self.get("parts/t1.py"))
+        self.work("T2")
+        self.assertIn("The merge of T1 had been interrupted", self.ok("task", "done", "T2"))
+        self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
+        self.assertEqual(self.state("T1"), "running")
+        self.assertIn("return 1", self.get(".bones/work/T1/parts/t1.py"))
+
+    def amend(self, change, pairs=()):
+        c = json.loads(self.get(".bones/contract.json"))
+        change(c["layers"][1]["tasks"])
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "the cards need to be more precise")
+        self.ok("critic", self.review(pairs=[{"tasks": list(x), "hidden_link": "both return whole numbers, settled"}
+                                             for x in (pairs or [("T1", "T2")])]))
+        self.ok("lock")
+
+    def test_finished_task_whose_card_was_reworded(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.amend(lambda ts: ts[0].update(gives="value() in parts/t1.py returns a whole number above zero"))
+        self.ok("task", "start", "T1")
+        self.ok("task", "done", "T1")  # nothing left to change
+
+    def test_same_file_written_into_the_project_too(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.put("parts/t1.py", "def value():\n    return 1\n")
+        self.ok("task", "done", "T1")
+
+    def test_start_is_all_or_nothing(self):
+        self.go(card("T1"), card("T2"), card("T3", needs=["T1"]))
+        self.no("T3 cannot start now", "task", "start", "T1", "T3")
+        self.assertEqual(self.state("T1"), "open")
+
+    def test_lost_copy_starts_again(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        shutil.rmtree(os.path.join(self.d, ".bones/work"))
+        self.assertIn("NEXT: bones.py task start T1 T2", self.ok("status"))
+        self.ok("task", "start")
+
+    def test_prompt_is_shown_again_for_a_lost_worker(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        out = self.ok("tasks")
+        self.assertIn("start a fresh one", out)
+        self.assertIn("brief task T2` and do exactly", out)
+
+    def test_newer_version_is_not_overwritten_by_accident(self):
+        self.go(card("T1", writes=["parts/t1.py", "parts/shared.py"]), card("T2"),
+                card("T3", needs=["T1"], writes=["parts/t3.py", "parts/shared.py"]))
+        self.ok("task", "start")
+        self.work("T1")
+        self.work("T1", "A = 1\n", "parts/shared.py")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start", "T3")
+        self.work("T3")
+        self.work("T3", "A = 1\nB = 2\n", "parts/shared.py")
+        self.ok("task", "again", "T1", "--why", "A has to be one hundred")
+        self.ok("task", "start", "T1")
+        self.work("T1", "A = 100\n", "parts/shared.py")
+        self.ok("task", "done", "T1")
+        self.no("T1 has changed parts/shared.py", "task", "done", "T3")
+        self.ok("task", "sync", "T3")
+        self.assertEqual(self.get(".bones/work/T3.theirs/parts/shared.py"), "A = 100\n")
+        self.no("your version is still the one from before", "task", "done", "T3")
+        self.work("T3", "A = 100\nB = 2\n", "parts/shared.py")
+        self.ok("task", "done", "T3")
+
+    def test_failed_layer_names_the_way_to_repair(self):
+        self.go(card("T1"), card("T2"), whole=self.py("import parts.t1 as p; assert p.value() == 7"))
+        self.ok("task", "start")
+        for t in ("T1", "T2"):
+            self.work(t)
+            self.ok("task", "done", t)
+        self.assertIn("task again ID", self.no("L2 is not finished", "check"))
+        self.assertIn("task again ID", self.ok("status"))
+        self.ok("task", "again", "T1", "--why", "it has to return seven")
+        self.ok("task", "start", "T1")
+        self.work("T1", "def value():\n    return 7\n")
+        self.ok("task", "done", "T1")
+        self.assertIn("every task is done. bones.py check", self.ok("status"))
+        self.ok("check")
+
+    def test_cards_are_checked_like_criteria(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put("parts/sub/x.txt", "x")
+        for kw, needle in (({"must_fail": True}, "must_fail needs expect"), ({"check": "python nope.py | cat"}, "in a pipe"),
+                           ({"timeout": "600"}, "timeout must be a number"), ({"expect": 5}, "expect must be a text"),
+                           ({"depends": ["T2"]}, "unknown field depends"), ({"writes": ["../x.py"]}, "not a path inside"),
+                           ({"writes": ["/etc/x"]}, "not a path inside"), ({"writes": ["parts/sub"]}, "is a folder: write parts/sub/")):
+            self.put(".bones/contract.json", self.cut(card("T1", **kw), card("T2")))
+            self.assertIn(needle, self.ok("status"), kw)
+        for bad in ("-x", "CON", "1a"):
+            self.put(".bones/contract.json", self.cut(card(bad), card("T2")))
+            self.assertIn("unique id", self.ok("status"), bad)
+        self.put(".bones/contract.json", self.cut(card("T1", writes=["parts/A.py"]), card("T2", writes=["Parts/a.py"])))
+        self.assertIn("both change", self.ok("status"))
+
+    def test_check_that_was_true_before_is_named(self):
+        self.put("parts/t1.py", "def value():\n    return 1\n")
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1", "def value():\n    return 1\n# done\n")
+        self.assertIn("passed before this work too", self.ok("task", "done", "T1"))
+        self.work("T2")
+        self.assertNotIn("Warning", self.ok("task", "done", "T2"))
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("the check of T1 already passed before its work", self.get(".bones/REPORT.md"))
+
+    def test_resource_in_use_is_not_touched_by_a_merge(self):
+        self.go(card("T1", uses=["db"]), card("T2", uses=["db"]), card("T3"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start", "T2")
+        self.work("T3")
+        self.assertIn("1 other check(s) wait", self.ok("task", "done", "T3"))
+
+    def test_nobody_pays_for_the_fault_of_others(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.put("parts/t1.py", "broken(\n")
+        self.work("T2")
+        self.no("this is not your fault", "task", "done", "T2")
+        self.assertEqual(bones.load(self.d)[0]["tasks"]["T2"]["fails"], 0)
+        self.assertIn("fails in the project even without my work", self.ok("tasks"))
+        self.ok("task", "again", "T1", "--why", "somebody broke the file")
+
+    def test_failed_task_is_not_forgotten_behind_another_search(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1", "def value():\n    return -1\n")
+        self.put("app.py", "def total(xs):\n    return 0\n")
+        for _ in range(2):
+            self.no("", "task", "done", "T1")
+        self.ok("reopen", "L1", "--why", "total is wrong now")
+        for _ in range(3):
+            self.b("check")
+        self.no("fails in its own copy", "task", "done", "T1")
+        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L1")
+        self.ok("diagnose", self.diagnosis(layer="L1", fault="L1"))
+        self.put("app.py", "def total(xs):\n    return sum(xs)\n")
+        self.ok("check")
+        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L2")
+
+    def test_workers_go_on_while_the_lead_changes_the_plan(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        c = json.loads(self.get(".bones/contract.json"))
+        c["layers"][1]["tasks"][1]["assumes"].append("never negative")
+        self.put(".bones/contract.json", c)
+        self.work("T1")
+        self.assertIn("one task: T1", self.ok("brief", "task", "T1"))
+        self.ok("task", "done", "T1")
+        self.ok("amend", "--reason", "the second part needs one more agreement")
+        self.work("T2")
+        self.ok("task", "done", "T2")
+        self.ok("critic", self.review(pairs=[{"tasks": ["T1", "T2"], "hidden_link": "the sign of the value, now settled"}]))
+        self.ok("lock")
+        self.assertEqual((self.state("T1"), self.state("T2")), ("done", "open"))
+
+    def test_git_in_a_copy_does_not_reach_the_project(self):
+        if not shutil.which("git"):
+            self.skipTest("no git")
+        self.go(card("T1"), card("T2"))
+        subprocess.run(["git", "init", "-q"], cwd=self.d, check=True)
+        self.ok("task", "start")
+        code, out = bones.run_command("git status", os.path.join(self.d, ".bones/work/T1"), 60)
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(bones.run_command("git status", self.d, 60)[0], 0)
+
+    def test_handover_keeps_agreements(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.ok("tell", "T1", "assumption", "amounts are cents, not euros")
+        self.ok("reply", "1", "T2", "I multiply by one hundred")
+        self.ok("task", "handover", "T2", "--note", "the reading part is done, the writing part is missing")
+        out = self.ok("brief", "task", "T2")
+        self.assertIn("amounts are cents", out)
+        self.assertIn("I multiply by one hundred", out)
+
+    def test_folder_becomes_a_file(self):
+        self.put("parts/data/a.txt", "a")
+        self.go(card("T1", writes=["parts/t1.py", "parts/data/**", "parts/dat?"]), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        shutil.rmtree(os.path.join(self.d, ".bones/work/T1/parts/data"))
+        self.work("T1", "flat", "parts/data")
+        self.ok("task", "done", "T1")
+        self.assertEqual(self.get("parts/data"), "flat")
+
+    def test_brief_with_task_in_the_path(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        old, bones.me = bones.me, lambda root: "python bones.py --root /MY_TASKS"
+        self.addCleanup(setattr, bones, "me", old)
+        self.assertIn("/MY_TASKS task done T1", self.ok("brief", "task", "T1"))
 
     def test_deleted_and_moved_files(self):
         self.put("parts/old.py", "gone = 1\n")
@@ -1355,6 +1629,22 @@ print('five lines', tid)
         self.assertIn("the cause has to be searched", out)
         self.assertEqual((self.state("T2"), self.state("T3")), ("done", "done"))
         self.assertIn("blocked", self.ok("status"))
+
+    def test_only_one_scheduler(self):
+        self.spawn(self.BODY, card("T1"), card("T2"))
+        self.put(".bones/spawn.json", {"pid": os.getpid(), "children": []})
+        self.no("already at work", "spawn")
+        self.assertIn("wait, bones.py spawn is at work", self.ok("status"))
+        self.put(".bones/spawn.json", {"pid": 2 ** 22 + 12345, "children": []})
+        self.assertIn("NEXT: bones.py spawn", self.ok("status"))
+        self.ok("spawn")
+
+    def test_stopped_scheduler_goes_on_later(self):
+        self.spawn(self.BODY, card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.assertIn("NEXT: bones.py spawn", self.ok("status"))
+        self.ok("spawn")
+        self.assertEqual((self.state("T1"), self.state("T2")), ("done", "done"))
 
     def test_worker_may_hand_in_but_not_lead(self):
         body = self.BODY + f"""

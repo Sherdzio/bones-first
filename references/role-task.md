@@ -3,6 +3,7 @@
 Others work on other tasks of the same project right now. You cannot see their unfinished work, and they cannot see yours.
 
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
+- **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
 - Change only what matches `writes` in your card. Read whatever you need.
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
@@ -14,6 +15,7 @@ Talk only when it matters to others. Be exact: what was, what is now, what you n
 BONES tell TASK assumption "..."   you take something for granted that is not written down
 BONES tell TASK change "..."       something others rely on is different from what was agreed
 BONES tell TASK question "..."     you cannot decide it alone and it matters to others
+BONES tell TASK blocked "..."      you cannot go on at all
 BONES inbox TASK                   messages for you and answers to you
 BONES reply N TASK "..."           what a message means for your work
 ```

@@ -188,65 +188,77 @@ def inside(root, rel):
 
 
 # ------------------------------------------------------------------ log and state
-def alive(pid):
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except OSError:
-            pass
-        return True
-    import ctypes  # os.kill(pid, 0) would end the process on Windows
-    h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return ctypes.windll.kernel32.GetLastError() == 5  # access denied: it exists
-    code = ctypes.c_ulong()
-    ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-    ctypes.windll.kernel32.CloseHandle(h)
-    return code.value == 259
+def try_lock(path):
+    """A lock of the operating system: it is gone the moment its owner is gone. The file itself stays."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
 
 
-def drop_lock(path):
-    for _ in range(40):  # on Windows a virus scanner may hold the file for a moment
-        try:
-            os.remove(path)
-            return
-        except FileNotFoundError:
-            return
-        except OSError:
-            time.sleep(0.05)
+def unlock(fd):
+    if os.name == "nt":
+        import msvcrt
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    os.close(fd)
 
 
 @contextlib.contextmanager
-def log_lock(root, name="lock", stale=30, patience=40):
-    """One at a time. A lock whose owner has died is taken over."""
-    path, t0, told = P(root, name), time.time(), False
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
-            break
-        except (FileExistsError, PermissionError):
-            with contextlib.suppress(OSError):
-                age = time.time() - os.path.getmtime(path)
-                with open(path, encoding="utf-8") as fh:
-                    owner = fh.read().strip()
-                if age > stale or age > 1 and owner.isdigit() and not alive(int(owner)):
-                    drop_lock(path)
-                    continue
+def log_lock(root, name="log.lock", patience=40):
+    """One at a time."""
+    t0, told, fd = time.time(), False, None
+    while fd is None:
+        with contextlib.suppress(PermissionError):  # Windows, for a moment
+            fd = try_lock(P(root, name))
+        if fd is None:
             if time.time() - t0 > patience:
-                raise Stop(["another bones command holds the log"], f"wait, or delete {path} if none is running")
-            if name != "lock" and not told and time.time() - t0 > 3:
+                raise Stop([f"another bones command has held {name} for {patience} seconds"], "wait and try again")
+            if name != "log.lock" and not told and time.time() - t0 > 3:
                 told = True
                 print("Waiting: another task is being merged ...", file=sys.stderr)
                 sys.stderr.flush()
-            time.sleep(0.05)
+            time.sleep(0.03)
     try:
         yield
     finally:
-        drop_lock(path)
+        unlock(fd)
+
+
+def started(pid):
+    """When a process began, to tell it from a later one with the same number. None if it does not run."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.argtypes, k.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k.OpenProcess(0x1000, False, pid)
+        if not h:
+            return None
+        t = [wintypes.FILETIME() for _ in range(4)]
+        good = k.GetProcessTimes(h, *[ctypes.byref(x) for x in t])
+        k.CloseHandle(h)
+        return f"{t[0].dwHighDateTime}-{t[0].dwLowDateTime}" if good and not (t[1].dwHighDateTime or t[1].dwLowDateTime) else None
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            part = fh.read().rsplit(")", 1)[1].split()
+        return None if part[0] in "ZX" else part[19]
+    except (OSError, IndexError):
+        if os.path.isdir("/proc/self"):
+            return None
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    return r.stdout.strip() or None
 
 
 def entry_hash(e):
@@ -257,7 +269,7 @@ def load_log(root):
     out, prev = [], "0" * 16
     try:
         with open(P(root, "log.jsonl"), encoding="utf-8") as fh:
-            lines = [x for x in fh.read().split("\n") if x.strip()]
+            lines = [x for x in fh.read().split("\n")[:-1] if x.strip()]  # what has no line end was never finished
     except FileNotFoundError:
         return out
     for i, line in enumerate(lines):
@@ -280,8 +292,22 @@ def record(root, kind, **data):
         e = {"n": len(log) + 1, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "type": kind,
              "data": data, "prev": log[-1]["hash"] if log else "0" * 16}
         e["hash"] = entry_hash(e)
-        with open(P(root, "log.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(e) + "\n")
+        # one unbuffered write: after a signal the entry is either there or it is not, never "later"
+        fd = os.open(P(root, "log.jsonl"), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+        try:
+            size = os.lseek(fd, 0, os.SEEK_END)
+            while size:  # cut off a half written entry of a run that was killed
+                os.lseek(fd, size - 1, os.SEEK_SET)
+                if os.read(fd, 1) == b"\n":
+                    break
+                size -= 1
+            os.ftruncate(fd, size)
+            os.lseek(fd, size, os.SEEK_SET)
+            data = (json.dumps(e) + "\n").encode("ascii")
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
 
 
 def replay(log):
@@ -293,7 +319,7 @@ def replay(log):
          "paused": None, "done": None, "stopped": None,
          "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {},
          "alone": None, "unreviewed_ok": None, "synced": {}, "lock_hash": None, "repair": None,
-         "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": []}
+         "retired": {}, "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": []}
 
     def rest(layer):  # a new search or decision gives the tasks of the layer new attempts
         for x in s["tasks"].values():
@@ -320,6 +346,8 @@ def replay(log):
 
     for e in log:
         t, d = e["type"], e["data"]
+        if t in ("reopen", "amend", "finish", "task_done", "task_again") or t in ("check",) and not d["ok"]:
+            s["unreviewed_ok"] = None
         x = s["tasks"].get(d.get("task")) if t.startswith("task_") else None
         if t != "pause":
             s["paused"] = None
@@ -389,7 +417,7 @@ def replay(log):
             s["repair"] = d["layer_at_fault"]
         elif t == "decide":
             s["decisions"].append(d)
-            lid = s["escalated"]
+            lid = s["escalated"] or d.get("layer")
             s["escalated"] = None
             s["swings"] = 0
             if lid:
@@ -417,7 +445,10 @@ def replay(log):
             x["fails"] += 1
             x["why"] = d["problems"]
         elif t == "task_done" and x:
-            x.update(state="done", files=sorted({*x.get("files", []), *d["files"]}), weak=d.get("weak"), open=d.get("open", []))
+            x.update(state="done", files=sorted({*x.get("files", []), *d["files"]}), weak=d.get("weak"), open=d.get("open", []),
+                     alone=d.get("alone"), kept=x.get("kept", []) + ([d["kept"]] if d.get("kept") else []))
+            s["retired"].pop(d["task"], None)  # its check counts until a later task has corrected it
+            s["retired"].update({k: d["task"] for k in d.get("replaces", [])})
             s["repair"] = None
             s["merges"].append({"n": e["n"], "task": d["task"], "files": d["files"]})
         elif t == "task_again" and x:
@@ -470,19 +501,24 @@ def touch_of(x):
     return x.get("touch", []) + [p for t in tasks_of(x) for p in t.get("writes", [])]
 
 
-def load(root):
+def state(root):
     if not root:
         raise Stop(["no .bones folder here"], "bones.py init --request \"the user's own words\" --kind general|code|research")
     log = load_log(root)
     if not log:
         raise Stop(["the log is empty"], "bones.py init --request \"the user's own words\" --kind general|code|research")
-    c = read_json(P(root, "contract.json"), "contract")
-    if not isinstance(c, dict):
-        raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
     s = replay(log)
     for tid, x in s["tasks"].items():
         if x["state"] == "running" and not os.path.isdir(W(root, tid)):
             x["state"] = "open"  # its copy is gone (git clean, another machine): start again
+    return s
+
+
+def load(root):
+    s = state(root)
+    c = read_json(P(root, "contract.json"), "contract")
+    if not isinstance(c, dict):
+        raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
     return s, c
 
 
@@ -953,6 +989,7 @@ def coverage_report(root, c):
 
 # ------------------------------------------------------------------ running checks
 CHILDREN = set()
+STOPPED = threading.Event()
 
 
 def kill_tree(pid):
@@ -965,12 +1002,14 @@ def kill_tree(pid):
 
 def run_command(cmd, root, timeout, text_in=None, env=None, on_start=None):
     kw = {"start_new_session": True} if os.name != "nt" else {}
-    full = dict(os.environ, BONES="1", PYTHONIOENCODING="utf-8", **{k: v for k, v in (env or {}).items() if v is not None})
+    full = dict(os.environ, BONES="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", **{k: v for k, v in (env or {}).items() if v is not None})
     for k in [k for k, v in (env or {}).items() if v is None]:
         full.pop(k, None)
     copies = f"{os.sep}{DIR}{os.sep}work{os.sep}"
     if copies in os.path.abspath(root) + os.sep:  # git in a copy must not reach the real project
         full["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(root))
+    if STOPPED.is_set():
+        return None, "stopped"
     p = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL if text_in is None else subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full, **kw)
     CHILDREN.add(p.pid)
@@ -1194,7 +1233,7 @@ def cmd_init(a, root):
         a.request = request
     os.makedirs(P(root, "evidence"), exist_ok=True)
     with open(P(root, ".gitignore"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("out/\nwork/\nlock\nmerge.lock\nmerge.json\nspawn.json\nhook.json\n")
+        fh.write("out/\nwork/\n*.lock\nmerge.json\nspawn.json\nhook.json\n")
     small = a.size == "small"
     ladder = [("Result", "what is true when this is done")] if small else LADDER
     c = {"goal": a.goal or "TODO: one sentence, what is true when this is done", "kind": a.kind, "size": a.size, "rules": [],
@@ -1660,11 +1699,11 @@ def cmd_decide(a, root):
     s, c = load(root)
     if len(a.quote.strip()) < 3:
         raise Stop(["quote the user's words"], "bones.py decide --choice ... --quote \"...\"")
-    unreviewed = bool(a.choice == "accept" and s["alone"] and s["done"])
-    if a.choice != "stop" and not s["escalated"] and not unreviewed:
+    seen_by_nobody = bool(a.choice == "accept" and unreviewed(s) and s["done"])
+    if a.choice != "stop" and not s["escalated"] and not seen_by_nobody:
         raise Stop(["there is nothing to decide: no layer is escalated"], "bones.py status")
-    record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"], unreviewed=unreviewed)
-    if unreviewed:
+    record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"], unreviewed=seen_by_nobody)
+    if seen_by_nobody:
         report(root)
         return cmd_status(a, root)
     if s["order"]:
@@ -1752,6 +1791,11 @@ def cmd_finish(a, root):
     print(f"DONE. Report: {path}")
 
 
+def unreviewed(s):
+    """Work that nobody except its worker has seen, here or in a task with its own lead."""
+    return [s["alone"]] * bool(s["alone"]) + [f"{k}: {x['alone']}" for k, x in s["tasks"].items() if x.get("alone")]
+
+
 UNREVIEWED = ("tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have "
               "it checked by someone else and start again with reviewers")
 
@@ -1779,7 +1823,7 @@ def cmd_gate(a, root):
     if not s["done"]:
         raise Stop([f"not finished ({'layer ' + current(s) if current(s) else 'finish is missing'})"],
                    "bones.py status")
-    if s["alone"] and not s["unreviewed_ok"]:
+    if unreviewed(s) and not s["unreviewed_ok"]:
         raise Stop(["finished, but nobody except the worker has looked at it"], UNREVIEWED, user=True)
     if a.rerun:
         _, broken, need, _, other, _ = run_final(root, s, c, elsewhere=True)
@@ -1827,7 +1871,7 @@ def cmd_status(a, root):
         how = s["closed"].get(lid, {}).get("how", "")
         how = f" - {how}" if how.startswith("accepted") else ""
         print(f"[{mark}] {lid} scale {x.get('scale')}: {x.get('name')}{how}")
-    if s["done"] and s["alone"] and not s["unreviewed_ok"]:
+    if s["done"] and unreviewed(s) and not s["unreviewed_ok"]:
         print("STATE: finished, NOT independently reviewed\nNEXT:", UNREVIEWED)
         return
     if s["paused"]:
@@ -1919,8 +1963,9 @@ def report(root, done=None):
             soft.append(f"- the check of {tid} already passed before its work, so it proves little")
         if x["state"] == "running":
             soft.append(f"- {tid} was never handed in: unfinished work is in {DIR}/work/{tid}")
-    if s["alone"]:
-        soft.insert(0, f"- NOBODY except the worker has looked at this: {s['alone']}"
+        soft += [f"- {tid} did not take over the other version of a file: {y}" for y in x.get("kept") or []]
+    if unreviewed(s):
+        soft.insert(0, f"- NOBODY except the worker has looked at this: {'; '.join(unreviewed(s))}"
                     + (f" (accepted by the user: \"{s['unreviewed_ok']}\")" if s["unreviewed_ok"] else ""))
     elif c.get("allow_self_review"):
         who = {(s["critic"] or {}).get("by")} | {v["by"] for v in s["verdicts"].values()}
@@ -1963,9 +2008,9 @@ def cmd_brief(a, root):
 
 
 def brief_text(root, role, layer=None, task=None, only=None):
-    s, c = load(root)
     if role == "task":
-        return task_brief(root, s, c, task)
+        return task_brief(root, task)
+    s, c = load(root)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "references", f"role-{role}.md"), encoding="utf-8") as fh:
         body = fh.read()
@@ -2263,10 +2308,12 @@ def prompt_line(root, tid):
 
 
 def spawning(root):
-    """The process id of a scheduler that is at work, or None."""
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError), open(P(root, "spawn.json"), encoding="utf-8") as fh:
-        pid = json.load(fh)["pid"]
-        return pid if alive(pid) else None
+    """Is a scheduler at work here?"""
+    fd = try_lock(P(root, "spawn.lock"))
+    if fd is None:
+        return True
+    unlock(fd)
+    return False
 
 
 def show_tasks(root, s, c):
@@ -2347,8 +2394,10 @@ def drop_copy(root, tid):
                 os.chmod(p, 0o700)
                 fn(p)
         shutil.rmtree(path, onerror=unlock)
-    with contextlib.suppress(OSError):
-        os.remove(W(root, f"{tid}.json"))
+    for f in os.listdir(W(root)) if os.path.isdir(W(root)) else []:
+        if re.match(re.escape(tid) + r"\.[0-9a-f]{16}\.json$", f):
+            with contextlib.suppress(OSError):
+                os.remove(W(root, f))
     shutil.rmtree(W(root, f"{tid}.theirs"), ignore_errors=True)
 
 
@@ -2356,52 +2405,84 @@ def journal(root):
     return P(root, "merge.json")
 
 
+def put_file(root, src, dst):
+    """All or nothing, and with a new time: tools that compare times and sizes must notice the change."""
+    old = os.path.getmtime(dst) if os.path.exists(dst) else 0
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = W(root, f"part-{os.getpid()}-{threading.get_ident()}")
+    shutil.copy2(src, tmp)
+    t = max(time.time(), old + 2)
+    os.utime(tmp, (t, t))
+    os.replace(tmp, dst)
+
+
 def put_back(root, j):
-    """Undo a merge: every file as it was, new files and folders gone."""
-    for f, had in j["files"].items():
-        dst = os.path.join(root, f)
-        with contextlib.suppress(OSError):
-            os.remove(dst)
-        if had:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(W(root, f"{j['task']}.undo", f), dst)
+    """Undo a merge: every file as it was, new files and folders gone. What somebody edited since then stays."""
+    kept = []
+    now = {f: file_hash(os.path.join(root, f)) if os.path.isfile(os.path.join(root, f)) else None for f in j["was"]}
+    mine = [f for f in j["was"] if now[f] == j["new"][f] and now[f] != j["was"][f]]
+    for f in j["was"]:
+        if now[f] not in (j["was"][f], j["new"][f]):
+            kept.append(f)
+    for f in mine:
+        if now[f] is not None and j["was"][f] is None:
+            os.remove(os.path.join(root, f))
     for d in sorted(j["new_dirs"], key=len, reverse=True):
         with contextlib.suppress(OSError):
             os.rmdir(os.path.join(root, d))
+    for f in mine:
+        if j["was"][f] is not None and os.path.isfile(W(root, f"{j['task']}.undo", f)):
+            put_file(root, W(root, f"{j['task']}.undo", f), os.path.join(root, f))
+    return kept
+
+
+def was_merged(root, j):
+    return any(e["type"] == "task_done" and e["n"] > j["n"] and e["data"]["task"] == j["task"] for e in load_log(root))
+
+
+def close_journal(root, j):
+    """The journal goes first: without it nobody looks for the saved files."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(journal(root))
+    shutil.rmtree(W(root, f"{j['task']}.undo"), ignore_errors=True)
 
 
 @contextlib.contextmanager
 def merging(root):
     """One change of the project at a time. A merge that was killed half way is undone by whoever comes next."""
-    with log_lock(root, "merge.lock", 7200, 7200):
+    with log_lock(root, "merge.lock", 7200):
         if os.path.isfile(journal(root)):
             j = read_json(journal(root), "merge journal")
-            if not any(e["type"] == "task_done" and e["n"] > j["n"] and e["data"]["task"] == j["task"] for e in load_log(root)):
-                put_back(root, j)
+            if not was_merged(root, j):
+                kept = put_back(root, j)
                 print(f"The merge of {j['task']} had been interrupted; it was undone. Its copy is complete, hand it in again.")
-            shutil.rmtree(W(root, f"{j['task']}.undo"), ignore_errors=True)
-            os.remove(journal(root))
+                if kept:
+                    safe = P(root, "evidence", f"{j['task']}-before-the-merge")
+                    shutil.copytree(W(root, f"{j['task']}.undo"), safe, dirs_exist_ok=True) if os.path.isdir(
+                        W(root, f"{j['task']}.undo")) else None
+                    print(f"Edited since then and therefore left alone: {', '.join(kept)} (the version before the merge is in {safe})")
+            close_journal(root, j)
         yield
 
 
 def load_tasks(root):
     """For everybody who works on a task: the locked plan counts, also while the lead prepares a change of it."""
-    s, c = load(root)
+    s = state(root)
     if s["stopped"]:
         raise Stop(["the user stopped this work"], "end")
-    if s["lock_hash"] and digest(c) != s["lock_hash"]:
-        c = read_json(P(root, "contract.locked.json"), "locked contract")
-        if digest(c) != s["lock_hash"]:
-            raise Stop(["contract.locked.json was changed by hand"], "tell the lead")
-    if not s["order"]:
+    if not s["lock_hash"]:
         raise Stop(["the plan is not locked"], "bones.py status")
+    c = read_json(P(root, "contract.locked.json"), "locked contract")
+    if digest(c) != s["lock_hash"]:
+        raise Stop(["contract.locked.json was changed by hand"], "tell the lead")
     return s, c
 
 
 def start_task(root, tid):
     """A copy of its own, so that nobody sees half-finished work of others."""
     with merging(root):  # do not copy in the middle of a merge
-        s, c = load(root)
+        s, c = load_tasks(root)
+        require_locked(s, c)
         lid, _ = card_of(c, tid)
         if s["tasks"].get(tid, {}).get("state") == "running":
             raise Stop([f"{tid} is already running"], f"bones.py brief task {tid}")
@@ -2418,7 +2499,7 @@ def start_task(root, tid):
         drop_copy(root, tid)
         copy_project(root, W(root, tid))
         base = manifest(W(root, tid), c.get("ignore", []))
-        write_json(W(root, f"{tid}.json"), base)
+        write_json(W(root, f"{tid}.{digest(base)}.json"), base)
         record(root, "task_start", task=tid, layer=lid, base=digest(base))
 
 
@@ -2431,10 +2512,13 @@ def running_task(root, tid):
                    "end your work and tell the lead; for the lead: bones.py tasks")
     if lid in s["closed"]:
         raise Stop([f"{lid} is closed: work on {tid} is no longer taken"], "end")
+    if s["locked"] and current(s) != lid:
+        raise Stop([f"{current(s)}, on which {tid} rests, is open again: nothing is merged before it is closed"],
+                   "your copy stays; tell the lead and end. A fresh worker goes on with it later")
     if x["fails"] >= MAX_ROUNDS:
         raise Stop([f"{tid} failed {MAX_ROUNDS} times: the cause is probably not where you are looking"],
                    "stop repairing and tell the lead: bones.py status")
-    base = read_json(W(root, f"{tid}.json"), "snapshot of the task")
+    base = read_json(W(root, f"{tid}.{x['base']}.json"), "snapshot of the task")
     if digest(base) != x["base"]:
         raise Stop([f"the snapshot of {tid} was changed by hand"], f"bones.py task again {tid} --why \"...\"")
     return s, c, lid, t, x, {k: v for k, v in base.items() if not matches(k, c.get("ignore", []))}
@@ -2482,7 +2566,7 @@ def nested_problems(root, t, tid):
     if t.get("own_lead") and c.get("size") == "small":
         return [f"{tid} was given its own lead because it is too large for one agent; a task of size small is no split"]
     now = manifest(ws, c.get("ignore", []))  # files that came in with a sync may differ, its own may not
-    if not s["done"] or any(now.get(f) != h for f, h in s["done"]["work"].items()):
+    if not s["done"] or any(now.get(f) != h and s["synced"].get(f, 0) != now.get(f) for f, h in s["done"]["work"].items()):
         return ["the bones-first task inside the copy is not finished"]
     return []
 
@@ -2501,10 +2585,14 @@ def finish_task(root, tid, kept=""):
     now = manifest(ws, ign)
     mine = changed(base, now)
     out = [f for f in mine if not matches(f, t["writes"])]
+    main = manifest(root, ign)
+    if out and all(main.get(f) == now.get(f) for f in out):
+        raise Stop([f"{f} in your copy is newer than your start: a sync was interrupted" for f in out[:12]],
+                   f"bones.py task sync {tid}")
     if out:
         raise Stop([f"{tid} changed {f}, which is not in writes of its card" for f in out[:12]],
                    f"copy the original from {root} over it, or ask the lead: bones.py tell {tid} question \"...\"")
-    before = any(e["type"] == "task_done" and e["data"]["task"] == tid for e in load_log(root))
+    before = any(e["type"] == "task_done" and e["data"]["task"] == tid and e["data"].get("card") == digest(t) for e in load_log(root))
     if not mine and not before and not any(matches(f, t["writes"]) for f in changed(baseline(root, c), now)):
         raise Stop([f"{tid} changed nothing"], "do the work in " + ws)
     same = [f for f, h in x.get("conflicts", {}).items() if now.get(f) == h]
@@ -2553,28 +2641,26 @@ def finish_task(root, tid, kept=""):
             while d and not os.path.isdir(os.path.join(root, d)):
                 dirs.add(d)
                 d = os.path.dirname(d)
-        j = {"task": tid, "n": len(load_log(root)), "new_dirs": sorted(dirs),
-             "files": {f: os.path.isfile(os.path.join(root, f)) for f in mine}}
-        for f, had in j["files"].items():
-            if had:
-                keep = W(root, f"{tid}.undo", f)
-                os.makedirs(os.path.dirname(keep), exist_ok=True)
-                shutil.copy2(os.path.join(root, f), keep)
+        j = {"task": tid, "n": len(load_log(root)), "new_dirs": sorted(dirs), "was": {f: main.get(f) for f in mine},
+             "new": {f: now.get(f) for f in mine}}
+        shutil.rmtree(W(root, f"{tid}.undo"), ignore_errors=True)
+        for f in mine:
+            if main.get(f) is not None:
+                put_file(root, os.path.join(root, f), W(root, f"{tid}.undo", f))
         write_json(journal(root), j)  # from here on a kill is repaired by whoever merges next
-        merged, bad, later, t0 = False, {}, 0, time.time()
+        bad, later, t0 = {}, 0, time.time()
         try:
             for f in sorted(mine, key=lambda f: f in now):  # first what goes away: a folder may become a file
                 dst = os.path.join(root, f)
                 if f in now:
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(os.path.join(ws, f), dst)
+                    put_file(root, os.path.join(ws, f), dst)
                 elif os.path.isfile(dst):
                     os.remove(dst)
                     with contextlib.suppress(OSError):
                         os.removedirs(os.path.dirname(dst))
             linked = {k for k, up in taskgraph.ancestors(ts).items() if tid in up}
             done = [k for k in ts if k["id"] == tid or s["tasks"].get(k["id"], {}).get("state") == "done"]
-            others = [k for k in done if k["id"] != tid and k["id"] not in replaced(done)]
+            others = [k for k in done if k["id"] != tid and k["id"] not in replaced([t]) and k["id"] not in s["retired"]]
             for i, k in enumerate([t] + sorted(others, key=lambda k: k["id"] not in linked)):
                 if i and (busy & set(k.get("uses", [])) or k["id"] not in linked and time.time() - t0 > MERGE_BUDGET):
                     later += 1
@@ -2583,20 +2669,20 @@ def finish_task(root, tid, kept=""):
                 if not r["ok"]:
                     bad[k["id"]] = tail_of(r)
             if not bad:
-                inner, open_points = P(ws, "REPORT.md"), []
+                inner, open_points, alone = P(ws, "REPORT.md"), [], None
+                if os.path.isfile(P(ws, "log.jsonl")):
+                    si = state(ws)
+                    alone = si["alone"] if si["alone"] and not si["unreviewed_ok"] else None
                 if os.path.isfile(inner):
                     shutil.copy2(inner, P(root, "evidence", f"{tid}-REPORT.md"))
                     open_points = section(inner, "Not proven") + section(inner, "Noticed, not changed")
                     open_points = [y for y in open_points if not y.startswith("nothing: every criterion")]
                 record(root, "task_done", task=tid, layer=lid, files=mine, weak=weak, open=open_points,
-                       kept=kept if same else None)
-                merged = True
-        finally:
-            if not merged:
+                       kept=kept if same else None, replaces=t.get("replaces", []), card=digest(t), alone=alone)
+        finally:  # the log decides, also when a signal came right after the entry
+            if not was_merged(root, j):
                 put_back(root, j)
-            if merged or bad:
-                os.remove(journal(root))
-                shutil.rmtree(W(root, f"{tid}.undo"), ignore_errors=True)
+            close_journal(root, j)
         if bad:  # whose fault is it? Without the merge the same check has to pass
             card = {k["id"]: k for k in ts}
             broken = [k for k in bad if k != tid and not run_criterion(card[k], root)["ok"]]
@@ -2631,18 +2717,19 @@ def sync_task(root, tid):
         for f in changed(base, main):
             src, dst = os.path.join(root, f), os.path.join(ws, f)
             if f in mine and main.get(f) == now.get(f):
+                fresh[f] = main.get(f)
                 continue
             if f in mine:
                 both[f] = now.get(f)
                 if f in main:
                     dst = W(root, f"{tid}.theirs", f)
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(src, dst)
+                    put_file(root, src, dst)
                 lines.append(f"  both changed {f}: " + (f"the project's version is in {dst}, take over what matters"
                                                         if f in main else "it is gone in the project"))
             elif f in main:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(src, dst)
+                put_file(root, src, dst)
                 lines.append(f"  new version of {f}")
                 fresh[f] = main[f]
             else:
@@ -2650,10 +2737,10 @@ def sync_task(root, tid):
                     os.remove(dst)
                 lines.append(f"  removed {f}")
                 fresh[f] = None
-        write_json(W(root, f"{tid}.json"), main)
-        record(root, "task_sync", task=tid, base=digest(main), conflicts=both)
         if fresh and os.path.isfile(P(ws, "log.jsonl")):
             record(ws, "synced", files=fresh)
+        write_json(W(root, f"{tid}.{digest(main)}.json"), main)
+        record(root, "task_sync", task=tid, base=digest(main), conflicts=both)
     return lines or ["  nothing new"]
 
 
@@ -2666,7 +2753,7 @@ def cmd_tasks(a, root):
 
 
 def cmd_task(a, root):
-    s, c = load(root) if a.do in ("start", "again") else load_tasks(root)
+    s, c = load(root) if a.do == "again" else load_tasks(root)
     if a.do == "start":
         require_locked(s, c)
         ids = a.ids or ready_tasks(s, c)[0]
@@ -2708,7 +2795,11 @@ def cmd_task(a, root):
         if len(a.why.strip()) < 10:
             raise Stop(["say what is wrong with it"], f"bones.py task again {tid} --why \"...\"")
         if lid != current(s):
-            raise Stop([f"{tid} belongs to {lid}, which is not the open layer"], f"bones.py reopen {lid} --why \"...\"")
+            raise Stop([f"{tid} belongs to {lid}, which is not the open layer"],
+                       f"bones.py reopen {lid} --why \"...\"" if lid in s["closed"] else f"finish {current(s)} first")
+        if tid in s["retired"]:
+            raise Stop([f"{tid} was corrected by {s['retired'][tid]}, whose check counts now"],
+                       f"bones.py task again {s['retired'][tid]} --why \"...\"")
         if s["tasks"].get(tid, {}).get("state") not in ("done", "running"):
             raise Stop([f"{tid} has not been started"], "bones.py tasks")
         record(root, "task_again", task=tid, why=a.why)
@@ -2716,7 +2807,7 @@ def cmd_task(a, root):
         cmd_tasks(a, root)
 
 
-def task_brief(root, s, c, tid):
+def task_brief(root, tid):
     if not tid:
         raise Stop(["which task?"], "bones.py brief task T1")
     s, c = load_tasks(root)
@@ -2812,19 +2903,28 @@ def cmd_reply(a, root):
 
 def cmd_spawn(a, root):
     """The whole graph by itself: starts what is ready, hands in what is finished, starts what became ready."""
-    s, c = load(root)
+    s, c = load_tasks(root)
     require_locked(s, c)
     if not current(s) or not tasks_of(layer_of(c, current(s))):
         raise Stop(["this layer has no tasks"], "bones.py status")
-    lid = current(s)
-    name, command, env = role_config("worker")
-    if spawning(root):
+    role_config("worker")
+    fd = try_lock(P(root, "spawn.lock"))
+    if fd is None:
         raise Stop(["bones.py spawn is already at work here"], "bones.py tasks")
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError), open(P(root, "spawn.json"), encoding="utf-8") as fh:
-        for pid in json.load(fh)["children"]:  # left over from a run that was killed: never two workers in one copy
-            kill_tree(pid)
-    kids = set()
-    write_json(P(root, "spawn.json"), {"pid": os.getpid(), "children": []})
+    try:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError), \
+                open(P(root, "spawn.json"), encoding="utf-8") as fh:
+            for pid, when in json.load(fh)["children"].items():  # workers of a run that was killed: never two in one copy
+                if when and started(int(pid)) == when:
+                    kill_tree(int(pid))
+        run_graph(a, root, current(s))
+    finally:
+        unlock(fd)
+
+
+def run_graph(a, root, lid):
+    name, command, env = role_config("worker")
+    kids = {}
     say = threading.Lock()
 
     def tell(line):
@@ -2834,8 +2934,10 @@ def cmd_spawn(a, root):
 
     def born(pid):
         with say:
-            kids.add(pid)
-            write_json(P(root, "spawn.json"), {"pid": os.getpid(), "children": sorted(kids)})
+            for k in [k for k in kids if int(k) not in CHILDREN]:
+                del kids[k]
+            kids[str(pid)] = started(pid)
+            write_json(P(root, "spawn.json"), {"children": kids})
 
     def work(tid):
         for turn in range(1, 2 * MAX_ROUNDS + 1):
@@ -2844,7 +2946,9 @@ def cmd_spawn(a, root):
             code, out = run_command(command, W(root, tid), a.timeout, prompt, {**env, "BONES_ROLE": f"task {tid}|{root}"},
                                     on_start=born)
             n = keep_output(root, f"task {tid}: {name}", code, out)
-            s, _ = load(root)
+            if STOPPED.is_set():
+                return f"  {tid}: stopped; its copy stays"
+            s = state(root)
             if s["tasks"].get(tid, {}).get("state") == "done":
                 return f"  {tid}: done and merged"
             if tid not in s["tasks"]:
@@ -2855,24 +2959,28 @@ def cmd_spawn(a, root):
                 return "  " + " ".join(finish_task(root, tid)[:1])
             except Stop as e:
                 tell(f"  {tid}: {e.problems[0].splitlines()[0][:200]}")
-                s, _ = load(root)
+                s = state(root)
                 if s["tasks"][tid]["fails"] >= MAX_ROUNDS or s["diagnose"] == lid and s["tasks"][tid]["fails"]:
                     return f"  {tid}: stopped, the cause has to be searched"
                 record(root, "task_handover", task=tid, note="Not accepted yet: " + "; ".join(e.problems)[:900]
                        + f" | next: {e.next}")
         return f"  {tid}: no result after {2 * MAX_ROUNDS} turns"
 
-    busy, given_up = {}, set()
+    busy, given_up, c = {}, set(), load_tasks(root)[1]
     with concurrent.futures.ThreadPoolExecutor(max_workers=c.get("max_parallel", MAX_PARALLEL)) as pool:
-        while True:
-            s, c = load(root)
+        while not STOPPED.is_set():
+            s, c = load_tasks(root)
             mine = [t["id"] for t in tasks_of(layer_of(c, lid))]
             left = [k for k in mine if s["tasks"].get(k, {}).get("state") == "running" and k not in busy.values()
                     and k not in given_up]  # from a run that was interrupted
-            if not s["diagnose"] and not s["escalated"]:
+            if s["locked"] and current(s) == lid and not s["diagnose"] and not s["escalated"]:
                 for tid in ready_tasks(s, c)[0]:
-                    start_task(root, tid)
-                    left.append(tid)
+                    try:
+                        start_task(root, tid)
+                        left.append(tid)
+                    except Stop as e:
+                        tell(f"  {tid}: {'; '.join(e.problems)}")
+                        given_up.add(tid)
             for tid in left:
                 busy[pool.submit(work, tid)] = tid
             if not busy:
@@ -2883,10 +2991,9 @@ def cmd_spawn(a, root):
                     tell(f.result())
                 except Stop as e:
                     tell(f"  {tid}: {'; '.join(e.problems)}")
-                if load(root)[0]["tasks"].get(tid, {}).get("state") != "done":
+                if state(root)["tasks"].get(tid, {}).get("state") != "done":
                     given_up.add(tid)
-    drop_lock(P(root, "spawn.json"))
-    s, c = load(root)
+    s, c = load_tasks(root)
     bad = [k for k in mine if s["tasks"].get(k, {}).get("state") != "done"]
     if bad:
         raise Stop([f"{k} is not done" for k in bad], stuck(s) or "bones.py tasks")
@@ -2898,15 +3005,17 @@ def cmd_archive(a, root):
     if not s["done"] and not s["stopped"] and not a.unfinished:
         raise Stop(["the task is not finished"], "finish it, or bones.py archive --unfinished")
     dst = P(root, "archive", time.strftime("%Y%m%d-%H%M%S"))
-    os.makedirs(dst)
-    for f in os.listdir(P(root)):
-        if f not in ("archive", "lock"):
-            shutil.move(P(root, f), os.path.join(dst, f))
+    with merging(root):  # an interrupted merge is undone first
+        os.makedirs(dst)
+        for f in os.listdir(P(root)):
+            if f != "archive" and not f.endswith(".lock"):
+                shutil.move(P(root, f), os.path.join(dst, f))
     print(f"Moved to {dst}")
 
 
 def on_term(*_):
     """Shells of agents end long commands with SIGTERM: leave nothing half done and no children behind."""
+    STOPPED.set()
     for pid in list(CHILDREN):
         kill_tree(pid)
     sys.exit(143)

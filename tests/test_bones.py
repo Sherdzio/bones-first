@@ -1258,7 +1258,8 @@ class Tasks(Case):
         self.go(card("T1"), card("T2"))
         self.ok("task", "start")
         self.work("T1", "x = 1\n", "app.py")
-        self.put(".bones/work/T1.json", bones.manifest(os.path.join(self.d, ".bones/work/T1")))
+        base = bones.load(self.d)[0]["tasks"]["T1"]["base"]
+        self.put(f".bones/work/T1.{base}.json", bones.manifest(os.path.join(self.d, ".bones/work/T1")))
         self.no("changed by hand", "task", "done", "T1")
 
     def test_changed_card_starts_again_the_rest_stays(self):
@@ -1363,7 +1364,7 @@ class Tasks(Case):
         import signal
         self.killed_merge(signal.SIGTERM)
         self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
-        self.assertFalse(os.path.exists(os.path.join(self.d, ".bones/merge.lock")))
+        self.assertFalse(os.path.exists(os.path.join(self.d, ".bones/merge.json")))
         self.work("T2")
         self.ok("task", "done", "T2")
 
@@ -1506,22 +1507,245 @@ class Tasks(Case):
         self.assertIn("fails in the project even without my work", self.ok("tasks"))
         self.ok("task", "again", "T1", "--why", "somebody broke the file")
 
-    def test_failed_task_is_not_forgotten_behind_another_search(self):
+    def test_nothing_is_merged_on_an_open_base(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("reopen", "L1", "--why", "total is wrong now")
+        self.no("is open again: nothing is merged", "task", "done", "T1")
+        self.no("finish L1 first", "task", "again", "T1", "--why", "it has to wait")
+        self.ok("check")
+        self.ok("task", "done", "T1")
+
+    # ---- found by the second review of 2.0
+    def exhaust(self):
         self.go(card("T1"), card("T2"))
         self.ok("task", "start")
         self.work("T1", "def value():\n    return -1\n")
-        self.put("app.py", "def total(xs):\n    return 0\n")
-        for _ in range(2):
-            self.no("", "task", "done", "T1")
-        self.ok("reopen", "L1", "--why", "total is wrong now")
-        for _ in range(3):
-            self.b("check")
-        self.no("fails in its own copy", "task", "done", "T1")
-        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L1")
-        self.ok("diagnose", self.diagnosis(layer="L1", fault="L1"))
-        self.put("app.py", "def total(xs):\n    return sum(xs)\n")
+        for n in range(4):
+            for _ in range(3):
+                self.no("fails in its own copy", "task", "done", "T1")
+            if n < 3:
+                self.ok("diagnose", self.diagnosis(n=n + 1, layer="L2", fault="L2"))
+        self.assertIn("3 searches and 9 repairs", self.ok("status"))
+
+    def test_decision_of_the_user_reaches_a_task(self):
+        self.exhaust()
+        self.assertNotIn("blocked", self.ok("decide", "--choice", "retry", "--quote", "try again please"))
+        self.work("T1")
+        self.ok("task", "done", "T1")
+
+    def test_accepting_closes_the_layer_of_a_task(self):
+        self.exhaust()
+        self.assertIn("all layers closed", self.ok("decide", "--choice", "accept", "--quote", "leave it"))
+        self.no("no longer taken", "task", "done", "T1")
+        self.ok("finish")
+        self.assertIn("T1 was never handed in", self.get(".bones/REPORT.md"))
+
+    def test_edit_after_an_interrupted_merge_survives(self):
+        self.put("parts/t1.py", "ORIGINAL = 1\n")
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        h = lambda x: bones.file_hash(self.put("x.tmp", x))
+        j = {"task": "T1", "n": 99, "new_dirs": [], "was": {"parts/t1.py": h("ORIGINAL = 1\n")}, "new": {"parts/t1.py": h("merged\n")}}
+        os.remove(os.path.join(self.d, "x.tmp"))
+        self.put(".bones/work/T1.undo/parts/t1.py", "ORIGINAL = 1\n")
+        self.put(".bones/merge.json", j)
+        self.put("parts/t1.py", "MY EDIT = 1\n")
+        self.work("T2")
+        self.assertIn("left alone: parts/t1.py", self.ok("task", "done", "T2"))
+        self.assertEqual(self.get("parts/t1.py"), "MY EDIT = 1\n")
+        self.assertEqual(self.get(".bones/evidence/T1-before-the-merge/parts/t1.py"), "ORIGINAL = 1\n")
+
+    def test_file_becomes_a_folder_and_back(self):
+        self.put("parts/a", "OLD")
+        bad = self.py("import os; assert not os.path.isdir('parts/a') or os.path.isdir('.bones') is False")
+        self.go(card("T1", writes=["parts/a", "parts/a/**"], check=bad + " && " + self.py("assert open('parts/a/b.txt').read()")), card("T2"))
+        self.ok("task", "start")
+        os.remove(os.path.join(self.d, ".bones/work/T1/parts/a"))
+        self.work("T1", "new", "parts/a/b.txt")
+        self.no("fails in the project", "task", "done", "T1")
+        self.assertEqual(self.get("parts/a"), "OLD")
+
+    def pair(self):
+        first = card("T1", check=self.py("import parts.t1 as p; assert p.value() == 1"))
+        second = card("U1", needs=["T1"], writes=["parts/t1.py"], replaces=["T1"], check=self.py("import parts.t1 as p; assert p.value() == 2"))
+        self.go(first, card("T2"), second)
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start", "U1")
+        self.work("U1", "def value():\n    return 2\n", "parts/t1.py")
+        self.ok("task", "done", "U1")
+
+    def test_corrected_task_stays_corrected(self):
+        self.pair()
+        self.no("corrected by U1", "task", "again", "T1", "--why", "it looks wrong")
+        self.ok("task", "again", "U1", "--why", "one more thing to do")
+        self.work("T2")
+        self.ok("task", "done", "T2")
+
+    def test_same_size_and_same_second_is_still_noticed(self):
+        first = card("T1", check=self.py("import parts.t1 as p; assert p.value() == 7"))
+        second = card("U1", needs=["T1"], writes=["parts/t1.py"], check=self.py("import parts.t1 as p; assert p.value() == 1"))
+        self.go(first, card("T2"), second)
+        self.ok("task", "start")
+        self.work("T1", "def value():\n    return 7\n")
+        self.ok("task", "done", "T1")
+        bones.subprocess.run([sys.executable, "-c", "import parts.t1"], cwd=self.d, check=True)  # leaves a .pyc
+        self.ok("task", "start", "U1")
+        self.work("U1", "def value():\n    return 1\n", "parts/t1.py")
+        self.no("the check of T1 fails", "task", "done", "U1")
+
+    def test_unreviewed_inner_work_shows_outside(self):
+        self.go(card("T1", own_lead=True, writes=["parts/t1.py", "parts/note.md"]), card("T2"))
+        self.ok("task", "start")
+        x = self.inner_task()
+        x.ok("alone", "--why", "the worker has no subagents and cannot reach the user")
+        x.ok("finish")
+        self.ok("task", "done", "T1")
+        self.work("T2")
+        self.ok("task", "done", "T2")
         self.ok("check")
-        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L2")
+        self.ok("finish")
+        self.no("nobody except the worker", "gate")
+        self.assertIn("T1: the worker has no subagents", self.get(".bones/REPORT.md"))
+        self.ok("decide", "--choice", "accept", "--quote", "all right for me")
+        self.ok("gate")
+
+    def test_draft_of_the_lead_disturbs_nobody(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        good = self.get(".bones/contract.json")
+        self.put(".bones/contract.json", good[:200])
+        self.work("T1")
+        self.assertIn("one task: T1", self.ok("brief", "task", "T1"))
+        self.ok("task", "done", "T1")
+
+    def test_kept_version_is_in_the_report(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.put("parts/t1.py", "def value():\n    return 5\n")
+        self.no("meanwhile", "task", "done", "T1")
+        self.ok("task", "sync", "T1")
+        self.no("still the one from before", "task", "done", "T1")
+        self.ok("task", "done", "T1", "--kept", "five was only a trial of mine")
+        self.work("T2")
+        self.ok("task", "done", "T2")
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("five was only a trial", self.get(".bones/REPORT.md"))
+
+    def test_new_goal_under_an_old_name_is_named(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.amend(lambda ts: ts[0].update(goal="part T1 now also handles text"))
+        self.ok("task", "start", "T1")
+        self.assertIn("proves little", self.ok("task", "done", "T1"))
+
+    HARNESS = """
+import sys, os
+sys.path.insert(0, {scripts!r})
+import bones
+left, hard, names = int(sys.argv[1]), sys.argv[2] == 'kill', set(sys.argv[3].split(','))
+def trace(frame, event, arg):
+    global left
+    if frame.f_code.co_filename != bones.__file__ or frame.f_code.co_name not in names:
+        return None
+    if event == 'line':
+        left -= 1
+        if left == 0:
+            sys.settrace(None)
+            if hard:
+                os._exit(9)
+            raise SystemExit(143)
+    return trace
+sys.settrace(trace)
+code = bones.main(sys.argv[4:])
+sys.settrace(None)
+print('END' if left > 0 else 'HIT')
+sys.exit(code)
+"""
+
+    def sweep(self, names, args, prepare, step, modes=("kill", "term")):
+        """End the command at many different lines. Afterwards everybody has to be able to finish the work."""
+        prog = os.path.join(tempfile.mkdtemp(), "h.py")
+        self.addCleanup(shutil.rmtree, os.path.dirname(prog), True)
+        with open(prog, "w", encoding="utf-8") as fh:
+            fh.write(self.HARNESS.format(scripts=os.path.join(SK, "scripts")))
+        safe = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, safe, True)
+        prepare()
+        shutil.copytree(self.d, safe + "/x")
+        n = 0
+        for mode in modes:
+            at = 1
+            while True:
+                shutil.rmtree(self.d)
+                shutil.copytree(safe + "/x", self.d)
+                r = subprocess.run([sys.executable, "-B", prog, str(at), mode, names, "--root", self.d, *args],
+                                   capture_output=True, text=True, encoding="utf-8")
+                where = f"{mode} at step {at} of {args}"
+                n += 1
+                for t in ("T2", "T1"):
+                    if self.state(t) == "open":
+                        self.ok("task", "start", t)
+                    if self.state(t) == "running":
+                        self.work(t)
+                    if self.state(t) == "running":
+                        code, out = self.b("task", "done", t)
+                        if code and "task sync" in out:
+                            self.ok("task", "sync", t)
+                            code, out = self.b("task", "done", t)
+                        self.assertEqual(code, 0, f"{where}, {t}: {out}")
+                self.assertIn("return 1", self.get("parts/t1.py"), where)
+                self.assertIn("return 1", self.get("parts/t2.py"), where)
+                self.assertFalse(os.path.exists(os.path.join(self.d, ".bones/merge.json")), where)
+                code, out = self.b("check")
+                self.assertEqual(code, 0, f"{where}: {out}")
+                if "END" in r.stdout:
+                    break
+                at += step
+        return n
+
+    STEP = int(os.environ.get("BONES_SWEEP", "23"))
+
+    def ready_to_merge(self):
+        self.put("parts/t1.py", "ORIGINAL = 1\n")
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.work("T2")
+
+    def test_ended_anywhere_in_a_merge(self):
+        self.sweep("finish_task,merging,put_back,close_journal,put_file,record,write_json,drop_copy,was_merged",
+                   ["task", "done", "T1"], self.ready_to_merge, self.STEP)
+
+    def test_ended_anywhere_in_a_recovery(self):
+        def prepare():
+            self.ready_to_merge()
+            h = bones.file_hash
+            j = {"task": "T1", "n": len(bones.load_log(self.d)), "new_dirs": [], "was": {"parts/t1.py": h(os.path.join(self.d, "parts/t1.py"))},
+                 "new": {"parts/t1.py": h(os.path.join(self.d, ".bones/work/T1/parts/t1.py"))}}
+            os.makedirs(os.path.join(self.d, ".bones/work/T1.undo/parts"))
+            shutil.copy(os.path.join(self.d, "parts/t1.py"), os.path.join(self.d, ".bones/work/T1.undo/parts/t1.py"))
+            shutil.copy(os.path.join(self.d, ".bones/work/T1/parts/t1.py"), os.path.join(self.d, "parts/t1.py"))
+            self.put(".bones/merge.json", j)
+        self.sweep("merging,put_back,close_journal,put_file,was_merged", ["task", "done", "T2"], prepare, max(self.STEP // 4, 1))
+
+    def test_ended_anywhere_in_a_sync(self):
+        def prepare():
+            self.ready_to_merge()
+            self.ok("task", "done", "T2")
+        self.sweep("sync_task,merging,record,write_json", ["task", "sync", "T1"], prepare, self.STEP)
+
+    def test_ended_anywhere_in_a_start(self):
+        def prepare():
+            self.go(card("T1"), card("T2"))
+        self.sweep("start_task,copy_project,drop_copy,merging,record,write_json", ["task", "start"], prepare, self.STEP)
 
     def test_workers_go_on_while_the_lead_changes_the_plan(self):
         self.go(card("T1"), card("T2"))
@@ -1655,12 +1879,40 @@ print('five lines', tid)
 
     def test_only_one_scheduler(self):
         self.spawn(self.BODY, card("T1"), card("T2"))
-        self.put(".bones/spawn.json", {"pid": os.getpid(), "children": []})
+        fd = bones.try_lock(os.path.join(self.d, ".bones/spawn.lock"))
         self.no("already at work", "spawn")
         self.assertIn("wait, bones.py spawn is at work", self.ok("status"))
-        self.put(".bones/spawn.json", {"pid": 2 ** 22 + 12345, "children": []})
+        bones.unlock(fd)
         self.assertIn("NEXT: bones.py spawn", self.ok("status"))
         self.ok("spawn")
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_stopping_the_scheduler_stops_the_workers(self):
+        import signal
+        import time
+        self.spawn(self.BODY.replace("time.sleep(1)", "open(os.environ['TRACE'] + '/begun' + tid + str(os.getpid()), 'w'); time.sleep(8)"),
+                   card("T1"), card("T2"))
+        p = self.cli("spawn")
+        t0 = time.time()
+        while time.time() - t0 < 15 and len(os.listdir(self.trace)) < 2:
+            time.sleep(0.05)
+        p.send_signal(signal.SIGTERM)
+        p.wait(6)
+        p.stdout.close()
+        time.sleep(1)
+        self.assertEqual(len(os.listdir(self.trace)), 2, "new workers were started")
+        self.assertEqual(self.state("T1"), "running")
+        self.assertFalse(bones.spawning(self.d))
+
+    def test_a_stranger_with_an_old_number_is_not_killed(self):
+        self.spawn(self.BODY, card("T1"), card("T2"))
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **({} if os.name == "nt" else {"start_new_session": True}))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(bones.started(p.pid))
+        self.put(".bones/spawn.json", {"children": {str(p.pid): "another time"}})
+        self.ok("spawn")
+        self.assertIsNone(p.poll())
 
     def test_stopped_scheduler_goes_on_later(self):
         self.spawn(self.BODY, card("T1"), card("T2"))
@@ -1709,6 +1961,12 @@ class Alone(Case):
         self.ok("decide", "--choice", "accept", "--quote", "fine, I looked at it")
         self.ok("gate")
         self.assertIn("accepted by the user", self.get(".bones/REPORT.md"))
+        self.ok("reopen", "L2", "--why", "the guide needs another sentence")
+        self.put("docs/guide.md", "Something completely different.\n")
+        self.ok("verdict", self.verdict(by="worker"))
+        self.ok("check")
+        self.ok("finish")
+        self.no("nobody except the worker", "gate")  # the acceptance was for the work as it was
 
     def test_not_when_a_reviewer_can_be_asked(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g")
@@ -1738,6 +1996,38 @@ class Request(Case):
             self.assertIn(needle, self.ok("status"))
         self.put(".bones/contract.json", self.contract(sharpened="x"))
         self.assertIn("first say what the user really wants", self.ok("status"))
+
+
+class Locks(Case):
+    def test_half_written_entry(self):
+        self.ok("init", "--size", "small", "--goal", "g")
+        self.ok("note", "first note of all")
+        with open(os.path.join(self.d, ".bones/log.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write('{"n": 3, "time": "2026')
+        self.ok("status")
+        self.ok("note", "second note of all")
+        self.assertEqual(len(bones.load_log(self.d)), 3)
+
+    def test_never_two_owners(self):
+        self.ok("init", "--size", "small", "--goal", "g")
+        prog = f"""
+import sys, os, time
+sys.path.insert(0, {os.path.join(SK, 'scripts')!r})
+import bones
+root = {self.d!r}
+for i in range(15):
+    with bones.log_lock(root, 'merge.lock'):
+        fd = os.open(root + '/owner', os.O_CREAT | os.O_EXCL)
+        time.sleep(0.002)
+        os.close(fd)
+        os.remove(root + '/owner')
+    bones.record(root, 'note', text='x' * 3000)
+"""
+        ps = [subprocess.Popen([sys.executable, "-B", "-c", prog], stderr=subprocess.PIPE) for _ in range(6)]
+        for p in ps:
+            err = p.communicate()[1]
+            self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(len(bones.load_log(self.d)), 91)
 
 
 class Graph(unittest.TestCase):

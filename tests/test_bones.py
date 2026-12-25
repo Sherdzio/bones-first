@@ -1051,7 +1051,7 @@ class Tasks(Case):
         self.assertFalse(os.path.exists(os.path.join(self.d, "parts/t1.py")))
         self.ok("task", "done", "T1")
         self.assertTrue(os.path.exists(os.path.join(self.d, "parts/t1.py")))
-        self.assertFalse(os.path.exists(os.path.join(self.d, ".bones/work/T1")))
+        self.assertEqual(os.listdir(os.path.join(self.d, ".bones/work/T1")), [])
         self.work("T2")
         self.assertIn("Now ready: T3", self.ok("task", "done", "T2"))
         self.ok("task", "start", "T3")
@@ -1568,6 +1568,13 @@ class Tasks(Case):
         self.work("T1", "flat", "parts/data")
         self.ok("task", "done", "T1")
         self.assertEqual(self.get("parts/data"), "flat")
+
+    @unittest.skipIf(os.name == "nt", "pipes")
+    def test_output_into_head(self):
+        self.go(*[card(f"T{i}") for i in range(1, 6)])
+        out = bones.run_command(f'{PY} -B "{bones.__file__}" --root "{self.d}" task start | head -1', self.d, 60)[1]
+        self.assertIn("Started: T1", out)
+        self.assertNotIn("Traceback", out)
 
     def test_brief_with_task_in_the_path(self):
         self.go(card("T1"), card("T2"))

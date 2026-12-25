@@ -24,6 +24,9 @@ It works for code, reports, research, planning, operations. It works with **any 
 
 | Habit of agents | What happens here |
 |---|---|
+| Takes a rough request literally | It first writes down what you really want and what an expert would add. Your own words stay in the log, and the critic compares the plan with them |
+| One agent for a job that is far too large | The script estimates the size and refuses. The work is cut into tasks, and the ones that do not wait for each other run at the same time |
+| Parallel agents overwrite each other | Every pair of tasks is checked for collisions before the start. Each worker has its own copy; a merge that breaks something is undone |
 | Details before the foundation | Five layers, from the whole to the details. The next one opens only when the one below is proven |
 | Later work silently breaks earlier work | Every check runs all lower layers again. A broken layer opens again, with everything above it |
 | "Done!" without evidence | Each criterion needs a command that passes, or a verdict by someone else with evidence |
@@ -77,6 +80,17 @@ Then simply say: *"Use bones-first for this."*
 
 Lead, worker, critic, verifier, and a gate that is not a model. No chain of job titles: [why, and when several workers make sense](references/structure.md).
 
+## Large work: a graph, not an org chart
+
+You write the vision. The lead cuts the work into tasks with a goal, the files they read and change, what they give to others and what they take for granted. The script calculates which ones can run together, the critic looks for hidden links, and then the workers start side by side:
+
+```
+L2: 20 tasks, up to 10 at the same time, in 2 wave(s): T1 T2 T3 ... T10 | U1 U2 U3 ... U10
+  longest chain: T1 -> U1 (more agents cannot make it shorter)
+```
+
+A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering. [How to cut](references/split.md), [design](docs/design-2.0.md)
+
 ## Your models, your choice
 
 Before the first task the agent asks you who plays which role: which model, from which provider, and how it is started. One model for everything, or a split: a strong one thinks and checks, a cheap one writes; one vendor works, another criticises. The choice is kept and can be changed at any time. [Setups](references/models.md)
@@ -91,11 +105,12 @@ Before the first task the agent asks you who plays which role: which model, from
 - It cannot see who really wrote a review. It compares names and versions and demands evidence. Someone determined to cheat can. `gate --rerun` in CI is the answer to that.
 - It costs time and tokens. Use `--size small` for small things and nothing at all for one-liners.
 - Contracts run commands on your computer. Read a contract from someone else before you lock it.
-- There is no controlled study that shows better results. What we have is experience. An independent critic tried to cheat the first version and found 23 defects in two rounds. Then Claude Sonnet 5.6 turned messy phone notes into a one-page plan with it, with a fresh critic and verifier each time. They caught a check that found "nut" in "minutes", an unproven claim added while polishing, and a plan that could have gone out with a date in the past. After three failures the search for the cause found two criteria that demanded opposite things. The same trial showed the price: 25 independent answers for one page, because it used all five layers. Reported defects are fixed, almost all with a test. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
+- **For work that fits into one agent we measured no benefit.** Claude Sonnet 5.6 alone solved our five small and medium tasks just as well, and faster. Searching 17,000 lines for 34 hidden defects, one agent found 31, the full process 33. One run each, so this is an observation, not a proof. [All numbers](docs/experiment-2.0.md)
+- It enforces what can be checked. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
 
 ## Files
 
-[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md).
+[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md).
 
 ```bash
 python -m unittest discover -s tests   # the tests play a dishonest agent and must be refused

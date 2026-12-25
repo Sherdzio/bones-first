@@ -2407,7 +2407,7 @@ def start_task(root, tid):
             raise Stop([f"{tid} is already running"], f"bones.py brief task {tid}")
         if tid not in ready_tasks(s, c)[0]:
             raise Stop([f"{tid} cannot start now"], "bones.py tasks")
-        if os.path.isdir(W(root, tid)):  # unfinished work whose card was changed: never thrown away silently
+        if os.path.isdir(W(root, tid)) and os.listdir(W(root, tid)):  # unfinished work whose card was changed: never thrown away silently
             n = next(i for i in range(1, 10_000) if not os.path.exists(W(root, f"{tid}.old{i}")))
             try:
                 os.replace(W(root, tid), W(root, f"{tid}.old{n}"))
@@ -2611,6 +2611,8 @@ def finish_task(root, tid, kept=""):
                   [f"the merge was undone. bones.py task sync {tid} brings the work of the others into your copy, so that you "
                    "can see the failure"])
     drop_copy(root, tid)
+    with contextlib.suppress(OSError):  # the shell of the worker still stands here; without a folder its next command fails
+        os.mkdir(W(root, tid))
     s, c = load_tasks(root)
     ready = ready_tasks(s, c)[0]
     return [f"{tid} is done and merged: {len(mine)} file(s)."
@@ -3006,6 +3008,10 @@ def main(argv=None):
             print(f"PROBLEM: {m}")
         print(f"NEXT: {e.next}")
         return 1
+    except BrokenPipeError:  # the output went to something like `head`; the work itself is done
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except Exception as e:  # noqa: BLE001 - an agent needs a next step, not a stack trace
         if os.environ.get("BONES_DEBUG"):
             raise

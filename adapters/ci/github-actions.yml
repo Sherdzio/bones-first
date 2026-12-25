@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: git clone --depth 1 --branch v1.2.0 https://github.com/Sherdzio/bones-first "$RUNNER_TEMP/bones-first"
+      - run: git clone --depth 1 --branch v2.0.0 https://github.com/Sherdzio/bones-first "$RUNNER_TEMP/bones-first"
       # install what your own checks need here
       - run: |
           if [ ! -f .bones/log.jsonl ]; then echo "no bones-first task in this change"; exit 0; fi

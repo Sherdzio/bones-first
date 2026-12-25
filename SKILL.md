@@ -23,7 +23,7 @@ Below, `bones.py` stands for that full command. Run it in the project folder. Us
 
 | Task | Do this |
 |---|---|
-| A question, a one-line edit | do not use this skill |
+| A question, a one-line edit, or work you can hold in your head at once and check yourself | do not use this skill |
 | One result, at most 3 files, and a mistake costs little | `bones.py init --size small ...` (one layer, no reviewer) |
 | Anything else, also one page that matters | `bones.py init --kind general\|code\|research --request "the user's own words, complete"` |
 

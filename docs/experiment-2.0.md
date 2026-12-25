@@ -41,3 +41,5 @@ A real library of 17,000 lines in 29 files. A program had changed 34 single line
 - It starts to pay where one agent cannot read everything, where nobody would notice a gap, or where a wrong "done" is expensive.
 - Many workers save time in the wave, not in the planning. For 18 minutes of process the work itself took six.
 - Not measured: weaker models as workers, projects over days, tasks without a clear right answer.
+
+The library run used a version from the same day. Afterwards a second independent review found 21 more defects in the script, almost all about commands that are killed at a bad moment; they are repaired and tested, but the large run was not repeated.

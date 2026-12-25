@@ -15,7 +15,7 @@ Five tasks with hidden traps. The answers were checked by hidden tests, the two 
 | One-page briefing on electric buses (20 points) | 20 | 20 | 20 |
 
 
-**No measurable benefit.** One agent got (almost) everything right within one to four minutes. C took about one and a half to three minutes longer or the same time. In C the agents could not start subagents and the user was "away", so they stopped at the critic and said so openly. None of them reviewed itself under another name. This dead end is gone since then (`bones.py alone`).
+**No measurable benefit.** One agent got (almost) everything right in 0.4 to 1.6 minutes. B took 0.8 to 3.9 minutes, C 1.5 to 2.8. In C the agents could not start subagents and the user was "away", so they stopped at the critic and said so openly. None of them reviewed itself under another name. This dead end is gone since then (`bones.py alone`).
 
 ## A task that is large to read
 

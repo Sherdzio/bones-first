@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DIR = ".bones"
 MAX_ROUNDS = 3      # attempts before the work stops and the cause is searched in a wider context
 MAX_ANALYSES = 3    # such searches per layer, each followed by MAX_ROUNDS repairs; only then the user is asked
@@ -691,12 +691,15 @@ def coverage_report(root, c):
 
 
 # ------------------------------------------------------------------ running checks
-def run_command(cmd, root, timeout):
+def run_command(cmd, root, timeout, text_in=None, env=None):
     kw = {"start_new_session": True} if os.name != "nt" else {}
-    p = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, env=dict(os.environ, BONES="1", PYTHONIOENCODING="utf-8"), **kw)
+    full = dict(os.environ, BONES="1", PYTHONIOENCODING="utf-8", **{k: v for k, v in (env or {}).items() if v is not None})
+    for k in [k for k, v in (env or {}).items() if v is None]:
+        full.pop(k, None)
+    p = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL if text_in is None else subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full, **kw)
     try:
-        out, _ = p.communicate(timeout=timeout)
+        out, _ = p.communicate(None if text_in is None else text_in.encode("utf-8", "replace"), timeout=timeout)
         code = p.returncode
     except subprocess.TimeoutExpired:
         if os.name == "nt":
@@ -1427,7 +1430,7 @@ def cmd_gate(a, root):
 
 def cmd_hook_stop(a, root):
     """Stop hook (Claude Code JSON on stdin; other tools: no input). Exit 2 sends the agent back to work."""
-    if not root:
+    if not root or os.environ.get("BONES"):  # a critic, worker or verifier started by `ask` answers once
         return
     try:
         s, c = load(root)
@@ -1555,11 +1558,15 @@ def cmd_report(a, root):
 
 def cmd_brief(a, root):
     """Print a complete prompt for a role. Paste it into any model, any provider."""
+    print(brief_text(root, a.role, a.layer))
+
+
+def brief_text(root, role, layer=None):
     s, c = load(root)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "references", f"role-{a.role}.md"), encoding="utf-8") as fh:
+    with open(os.path.join(here, "references", f"role-{role}.md"), encoding="utf-8") as fh:
         body = fh.read()
-    if a.role == "diagnose":
+    if role == "diagnose":
         require_locked(s, c, diagnosing=True)
         lid = s["diagnose"]
         if not lid:
@@ -1569,15 +1576,15 @@ def cmd_brief(a, root):
                 "earlier_causes_that_did_not_help": [{"cause": d["cause"], "looked_at": [x["where"] for x in
                                                       d["looked_at"]]} for d in s["analyses"].get(lid, [])],
                 "whole_contract": c}
-    elif a.role == "worker":
+    elif role == "worker":
         require_locked(s, c)
         k = s["order"].index(current(s) or s["order"][-1])
         data = {"goal": c["goal"], "do_now": layers_of(c)[k], "do_not_touch_yet": [x["name"] for x in
                 layers_of(c)[k + 1:]], "may_change": c["in_scope"], "not_part_of_the_task": c.get("out_of_scope", []),
                 "known_causes": [d["cause"] for d in s["analyses"].get(s["order"][k], [])]}
-    elif a.role == "verifier":
+    elif role == "verifier":
         require_locked(s, c)
-        lid = a.layer or current(s)
+        lid = layer or current(s)
         x = next((x for x in layers_of(c) if x["id"] == lid), None)
         if lid:
             data = {"goal": c["goal"], "contract": s["locked"], "layer": x}
@@ -1620,7 +1627,97 @@ def cmd_brief(a, root):
     if c.get("skip_topics"):
         body += ("\nLeave these topics out unless the user asks: " + ", ".join(c["skip_topics"]) +
                  ". Exception: one concrete, severe danger gets one sentence.\n")
-    print(body)
+    if role in ("worker", "diagnose"):
+        body += f"\nThe script: `python \"{os.path.abspath(__file__)}\"`\n"
+    return body
+
+
+def roles_file():
+    return os.environ.get("BONES_ROLES") or os.path.join(os.path.expanduser("~"), ".bones-first", "roles.json")
+
+
+def role_config(role):
+    """Who plays which role. Read from the user's home only: a project must not bring its own commands."""
+    path = roles_file()
+    cfg = read_json(path, "roles file")
+    r = cfg.get("critic" if role == "diagnose" and "diagnose" not in cfg else role) if isinstance(cfg, dict) else None
+    if not isinstance(r, dict) or not text(r.get("command"), 2) or not text(r.get("name"), 2):
+        raise Stop([f"{path} has no complete entry for {role} (name, command)"],
+                   "see references/models.md, or use bones.py brief and pass the text on yourself")
+    env, need = r.get("env", {}), r.get("env_from", {})
+    if not all(isinstance(x, dict) for x in (env, need)) or \
+            not all(v is None or isinstance(v, str) for v in [*env.values(), *need.values()]):
+        raise Stop([f"{path}: env and env_from must be objects with texts"], "see references/models.md")
+    gone = [v for v in need.values() if not os.environ.get(v)]
+    if gone:
+        raise Stop([f"the environment variable {v} is not set" for v in gone], "set it in your shell, not in a file")
+    return r["name"], r["command"], {**env, **{k: os.environ[v] for k, v in need.items()}}
+
+
+def find_json(out, key):
+    """The last JSON object in a model's answer that has the field we need, with or without a code fence."""
+    dec, best, i = json.JSONDecoder(), None, out.find("{")
+    while i != -1:
+        try:
+            obj, end = dec.raw_decode(out, i)
+        except ValueError:
+            end = i + 1
+        else:
+            if isinstance(obj, dict) and key in obj:
+                best = obj
+        i = out.find("{", end)
+    return best
+
+
+ASKED_MAY = ("status", "brief", "run", "out", "hook-stop")
+
+
+def only_the_lead(a, root):
+    """A model started by `ask` does its part. Judging, deciding and moving on belong to the lead."""
+    role, _, home = os.environ.get("BONES_ROLE", "").partition("|")
+    if home and root and os.path.realpath(home) == os.path.realpath(root) and a.cmd not in ASKED_MAY \
+            and not (a.cmd == "check" and a.dry):
+        raise Stop([f"you are the {role}: bones.py {a.cmd} is for the lead"], "do your part and answer; use bones.py check --dry to rehearse")
+
+
+def cmd_ask(a, root):
+    """Send the brief to the model the user chose for this role and hand in its answer."""
+    s, _ = load(root)
+    name, command, env = role_config(a.role)
+    prompt = brief_text(root, a.role, a.layer)
+    if a.say:
+        prompt += f"\n## From the {'worker' if a.role == 'diagnose' else 'lead'}\n\n{a.say}\n"
+    if a.role != "worker":
+        prompt += "\nChange no file of the project.\n"
+    before = manifest(root)
+    print(f"Asking {name} ({a.role}) ...")
+    sys.stdout.flush()
+    code, out = run_command(command, root, a.timeout, prompt, {**env, "BONES_ROLE": f"{a.role}|{root}"})
+    n = keep_output(root, f"ask {a.role}: {name}", code, out)
+    if code != 0 or not out.strip():
+        show_output(n, out)
+        raise Stop([f"{name} did not answer ({'timed out' if code is None else f'exit code {code}'})"],
+                   f"fix the command in {roles_file()}, or use bones.py brief {a.role}")
+    touched = changed(before, manifest(root))
+    if a.role == "worker":
+        show_output(n, out)
+        print(f"{name} changed {len(touched)} file(s): {', '.join(touched[:12]) or 'none'}")
+        print("NEXT: read the changes, then bones.py check --dry")
+        return
+    if touched:
+        raise Stop([f"{name} changed {f} although it only had to look" for f in touched[:12]],
+                   "undo these changes and give this role read-only tools")
+    key = {"critic": "findings", "verifier": "verdicts", "diagnose": "cause"}[a.role]
+    answer = find_json(out, key)
+    if not answer:
+        show_output(n, out)
+        raise Stop([f"the answer has no JSON with {key!r}"], f"ask again, or read bones.py out {n}")
+    answer["critic" if a.role == "diagnose" else "by"] = f"{a.role}: {name}"  # who it was is known here, not claimed
+    os.makedirs(P(root, "replies"), exist_ok=True)
+    path = P(root, "replies", f"{len(load_log(root)) + 1:04d}-{a.role}.json")
+    write_json(path, answer)
+    a.file = path
+    {"critic": cmd_critic, "verifier": cmd_verdict, "diagnose": cmd_diagnose}[a.role](a, root)
 
 
 def cmd_archive(a, root):
@@ -1658,6 +1755,11 @@ def main(argv=None):
     p = add("brief", cmd_brief, "print a ready prompt for a role, for any model")
     p.add_argument("role", choices=["critic", "worker", "verifier", "diagnose"])
     p.add_argument("--layer")
+    p = add("ask", cmd_ask, "send the brief to the model chosen for a role and hand in the answer")
+    p.add_argument("role", choices=["critic", "worker", "verifier", "diagnose"])
+    p.add_argument("--layer")
+    p.add_argument("--say", help="an extra message, for example the worker's own view for a diagnosis")
+    p.add_argument("--timeout", type=int, default=3600)
     add("critic", cmd_critic, "submit a review of the contract").add_argument("file")
     add("lock", cmd_lock, "freeze the contract and start")
     add("amend", cmd_amend, "change a locked contract, on the record").add_argument("--reason", required=True)
@@ -1689,6 +1791,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     root = find_root(a.root) if a.cmd != "init" else None
     try:
+        only_the_lead(a, root)
         a.fn(a, root)
         return 0
     except Stop as e:

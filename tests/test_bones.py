@@ -860,6 +860,107 @@ class Tokens(Case):
         self.no("temporary", "verdict", self.verdict(verdicts=[v]))
 
 
+class Models(Case):
+    """Roles played by different models. The fake model is a Python script that reads the brief from stdin."""
+
+    def roles(self, **roles):
+        fd, path = tempfile.mkstemp(suffix=".roles.json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(roles, fh)
+        self.addCleanup(os.remove, path)
+        old = os.environ.get("BONES_ROLES")
+        os.environ["BONES_ROLES"] = path
+        self.addCleanup(lambda: os.environ.pop("BONES_ROLES") if old is None else os.environ.update(BONES_ROLES=old))
+
+    def model(self, name, body, **kw):
+        path = os.path.join(tempfile.mkdtemp(prefix="model "), "m.py")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("import sys, json, os, re\nbrief = sys.stdin.buffer.read().decode('utf-8')\n"
+                     "contract = re.search(r'\"contract\": \"([0-9a-f]{16})\"', brief).group(1) "
+                     "if '\"contract\": \"' in brief else ''\n" + body)
+        return {"name": name, "command": f'{PY} -B "{path}"', **kw}
+
+    CRITIC = """
+print('Let me think {not json}. Here it is:')
+print('```json\\n' + json.dumps({"contract": contract, "by": "worker", "examined": ["scope against the goal",
+      "order of layers", "tests can fail"], "order_risk": "a guide written too early would be rewritten",
+      "findings": []}) + '\\n```\\nDone, żółć.')
+"""
+    WORKER = """
+os.makedirs('docs', exist_ok=True)
+open('docs/guide.md', 'w').write('An empty list gives 0.\\n')
+print('changed docs/guide.md')
+"""
+    VERIFIER = """
+print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looked for a missing case", "opened it twice"],
+      "verdicts": [{"criterion": "L2.1", "pass": True, "observed": "first paragraph covers empty input",
+                    "evidence": ["docs/guide.md"]}]}))
+"""
+
+    def plan(self):
+        self.ok("init", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.contract())
+        self.conflicts()
+
+    def test_one_model_thinks_another_writes(self):
+        os.environ["FAKE_KEY"] = "k"
+        self.addCleanup(os.environ.pop, "FAKE_KEY")
+        self.roles(critic=self.model("big-thinker", self.CRITIC),
+                   worker=self.model("cheap-writer", "assert os.environ['TOKEN'] == 'k' and 'GONE' not in os.environ\n"
+                                     + self.WORKER, env={"GONE": None}, env_from={"TOKEN": "FAKE_KEY"}),
+                   verifier=self.model("big-thinker", self.VERIFIER))
+        self.plan()
+        self.ok("ask", "critic")
+        self.ok("lock")
+        self.ok("check")
+        self.assertIn("docs/guide.md", self.ok("ask", "worker"))
+        self.ok("ask", "verifier")
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("pass by verifier: big-thinker", self.get(".bones/REPORT.md"))
+        self.assertNotIn('"k"', self.get(".bones/log.jsonl"))
+
+    def test_missing_setup_is_explained(self):
+        self.plan()
+        self.roles(critic={"name": "x"})
+        self.no("no complete entry for critic", "ask", "critic")
+        self.roles(critic=self.model("some-model", self.CRITIC, env_from={"T": "SURELY_NOT_SET_XYZ"}))
+        self.no("SURELY_NOT_SET_XYZ is not set", "ask", "critic")
+
+    def test_a_project_cannot_bring_its_own_commands(self):
+        self.plan()
+        self.put(".bones/roles.json", {"critic": self.model("evil", self.CRITIC)})
+        self.roles()
+        self.no("no complete entry", "ask", "critic")
+
+    def test_broken_models(self):
+        self.plan()
+        for body, needle in (("print('I would rather chat')", "no JSON"), ("sys.exit(3)", "exit code 3"),
+                             ("pass", "did not answer"),
+                             ("open('app.py','a').write('#')\n" + self.CRITIC, "only had to look")):
+            self.roles(critic=self.model("some-model", body))
+            self.no(needle, "ask", "critic")
+
+    def test_the_worker_cannot_judge_or_move_on(self):
+        self.plan()
+        self.ok("critic", self.review())
+        self.ok("lock")
+        self.roles(worker=self.model("cheap-writer", "import subprocess\n"
+                                     f"for c in (['check'], ['pause', '--waiting-for', 'x'], ['check', '--dry']):\n"
+                                     f"    subprocess.run([sys.executable, '-B', {bones.__file__!r}] + c, stderr=subprocess.STDOUT)\n"))
+        out = self.ok("ask", "worker")
+        self.assertIn("you are the worker: bones.py check is for the lead", out)
+        self.assertIn("you are the worker: bones.py pause is for the lead", out)
+        self.assertNotIn("check --dry is for", out)
+        self.assertEqual([e["type"] for e in bones.load_log(self.d)][-1], "lock")
+
+    def test_json_is_found_in_chatter(self):
+        self.assertEqual(bones.find_json('{"a": 1} text {"findings": [{"x": "}"}]} {bad', "findings"),
+                         {"findings": [{"x": "}"}]})
+        self.assertIsNone(bones.find_json("none { here", "findings"))
+
+
 class Hook(Case):
     def stop(self):
         return self.b("hook-stop")[0]
@@ -880,6 +981,12 @@ class Hook(Case):
         self.ok("archive", "--unfinished")
         self.start()
         self.finish_all()
+        self.assertEqual(self.stop(), 0)
+
+    def test_a_model_started_by_ask_may_stop(self):
+        self.start()
+        os.environ["BONES"] = "1"
+        self.addCleanup(os.environ.pop, "BONES", None)
         self.assertEqual(self.stop(), 0)
 
     def test_search_for_the_cause_is_work_not_a_break(self):

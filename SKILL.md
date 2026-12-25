@@ -4,7 +4,7 @@ description: Keeps an agent honest on any multi-step task - code, research, writ
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # bones-first
@@ -96,6 +96,10 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 - "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones.py cover`.
 - "Go deeper" means new sources and a new angle (`round: 2` in the claims), not the same answer in longer form.
 - Leave `skip_topics` out unless the user asks. A concrete, severe danger still gets one sentence.
+
+## Different models for different roles
+
+If `~/.bones-first/roles.json` exists, the user has chosen who plays which role. Then use `bones.py ask critic|worker|verifier|diagnose` instead of passing briefs on yourself; it hands in the answer too. With a separate worker you are the lead: plan, decide, read its changes, but do not do its work. Setup: [references/models.md](references/models.md).
 
 ## Save tokens
 

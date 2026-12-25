@@ -77,6 +77,10 @@ Then simply say: *"Use bones-first for this."*
 
 Lead, worker, critic, verifier, and a gate that is not a model. No chain of job titles: [why, and when several workers make sense](references/structure.md).
 
+## Your models, your choice
+
+One model for everything, or a split: Claude thinks and checks, DeepSeek writes; one vendor works, another criticises. Put a command behind each role and `bones.py ask worker` does the rest. [Setups](references/models.md)
+
 ## Saves tokens
 
 `bones.py run COMMAND` keeps the full output in a file and shows the model only the lines that matter; `bones.py out N --grep WORD` finds the rest. The idea is Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mode-mcp/): search and execute, and keep the middle out of the conversation. In our own test, a command that printed 1.5 MB reached the model as less than 1 KB. Short commands save nothing. [More](references/tokens.md)
@@ -91,7 +95,7 @@ Lead, worker, critic, verifier, and a gate that is not a model. No chain of job 
 
 ## Files
 
-[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [tokens](references/tokens.md).
+[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md).
 
 ```bash
 python -m unittest discover -s tests   # the tests play a dishonest agent and must be refused

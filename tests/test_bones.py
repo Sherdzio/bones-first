@@ -1328,8 +1328,8 @@ class Tasks(Case):
     def killed_merge(self, sig):
         import time
         self.put("parts/t1.py", "ORIGINAL = 1\n")
-        flag = os.path.join(self.d, ".bones", "work", "T1")  # in the project, not in the copy, the check is slow
-        slow = f"""{PY} -c "import parts.t1 as p, os, time; v = p.value(); os.path.isdir(r'{flag}') and time.sleep(20); assert v" """
+        # in the project, not in the copy, the check is slow
+        slow = f"""{PY} -c "import parts.t1 as p, os, time; v = p.value(); os.path.isdir('.bones/work/T1') and time.sleep(20); assert v" """
         self.go(card("T1", check=slow), card("T2"))
         self.ok("task", "start")
         self.work("T1")

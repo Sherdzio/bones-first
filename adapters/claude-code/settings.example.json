@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "S=\"$HOME/.claude/skills/bones-first/scripts/bones.py\"; [ -f \"$S\" ] || exit 0; PY=$(command -v python3 || command -v python) || exit 0; \"$PY\" \"$S\" hook-stop",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

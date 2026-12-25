@@ -1,0 +1,21 @@
+# Copy to .github/workflows/bones.yml in YOUR project and commit the .bones folder.
+# It proves the finished task again on a machine the agent does not control.
+name: bones-first gate
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: git clone --depth 1 --branch v1.0.0 https://github.com/Sherdzio/bones-first "$RUNNER_TEMP/bones-first"
+      # install what your own checks need here
+      - run: |
+          if [ ! -f .bones/log.jsonl ]; then echo "no bones-first task in this change"; exit 0; fi
+          python "$RUNNER_TEMP/bones-first/scripts/bones.py" gate --rerun

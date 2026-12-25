@@ -1,0 +1,106 @@
+---
+name: bones-first
+description: Keeps an agent honest on any multi-step task - code, research, writing, planning, operations. A small script enforces the order big picture first, details later, and lets nothing count as done without proof. It demands a contract, an independent critic before the work, automatic checks, an independent verifier after it, and a proven cause after three failed attempts. Use when a task has several steps, when quality matters more than speed, when work must be verified, when an agent skips steps, polishes details too early, goes in circles or says "done" without evidence. Not for one-line answers or trivial edits.
+license: MIT
+compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
+metadata:
+  version: "1.0.0"
+---
+
+# bones-first
+
+You do not decide what comes next. `scripts/bones.py` does. Your loop:
+
+1. Run `python SKILL_FOLDER/scripts/bones.py status`.
+2. Do what the line `NEXT:` says. Nothing else.
+3. Repeat until `STATE: done`, then report to the user.
+
+Below, `bones.py` stands for that full command. Run it in the project folder. Use `python3` or `py` if `python` is missing.
+
+**Why:** an error in the foundation makes all work above it worthless. Finishing one part while the whole is still wrong is the most expensive mistake there is.
+
+## When to use which size
+
+| Task | Do this |
+|---|---|
+| A question, a one-line edit | do not use this skill |
+| One result, at most 3 files | `bones.py init --size small ...` (one layer, no reviewer) |
+| Anything else | `bones.py init --kind general\|code\|research --goal "..."` |
+
+`code` adds a conflict check and a check that must fail. `research` adds sources for every fact. You need nothing else from the reference files unless `NEXT:` or this page points to them.
+
+## 1. Plan: `.bones/contract.json`
+
+`init` writes a template with five layers. Keep the order, replace every TODO and **drop what you do not need**: two or three layers are enough for a one-page result, and every layer costs a round of proof.
+
+| Scale | Layer | Question it answers |
+|---|---|---|
+| 1 | Frame | What is the outcome, for whom, and which decisions does everything rest on? |
+| 2 | Skeleton | Does the whole thing exist from start to end, in rough form? |
+| 3 | Parts | Is every main part complete, and do the parts fit? |
+| 4 | Details | Are exceptions, special cases and exact values right? |
+| 5 | Polish | Wording, appearance, speed, comfort |
+
+One result must be able to meet all criteria at once. Test your order with one question: *if this layer turns out wrong, what above it is thrown away?* Whatever ruins the most comes first. Examples from different fields: [references/order.md](references/order.md).
+
+Every criterion has exactly one kind of proof:
+- `check`: a command that ends with exit code 0. Prefer this. Most things can be counted, compared or searched.
+- `judge`: a question for the verifier, plus `watch`, the files it depends on.
+
+Words such as "good" or "works properly" are refused. Write what one would see or measure.
+Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it.
+Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
+
+## 2. Critic, conflicts, lock
+
+- `bones.py brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones.py critic FILE`.
+- With kind `code` (not on small tasks): look for conflicts with what already exists **before** you start and write `.bones/conflicts.json`. If there is a conflict, tell the user before you build.
+- `bones.py lock` freezes the contract. A later change needs `amend --reason` and a new review. Keep the id of a layer that has failed before.
+
+## 3. Work, one layer at a time
+
+- Do only the current layer. Work on a later one is refused as `out of order`.
+- Change only files in `in_scope`. For anything else you notice: `bones.py note "..."`.
+- `bones.py check --dry` rehearses for free. `bones.py check` counts as an attempt.
+- Every check runs the lower layers again. If your work broke one, it opens again together with everything above it.
+- `verdict missing` or `verdict stale` means: `bones.py brief verifier` (add `--layer L2` for a certain layer), fresh context, save the reply unchanged, `bones.py verdict FILE`.
+- If later layers work on the same file, set `"recheck": "at_finish"` on the earlier verdicts. Otherwise every edit asks for a new one.
+
+## 4. When it does not work
+
+Do not go to the user after three failures. Go wider:
+
+```
+3 attempts -> search 1 -> 3 repairs -> search 2 -> 3 repairs -> search 3 -> 3 repairs -> only now the user
+```
+
+The same search starts when finished layers break again three times in total, because then two layers undo each other.
+
+A search means: stop repairing. Worker and critic look **together** at the wider context (`bones.py brief diagnose`; add your own view as the worker below it), rule out other explanations and prove the cause. `bones.py diagnose FILE` runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.
+
+## 5. Finish and report
+
+`bones.py finish` proves everything once more and writes `.bones/REPORT.md`. Then tell the user, briefly and in their language:
+1. the result,
+2. the proof for each criterion,
+3. everything under **Not proven**, word for word,
+4. what you noticed but did not change.
+
+## Rules
+
+- Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict yourself in another name. If you cannot open a fresh context, ask the user to paste the brief into another chat (`bones.py pause --waiting-for "..."`). Only the user may allow you to review yourself: `"allow_self_review": true` in the contract, and the report will say so.
+- Never weaken a check to pass it.
+- `decide` records the **user's** words. Never use it on your own.
+- If the user is wrong about a fact, say so and give the source.
+- Facts carry a source, conclusions are marked as conclusions, the rest is marked as unverified. Never invent a source.
+- "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones.py cover`.
+- "Go deeper" means new sources and a new angle (`round: 2` in the claims), not the same answer in longer form.
+- Leave `skip_topics` out unless the user asks. A concrete, severe danger still gets one sentence.
+
+## Save tokens
+
+`bones.py run COMMAND` keeps the full output in a file and shows only the telling lines. Search the rest with `bones.py out N --grep WORD`. Do many small steps in one script and print only the result. More: [references/tokens.md](references/tokens.md).
+
+## Several agents
+
+Use them for **independence** (critic, verifier) and for parts that truly do not touch each other. Do not split one piece of work into a chain of job titles: every handover loses context. Roles and limits: [references/structure.md](references/structure.md).

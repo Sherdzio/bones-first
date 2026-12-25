@@ -1,0 +1,1708 @@
+#!/usr/bin/env python3
+"""bones-first: the big picture first, details later, proof always.
+
+A gatekeeper for AI agents (and people). It calls no model and needs no package: it only checks
+files, runs commands and refuses to move on. Python 3.9+, standard library only.
+
+State is never stored as flags. It is replayed from .bones/log.jsonl, so going back one step
+cannot leave a stale "passed" or "failed" behind.
+"""
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+VERSION = "1.0.0"
+DIR = ".bones"
+MAX_ROUNDS = 3      # attempts before the work stops and the cause is searched in a wider context
+MAX_ANALYSES = 3    # such searches per layer, each followed by MAX_ROUNDS repairs; only then the user is asked
+SMALL_MAX_FILES = 3
+SKIP_DIRS = {".git", ".hg", ".svn", DIR, "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache",
+             ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode"}
+BIG_FILE = 20 * 1024 * 1024
+CONFLICT_AREAS = {"dependents": "who or what relies on the thing being changed",
+                  "dependencies": "what it relies on, and in which version",
+                  "names": "names and terms already in use",
+                  "settings": "configuration, rules and limits that apply",
+                  "data": "formats, records and structures it reads or writes"}
+VAGUE = re.compile(r"\b(looks? (good|nice|fine|ok)|good quality|high quality|works? (well|fine|properly|correctly)|"
+                   r"as expected|is correct|user[- ]friendly|wygl[aą]da dobrze|dzia[lł]a (dobrze|poprawnie)|"
+                   r"dobra jako[sś][cć])", re.I)
+TRIVIAL = re.compile(r"^\s*(true|:|exit(\s+0)?|echo\b[^&|;]*|rem\b.*|#.*)\s*$", re.I)
+ALWAYS_OK = re.compile(r"(\|\||;|(?<!&)&(?!&))\s*(true|:|exit\s+0|ver\s*>\s*nul|echo\b[^&|;]*)\s*[;)]*\s*$|"
+                       r"^\W*true\s*\|\|", re.I)
+MISSING_CMD = (126, 127, 9009)
+CMD_BUILTINS = {"dir", "type", "echo", "if", "for", "exit", "cd", "copy", "del", "set", "call", "ver", "vol", "findstr"}
+
+# One order for every kind of task: a wrong frame wastes everything above it.
+LADDER = [("Frame", "the outcome, who it is for, and the decisions everything else rests on"),
+          ("Skeleton", "the whole thing exists from start to end in rough form"),
+          ("Parts", "every main part is complete and fits the others"),
+          ("Details", "exceptions, special cases and exact values are right"),
+          ("Polish", "wording, appearance, speed, comfort")]
+# Extra proof some kinds of work always need. Any contract may add more through "rules".
+KINDS = {"general": [], "code": ["conflicts", "must_fail"], "research": ["sources"]}
+RULES = ("conflicts", "must_fail", "sources")
+
+
+def never_fails(cmd):
+    cmd = re.sub(r"\s#.*$", "", cmd)
+    return bool(TRIVIAL.match(cmd.strip().strip("();").strip()) or ALWAYS_OK.search(cmd))
+
+
+class Stop(Exception):
+    """A refusal: printed as PROBLEM lines plus NEXT, exit code 1."""
+
+    def __init__(self, problems, nxt, user=False):
+        super().__init__("; ".join(problems))
+        self.problems, self.next, self.user = problems, nxt, user
+
+
+# ------------------------------------------------------------------ files
+def find_root(start=None):
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        if os.path.isdir(os.path.join(d, DIR)):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def P(root, *a):
+    return os.path.join(root, DIR, *a)
+
+
+def read_json(path, what):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            return json.load(fh, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(f"{x} is not allowed")))
+    except FileNotFoundError:
+        raise Stop([f"{what} is missing: {path}"], f"create {path}")
+    except (ValueError, UnicodeDecodeError) as e:
+        raise Stop([f"{what} is not valid JSON: {e}"], f"fix {path}")
+    except (OSError, RecursionError) as e:
+        raise Stop([f"{what} cannot be read: {e}"], f"check {path}")
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", errors="backslashreplace", newline="\n") as fh:
+        json.dump(obj, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def file_hash(path):
+    if os.path.getsize(path) > BIG_FILE:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for part in iter(lambda: fh.read(1 << 20), b""):
+                h.update(part)
+        return h.hexdigest()[:16]
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if b"\0" not in data:  # text: the same file must hash the same on Windows and in CI
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def glob_re(pattern):
+    p = pattern.replace("\\", "/")
+    p = p[2:] if p.startswith("./") else p
+    p = p + "**" if p.endswith("/") else p
+    out, i = "", 0
+    while i < len(p):
+        if p.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif p.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif p[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif p[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(p[i]), i + 1
+    return re.compile(out + r"\Z")
+
+
+def matches(rel, patterns):
+    return any(glob_re(p).match(rel) for p in patterns or [])
+
+
+def matches_everything(p):
+    return p.strip("./*?") == "" or all(glob_re(p).match(x) for x in ("zq/xq/wq.zzz", "vq/uq.yy"))
+
+
+def manifest(root, ignore=()):
+    out = {}
+    for base, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for f in files:
+            full = os.path.join(base, f)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if f.endswith((".pyc", ".pyo")) or os.path.islink(full) or matches(rel, ignore):
+                continue
+            with contextlib.suppress(OSError):
+                out[rel] = file_hash(full)
+    return out
+
+
+def changed(old, new):
+    return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+
+
+def watch_hash(man, patterns):
+    return digest({k: v for k, v in man.items() if matches(k, patterns)})
+
+
+def inside(root, rel):
+    full = os.path.realpath(os.path.join(root, rel))
+    base = os.path.realpath(root)
+    return full if full == base or full.startswith(base + os.sep) else None
+
+
+# ------------------------------------------------------------------ log and state
+@contextlib.contextmanager
+def log_lock(root):
+    path, t0 = P(root, "lock"), time.time()
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(path) > 30:
+                    os.remove(path)
+                    continue
+            if time.time() - t0 > 40:
+                raise Stop(["another bones command holds the log"], f"wait, or delete {path} if none is running")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def entry_hash(e):
+    return digest({k: v for k, v in e.items() if k != "hash"})
+
+
+def load_log(root):
+    out, prev = [], "0" * 16
+    try:
+        with open(P(root, "log.jsonl"), encoding="utf-8") as fh:
+            lines = [x for x in fh.read().split("\n") if x.strip()]
+    except FileNotFoundError:
+        return out
+    for i, line in enumerate(lines):
+        try:
+            e = json.loads(line)
+            good = e["n"] == i + 1 and e["prev"] == prev and e["hash"] == entry_hash(e)
+        except (ValueError, KeyError, TypeError):
+            good = False
+        if not good:
+            raise Stop([f"log.jsonl was edited by hand (entry {i + 1} does not match its hash)"],
+                       "restore .bones/log.jsonl from version control, or tell the user the history is broken")
+        out.append(e)
+        prev = e["hash"]
+    return out
+
+
+def record(root, kind, **data):
+    with log_lock(root):
+        log = load_log(root)
+        e = {"n": len(log) + 1, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "type": kind,
+             "data": data, "prev": log[-1]["hash"] if log else "0" * 16}
+        e["hash"] = entry_hash(e)
+        with open(P(root, "log.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(e) + "\n")
+
+
+def replay(log):
+    """The only place where state exists. `forget` drops a layer and everything built on it."""
+    s = {"worker": None, "baseline": None, "failed_verdicts": [], "last_failed": {}, "overruled": [], "rejected": [],
+         "prepared": {}, "locked": None, "order": [],
+         "defs": {}, "critic": None, "critic_rounds": 0, "closed": {},
+         "verdicts": {}, "rounds": {}, "analyses": {}, "diagnose": None, "escalated": None, "swings": 0, "reached": set(),
+         "paused": None, "done": None, "stopped": None,
+         "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {}}
+
+    # attempt counters survive closing and reopening on purpose: two layers that keep breaking each other
+    # are exactly the case that needs a wider look
+    def forget(layer):
+        k = s["order"].index(layer)
+        for lid in s["order"][k:]:
+            s["closed"].pop(lid, None)
+            for c in [c for c, v in s["verdicts"].items() if v["layer"] == lid]:
+                s["verdicts"].pop(c)
+        s["done"] = None
+
+    def fail(layer):
+        s["rounds"][layer] = s["rounds"].get(layer, 0) + 1
+        if layer in s["closed"]:  # finished work broke again: is one layer undoing what another needs?
+            s["swings"] += 1
+        if s["rounds"][layer] >= MAX_ROUNDS or s["swings"] >= MAX_ROUNDS:
+            tired = len(s["analyses"].get(layer, [])) >= MAX_ANALYSES
+            s["escalated" if tired else "diagnose"] = layer
+
+    for e in log:
+        t, d = e["type"], e["data"]
+        if t != "pause":
+            s["paused"] = None
+        if t == "init":
+            s["worker"], s["baseline"] = d["worker"], d["baseline"]
+        elif t == "critic":
+            s["critic"], s["critic_rounds"] = d, s["critic_rounds"] + 1
+            s["rejected"] = [f for f in d["findings"] if f.get("status") == "rejected"]
+        elif t == "lock":
+            defs = d["defs"]
+            keep = []
+            for a, b in zip(s["order"], d["order"]):  # noqa: B905 - the shorter one decides
+                if a != b or s["defs"].get(a) != defs[b]:
+                    break
+                keep.append(a)
+            for lid in s["order"]:
+                if lid not in keep:
+                    s["closed"].pop(lid, None)
+            s["verdicts"] = {c: v for c, v in s["verdicts"].items() if v["layer"] in keep}
+            s["prepared"] = d["prepared"]
+            s.update(locked=d["contract"], order=d["order"], defs=defs, critic_rounds=0, done=None)
+            if s["diagnose"] not in s["order"]:
+                s["diagnose"] = None
+        elif t == "amend":
+            s["amends"].append(d)
+            s["locked"] = None
+        elif t == "check":
+            s["last_check"] = d
+            if not d["ok"] and d.get("counts"):
+                fail(d["layer"])
+        elif t == "verdict":
+            for v in d["verdicts"]:
+                s["verdicts"][v["criterion"]] = {**v, "layer": d["layer"], "by": d["by"]}
+                s["last_failed"].pop(v["criterion"], None)
+                if not v["pass"]:
+                    s["last_failed"][v["criterion"]] = {**v, "layer": d["layer"]}
+                elif v.get("overrules"):
+                    s["overruled"].append(v)
+            if any(not v["pass"] for v in d["verdicts"]):
+                bad = {v["criterion"]: s["verdicts"][v["criterion"]] for v in d["verdicts"] if not v["pass"]}
+                s["failed_verdicts"] += bad.values()
+                fail(d["layer"])
+                forget(d["layer"])
+                s["verdicts"].update(bad)
+        elif t == "close":
+            s["closed"][d["layer"]] = {"how": "checked"}
+            s["reached"] |= {d["layer"], current(s)}
+        elif t == "reopen":
+            if d.get("counts"):
+                fail(d["layer"])
+            forget(d["layer"])
+            s["reopened"].append(d)
+        elif t == "diagnose":
+            s["analyses"].setdefault(d["layer"], []).append(d)
+            s["rounds"][d["layer"]] = s["swings"] = 0
+            s["diagnose"] = None
+            s["last_failed"] = {k: v for k, v in s["last_failed"].items() if v["layer"] != d["layer"]}
+            forget(d["layer_at_fault"])
+        elif t == "decide":
+            s["decisions"].append(d)
+            lid = s["escalated"]
+            s["escalated"] = None
+            s["swings"] = 0
+            if lid:
+                s["rounds"].pop(lid, None)
+                s["analyses"].pop(lid, None)
+            if d["choice"] == "stop":
+                s["stopped"] = d
+            elif lid and d["choice"] == "accept":
+                s["closed"][lid] = {"how": "accepted by user", "quote": d["quote"]}
+                s["reached"] |= {lid, current(s)}
+        elif t == "note":
+            s["notes"].append(d["text"])
+        elif t == "pause":
+            s["paused"] = d["waiting_for"]
+        elif t == "finish":
+            s["done"] = d
+    return s
+
+
+def rules_of(c):
+    """The kind decides what is compulsory; a contract can add rules."""
+    base = set(KINDS.get(c.get("kind"), []))
+    if c.get("size") == "small":
+        base &= {"sources"}  # the small lane drops the rest, unless the contract asks for it
+    return base | set(c.get("rules", []))
+
+
+def layers_of(c):
+    ls = c.get("layers") if isinstance(c, dict) else None
+    return [x for x in ls if isinstance(x, dict) and isinstance(x.get("id"), str)] if isinstance(ls, list) else []
+
+
+def load(root):
+    if not root:
+        raise Stop(["no .bones folder here"], "bones.py init --goal \"...\" --kind general|code|research")
+    log = load_log(root)
+    if not log:
+        raise Stop(["the log is empty"], "bones.py init --goal \"...\" --kind general|code|research")
+    c = read_json(P(root, "contract.json"), "contract")
+    if not isinstance(c, dict):
+        raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
+    return replay(log), c
+
+
+def current(s):
+    return next((x for x in s["order"] if x not in s["closed"]), None)
+
+
+def attempts(s, layer):
+    """Where a layer stands in the cycle 3 attempts -> wider search -> 3 repairs (three times) -> user."""
+    n = len(s["analyses"].get(layer, []))
+    what = f"repair after search {n}/{MAX_ANALYSES}" if n else "first attempts"
+    return f"{what}: {s['rounds'].get(layer, 0)}/{MAX_ROUNDS} used"
+
+
+def stuck(s):
+    """What to do after a failure: go on, search wider, or ask the user."""
+    if s["escalated"]:
+        return ("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote "
+                "\"their words\"")
+    if s["diagnose"]:
+        return ("stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> "
+                "bones.py diagnose FILE")
+    return None
+
+
+def require_locked(s, c, diagnosing=False):
+    if s["stopped"]:
+        raise Stop(["the user stopped this task"], "bones.py archive, then init a new task", user=True)
+    if s["locked"] and digest(c) != s["locked"]:
+        raise Stop(["contract.json was changed after the lock"],
+                   "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\"")
+    if not s["locked"]:
+        raise Stop(["the contract is not locked"], plan_next(s, c))
+    if s["escalated"]:
+        raise Stop([f"layer {s['escalated']}: {MAX_ANALYSES} searches and {MAX_ANALYSES * MAX_ROUNDS} repairs did not "
+                    "solve it"], stuck(s), user=True)
+    if s["diagnose"] and not diagnosing:
+        raise Stop([f"finished layers broke again {s['swings']} times: the layers undo each other's work, or two criteria "
+                    "contradict each other" if s["swings"] >= MAX_ROUNDS else
+                    f"layer {s['diagnose']} failed {MAX_ROUNDS} times: the cause is probably not where you are looking"],
+                   stuck(s))
+
+
+def plan_next(s, c):
+    if contract_problems(c):
+        return "fill in .bones/contract.json, then bones.py lock"
+    if (c.get("size") != "small" or s["amends"]) and (s["critic"] or {}).get("contract") != digest(c):
+        return "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+    if (s["critic"] or {}).get("open"):
+        return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
+    return "bones.py lock"
+
+
+# ------------------------------------------------------------------ contract
+def text(v, n):
+    return isinstance(v, str) and len(v.strip()) >= n and not v.strip().startswith("TODO")
+
+
+def str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+
+
+def contract_problems(c):
+    e = []
+    if not isinstance(c, dict):
+        return ["contract must be a JSON object"]
+    if not text(c.get("goal"), 15):
+        e.append("goal: say in one sentence what will be true when this is done")
+    if not isinstance(c.get("kind"), str) or c["kind"] not in KINDS:
+        e.append(f"kind: one of {', '.join(KINDS)}")
+    small = c.get("size") == "small"
+    if c.get("size") not in ("small", "standard"):
+        e.append("size: small or standard")
+    if not isinstance(c.get("allow_self_review", False), bool):
+        e.append("allow_self_review: true or false")
+    for k in ("in_scope", "ignore", "prepared", "rules", "read_fully", "skip_topics", "out_of_scope"):
+        if not str_list(c.get(k, [])):
+            e.append(f"{k}: must be a list of texts")
+            return e
+    unknown = [r for r in c.get("rules", []) if r not in RULES]
+    if unknown:
+        e.append(f"rules: unknown {unknown}, use {', '.join(RULES)}")
+    if not c.get("in_scope"):
+        e.append("in_scope: list the file patterns this task may change, e.g. [\"src/**\", \"tests/**\"]")
+    ls = c.get("layers")
+    touch = [p for x in layers_of(c) for p in (x.get("touch") if str_list(x.get("touch")) else [])]
+    for p in c.get("in_scope", []) + c.get("ignore", []) + c.get("prepared", []) + touch:
+        if p.strip().startswith("TODO"):
+            e.append("in_scope: replace the TODO with real file patterns")
+        elif matches_everything(p):
+            e.append(f"pattern {p!r} matches everything: that is not a scope")
+    share = c.get("max_unverified_share", 0.2)
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
+        e.append("max_unverified_share: a number from 0 to 1")
+    qs = c.get("questions", [])
+    if not isinstance(qs, list) or not all(isinstance(q, dict) for q in qs):
+        return e + ["questions: must be a list of objects"]
+    for q in qs:
+        st = q.get("status")
+        if not text(q.get("q"), 5):
+            e.append("questions: every entry needs q, the question itself")
+        if st not in ("open", "answered", "assumed"):
+            e.append(f"question {q.get('q')!r}: status must be open, answered or assumed")
+        elif st == "open":
+            e.append(f"question still open: {q.get('q')!r} - ask the user if the answer changes the result, "
+                     "otherwise write an assumption")
+        elif not text(q.get("answer"), 2):
+            e.append(f"question {q.get('q')!r}: write the answer or the assumption")
+        elif q.get("blocking") and st == "assumed":
+            e.append(f"question {q.get('q')!r}: a blocking question needs the user's answer, not an assumption")
+    if not isinstance(ls, list) or not ls or not all(isinstance(x, dict) for x in ls):
+        return e + ["layers: a list of layers, the big picture first"]
+    if small and len(ls) != 1:
+        e.append("size small has exactly one layer; use standard for more")
+    if not small and len(ls) < 2:
+        e.append("size standard needs at least two layers: the whole first, details later")
+    ids, crit, scales, negatives = set(), set(), [], 0
+    for i, x in enumerate(ls):
+        lid = x.get("id")
+        if not isinstance(lid, str) or not re.match(r"^[A-Za-z0-9_-]+$", lid) or lid in ids:
+            e.append(f"layer {i + 1}: needs a unique id such as L{i + 1}")
+            continue
+        ids.add(lid)
+        if not text(x.get("name"), 3):
+            e.append(f"{lid}: name is missing")
+        if isinstance(x.get("scale"), bool) or x.get("scale") not in (1, 2, 3, 4, 5):
+            e.append(f"{lid}: scale must be 1 (the whole) to 5 (finest detail)")
+        else:
+            scales.append(x["scale"])
+        if not str_list(x.get("touch", [])):
+            e.append(f"{lid}: touch must be a list of file patterns")
+            return e
+        cs = x.get("criteria")
+        if not isinstance(cs, list) or not cs or not all(isinstance(k, dict) for k in cs):
+            e.append(f"{lid}: needs at least one criterion")
+            continue
+        for k in cs:
+            cid = k.get("id")
+            if not isinstance(cid, str) or not cid.strip() or cid in crit:
+                e.append(f"{lid}: every criterion needs a unique id (got {cid!r})")
+                continue
+            crit.add(cid)
+            if not text(k.get("text"), 12):
+                e.append(f"{cid}: say what must be true, measurable or visible")
+            elif VAGUE.search(k["text"]):
+                e.append(f"{cid}: '{VAGUE.search(k['text']).group(0)}' cannot be checked - name the number, file or "
+                         "thing one would see")
+            if bool(k.get("check")) == bool(k.get("judge")):
+                e.append(f"{cid}: needs exactly one of check (a command) or judge (a question for the verifier)")
+            elif k.get("check"):
+                if not text(k["check"], 2) or never_fails(k["check"]):
+                    e.append(f"{cid}: check must be a real command that can fail")
+                elif re.search(r"(?<!\|)\|(?!\|)", re.sub(r"'[^']*'|\"[^\"]*\"", "", k["check"])) \
+                        and not k.get("expect"):
+                    e.append(f"{cid}: in a pipe only the last command counts - add expect, or drop the pipe")
+                to = k.get("timeout", 900)
+                if isinstance(to, bool) or not isinstance(to, (int, float)) or not 0 < to <= 86400:
+                    e.append(f"{cid}: timeout must be 1 to 86400 seconds")
+                if k.get("must_fail"):
+                    negatives += 1
+                    if not text(k.get("expect"), 2):
+                        e.append(f"{cid}: must_fail needs expect - the text that proves it failed for the right reason")
+            else:
+                if not text(k["judge"], 12):
+                    e.append(f"{cid}: judge must be a question a stranger can answer by looking")
+                if not str_list(k.get("watch")) or not k.get("watch"):
+                    e.append(f"{cid}: watch lists the files whose change makes this verdict out of date")
+                if k.get("recheck", "now") not in ("now", "at_finish"):
+                    e.append(f"{cid}: recheck must be now or at_finish")
+    if scales and len(scales) == len(ls):
+        if scales[0] != 1:
+            e.append("the first layer must have scale 1: start with the whole")
+        if scales != sorted(scales):
+            e.append(f"layers go from detail back to the big picture (scales {scales}); order them 1 -> 5")
+        if not small and scales[-1] == 1:
+            e.append("all layers have scale 1: give later, finer layers a higher scale")
+    if "must_fail" in rules_of(c) and not negatives:
+        e.append("at least one must_fail check is needed: prove that a wrong result is caught")
+    return e
+
+
+def conflict_problems(root):
+    data = read_json(P(root, "conflicts.json"), "conflict check")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        return ["conflicts.json: needs {\"items\": [...]}"]
+    e = [f"conflicts.json: '{a}' was not checked ({why})" for a, why in CONFLICT_AREAS.items()
+         if a not in [x.get("area") for x in items]]
+    for x in items:
+        a, r = x.get("area"), x.get("result")
+        if r not in ("clear", "conflict", "n/a"):
+            e.append(f"conflict {a}: result must be clear, conflict or n/a")
+        if not text(x.get("evidence"), 8):
+            e.append(f"conflict {a}: evidence is missing (path:line, or the command you ran and what it printed)")
+        else:
+            e += [f"conflict {a}: {m}" for m in bad_refs(root, x["evidence"])]
+        if r == "conflict" and not text(x.get("resolution"), 10):
+            e.append(f"conflict {a}: report it and write how it will be resolved before starting")
+    return e
+
+
+REF = re.compile(r"([^\s:]*[^\s:(\[]):(\d+)\b")
+KNOWN = {"py", "js", "ts", "tsx", "jsx", "json", "md", "txt", "csv", "yml", "yaml", "toml", "ini", "cfg", "html", "css",
+         "java", "c", "h", "cpp", "cs", "go", "rs", "rb", "php", "sh", "sql", "xml", "tex", "ps1", "kt", "swift"}
+
+
+def ref_problem(root, path, line):
+    full = os.path.join(root, path)
+    if not os.path.isfile(full):
+        return f"{path} does not exist"
+    with open(full, "rb") as fh:
+        n = fh.read().count(b"\n") + 1
+    return None if 1 <= int(line) <= n else f"{path} has {n} lines, not {line}"
+
+
+def bad_refs(root, s):
+    """Free text: complain only about what clearly names a file."""
+    s, out = re.sub(r"\w+://\S+", " ", s), []
+    for m in REF.finditer(s):
+        path, line = m.group(1).strip("`'\""), m.group(2)
+        words = s[:m.start(2) - 1].split(" ")  # a file name may contain spaces
+        cands = [" ".join(words[-k:]).strip("`'\"(") for k in range(1, min(len(words), 6) + 1)]
+        hit = next((x for x in cands if x and os.path.isfile(os.path.join(root, x))), None)
+        if hit:
+            bad = ref_problem(root, hit, line)
+            out += [bad] if bad else []
+        elif "." in path and path.rsplit(".", 1)[-1].lower() in KNOWN or \
+                "/" in path and path.split("/")[0] and os.path.isdir(os.path.join(root, path.split("/")[0])):
+            out.append(f"{path} does not exist")
+    return out
+
+
+def bad_source(root, src):
+    if re.match(r"https?://[^\s/]+\.[^\s/]+", src):
+        return None
+    m = re.match(r"^(.+?):(\d+)(?:-\d+)?$", src.strip())
+    return ref_problem(root, m.group(1), m.group(2)) if m else "'sourced' needs a URL or path:line"
+
+
+# ------------------------------------------------------------------ claims and reading coverage
+def claims_report(root, c):
+    data = read_json(P(root, "claims.json"), "claims")
+    items = data.get("claims") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items):
+        return ["claims.json: needs {\"claims\": [...]} with at least one claim"], {}
+    e, bad, unv, by_round = [], 0, [], {}
+    for i, x in enumerate(items):
+        n, st = f"claim {i + 1}", x.get("status")
+        if not text(x.get("claim"), 10):
+            e.append(f"{n}: text is missing")
+        rnd = x.get("round", 1)
+        if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+            e.append(f"{n}: round must be 1, 2, 3...")
+            rnd = 1
+        src = x.get("source") if isinstance(x.get("source"), str) else ""
+        if st == "sourced":
+            m = bad_source(root, src)
+            if m:
+                e.append(f"{n}: {m}")
+                bad += 1
+            else:
+                by_round.setdefault(rnd, set()).add(src.strip())
+        elif st == "inference":
+            if not text(x.get("basis"), 10):
+                e.append(f"{n}: 'inference' needs basis - what it follows from")
+                bad += 1
+        elif st == "unverified":
+            unv.append(x.get("claim"))
+        else:
+            e.append(f"{n}: status must be sourced, inference or unverified")
+            bad += 1
+    seen = set()
+    for r in sorted({x.get("round", 1) for x in items if isinstance(x.get("round", 1), int)}):
+        if r > 1 and not by_round.get(r, set()) - seen:
+            e.append(f"research round {r} brought no new source: a deeper pass must look somewhere new")
+        seen |= by_round.get(r, set())
+    share = len(unv) / len(items)
+    lim = c.get("max_unverified_share", 0.2)
+    if share > lim:
+        e.append(f"{share:.0%} of claims are unverified (limit {lim:.0%}): find sources or cut them")
+    return e, {"claims": len(items), "unsupported": bad, "unverified": unv}
+
+
+def coverage_report(root, c):
+    files = c.get("read_fully", [])
+    if not files:
+        return []
+    data = read_json(P(root, "coverage.json"), "reading log")
+    e = []
+    for f in files:
+        full = inside(root, f)
+        if not full or not os.path.isfile(full):
+            e.append(f"{f}: file not found")
+            continue
+        rec = data.get(f) if isinstance(data, dict) else None
+        if not isinstance(rec, dict) or not isinstance(rec.get("parts"), list):
+            e.append(f"{f}: no reading log")
+            continue
+        if rec.get("hash") != file_hash(full):
+            e.append(f"{f}: changed since it was read (hash now {file_hash(full)}) - read it again")
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+        seen, notes = set(), {}
+        for p in rec["parts"]:
+            m = re.match(r"^(\d+)(?:-(\d+))?$", str(p.get("lines", ""))) if isinstance(p, dict) else None
+            if not m:
+                e.append(f"{f}: every part needs lines such as \"1-40\"")
+                continue
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            note = str(p.get("note", "")).strip()
+            if a < 1 or b < a or b > len(lines):
+                e.append(f"{f} {a}-{b}: outside the file (1-{len(lines)})")
+                continue
+            if b - a + 1 > 80:
+                e.append(f"{f} {a}-{b}: a part covers at most 80 lines")
+            if len(note) < 15:
+                e.append(f"{f} {a}-{b}: note what these lines say")
+            elif note.lower() in notes:
+                e.append(f"{f} {a}-{b}: same note as {notes[note.lower()]}")
+            notes[note.lower()] = f"{a}-{b}"
+            seen.update(range(a, b + 1))
+        miss = [i + 1 for i, t in enumerate(lines) if t.strip() and i + 1 not in seen]
+        if miss:
+            e.append(f"{f}: {len(miss)} lines not read, first at line {miss[0]}")
+    return e
+
+
+# ------------------------------------------------------------------ running checks
+def run_command(cmd, root, timeout):
+    kw = {"start_new_session": True} if os.name != "nt" else {}
+    p = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env=dict(os.environ, BONES="1", PYTHONIOENCODING="utf-8"), **kw)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        code = p.returncode
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+        try:
+            out, _ = p.communicate(timeout=5)
+        except subprocess.TimeoutExpired as x:  # a detached child still holds the pipe
+            out = x.output or b""
+            if os.name != "nt":  # there a reader thread would make close() wait for the child
+                p.stdout.close()
+        code = None
+    return code, out.decode("utf-8", "replace")
+
+
+NOISE = re.compile(r"\b(error|fail(ed|ure)?|exception|traceback|assert\w*|fatal|panic|warning|b[lł][aą]d)\b", re.I)
+
+
+def keep_output(root, cmd, code, out):
+    """Full output goes to a file, a few telling lines go to the model (Cloudflare's code-mode idea)."""
+    os.makedirs(P(root, "out"), exist_ok=True)
+    n = 1 + max([int(f[:-4]) for f in os.listdir(P(root, "out")) if re.match(r"^\d+\.txt$", f)] or [0])
+    with open(P(root, "out", f"{n}.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(f"$ {cmd}\n[exit {code}]\n{out}")
+    return n
+
+
+def digest_output(out, limit=12):
+    lines = [x.rstrip()[:240] for x in out.splitlines() if x.strip()]
+    if len(lines) <= limit:
+        return lines
+    tail = lines[-5:]
+    hits = list(dict.fromkeys(x for x in lines[:-5] if NOISE.search(x)))[-(limit - 6):]
+    return hits + [f"... {len(lines) - len(hits) - 5} more lines ..."] + tail
+
+
+def show_output(n, out):
+    for x in digest_output(out):
+        print("  | " + x)
+    if len(out.splitlines()) > 12:
+        print(f"  full output: bones.py out {n} --grep WORD   or   --lines 1-40")
+
+
+def program_missing(cmd, code):
+    if code in MISSING_CMD:
+        return True
+    if os.name != "nt" or not code:
+        return False
+    m = re.match(r'^\s*(?:"([^"]+)"|(\S+))', cmd)  # cmd.exe answers 1, in the language of the system
+    word = (m.group(1) or m.group(2)) if m else ""
+    return word.lower() not in CMD_BUILTINS and not shutil.which(word)
+
+
+def run_criterion(k, root):
+    code, out = run_command(k["check"], root, k.get("timeout", 900))
+    kept = keep_output(root, k["check"], code, out)
+    exp = k.get("expect")
+    if code is None:
+        ok, why = False, f"timed out after {k.get('timeout', 900)} s"
+    elif program_missing(k["check"], code):
+        ok, why = False, "the command could not be run"
+    elif k.get("must_fail") and code == 0:
+        ok, why = False, "this had to fail but succeeded: the check cannot catch the problem"
+    elif not k.get("must_fail") and code != 0:
+        ok, why = False, f"exit code {code}"
+    elif exp and exp not in out:
+        ok, why = False, f"output does not contain {exp!r}"
+    else:
+        ok, why = True, "failed as it must" if k.get("must_fail") else "exit code 0"
+    return {"criterion": k["id"], "ok": ok, "why": why, "out": kept, "tail": "\n".join(digest_output(out))[-900:]}
+
+
+def guards(root, c, man, layer):
+    """Files that were changed outside the scope, or that belong to a layer that is not open yet."""
+    ch = changed(baseline(root, c), man)
+    allowed = c["in_scope"] + [p for x in layers_of(c) for p in x.get("touch", [])]
+    ready = replay(load_log(root))["prepared"]
+    e = []
+    for f in ch:
+        if matches(f, c.get("prepared", [])) and not matches(f, allowed):
+            if ready.get(f) != man.get(f):
+                e.append(f"{f} was prepared for the checks and changed after the lock: undo it, or amend")
+        elif not matches(f, allowed):
+            e.append(f"out of scope: {f} was changed")
+    if c["size"] == "small" and len(ch) > SMALL_MAX_FILES:
+        e.append(f"{len(ch)} files changed: too big for size small (limit {SMALL_MAX_FILES}) - amend to standard")
+    return e + [f"out of order: {f} belongs to {later}, but {layer} is not finished"
+                for f, later in too_early(root, c, man, layer)]
+
+
+def too_early(root, c, man, layer):
+    ls = layers_of(c)
+    k = [x["id"] for x in ls].index(layer) if layer in [x["id"] for x in ls] else len(ls)
+    reached = replay(load_log(root))["reached"]  # going back must not forbid repairs in layers that were open before
+    now = [p for i, x in enumerate(ls) if i <= k or x["id"] in reached for p in x.get("touch", [])]
+    out = []
+    for f in changed(read_json(P(root, "mark.json"), "layer snapshot"), man):
+        later = next((x["id"] for x in ls[k + 1:] if matches(f, x.get("touch", []))), None)
+        if later and not matches(f, now):
+            out.append((f, later))
+    return out
+
+
+def baseline(root, c):
+    """The files as they were at init. The log knows its hash, so it cannot be replaced quietly."""
+    base = read_json(P(root, "baseline.json"), "baseline")
+    if digest(base) != replay(load_log(root))["baseline"]:
+        raise Stop(["baseline.json was changed by hand"], "restore .bones/baseline.json from version control")
+    return {k: v for k, v in base.items() if not matches(k, c.get("ignore", []))}
+
+
+def verdict_state(root, s, k, man):
+    v = s["verdicts"].get(k["id"])
+    if not v:
+        return "missing"
+    if not v["pass"]:
+        return "failed"
+    for path, h in v["evidence"].items():
+        full = inside(root, path)
+        if not full or not os.path.isfile(full) or file_hash(full) != h:
+            return "stale"
+    return "fresh" if v["watch"] == watch_hash(man, k["watch"]) else "stale"
+
+
+def save_mark(root, c, working_on=None):
+    """Remember the files as they are now. What was done too early stays marked as too early."""
+    man = manifest(root, c.get("ignore", []))
+    if working_on and os.path.isfile(P(root, "mark.json")):
+        old = read_json(P(root, "mark.json"), "layer snapshot")
+        for f, _ in too_early(root, c, man, working_on):
+            man.pop(f, None)
+            if f in old:
+                man[f] = old[f]
+    write_json(P(root, "mark.json"), man)
+
+
+def evaluate(root, s, c, upto, final=False):
+    """Run every command and look at every verdict of layers 1..upto."""
+    ls = layers_of(c)
+    ids = [x["id"] for x in ls]
+    todo = ls[:ids.index(upto) + 1]
+    need = []
+    watched = [p for x in todo for k in x["criteria"] for p in k.get("watch", [])]
+    for _ in range(2):  # a build may refresh a judged file once; writing it anew every time makes verdicts useless
+        results, broken, lines = [], [], []
+        before = manifest(root, c.get("ignore", []))
+        for x in todo:
+            if s["closed"].get(x["id"], {}).get("how") == "accepted by user":
+                continue
+            for k in x["criteria"]:
+                if k.get("check"):
+                    r = run_criterion(k, root)
+                    results.append(r)
+                    lines.append(f"  {'ok  ' if r['ok'] else 'FAIL'} {k['id']}: {k['text']} ({r['why']})")
+                    if not r["ok"]:
+                        broken.append((x["id"], k["id"], r["why"]))
+        man = manifest(root, c.get("ignore", []))
+        dirty = [f"a check rewrites {f} on every run, but a verdict depends on it: let checks write somewhere else"
+                 for f in changed(before, man) if matches(f, watched)]
+        if not dirty:
+            break
+    print("\n".join(lines) or "  no commands to run")
+    for x in todo:
+        if s["closed"].get(x["id"], {}).get("how") == "accepted by user":
+            continue
+        for k in x["criteria"]:
+            if k.get("judge"):
+                st = verdict_state(root, s, k, man)
+                later = k.get("recheck") == "at_finish" and x["id"] in s["closed"] and not final
+                if st == "stale" and later:
+                    st = "to be confirmed at finish"
+                elif st != "fresh":
+                    need.append((x["id"], k["id"], st))
+                print(f"  {'ok  ' if st in ('fresh', 'to be confirmed at finish') else 'WAIT'} {k['id']}: "
+                      f"{k['text']} (verdict {st})")
+    return results, broken, need, man, dirty
+
+
+# ------------------------------------------------------------------ commands
+def cmd_init(a, root):
+    root = os.path.abspath(a.root or os.getcwd())
+    if os.path.isfile(P(root, "log.jsonl")):
+        raise Stop(["a task is already open here"], "bones.py status, or bones.py archive to put it away")
+    os.makedirs(P(root, "evidence"), exist_ok=True)
+    with open(P(root, ".gitignore"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("out/\nlock\nhook.json\n")
+    small = a.size == "small"
+    ladder = [("Result", "what is true when this is done")] if small else LADDER
+    c = {"goal": a.goal, "kind": a.kind, "size": a.size, "rules": [],
+         "in_scope": ["TODO: file patterns that may change"],
+         "out_of_scope": [], "ignore": [], "read_fully": [], "skip_topics": [], "max_unverified_share": 0.2,
+         "questions": [], "prepared": [],
+         "layers": [{"id": f"L{i + 1}", "scale": min(i + 1, 5), "name": n, "touch": [],
+                     "criteria": [{"id": f"L{i + 1}.1", "text": f"TODO: {hint}",
+                                   "check": "TODO: a command, or use judge + watch"}]}
+                    for i, (n, hint) in enumerate(ladder)]}
+    write_json(P(root, "contract.json"), c)
+    base = manifest(root)
+    write_json(P(root, "baseline.json"), base)
+    record(root, "init", worker=a.worker, version=VERSION, baseline=digest(base))
+    print(f"Created {P(root, 'contract.json')}")
+    print("Replace every TODO. Drop layers you do not need, keep the order from big picture to detail.")
+    print("NEXT: fill in .bones/contract.json, then bones.py status")
+
+
+def not_independent(s, c, by):
+    same = str(by).strip().lower() == s["worker"].strip().lower()
+    return not text(by, 2) or (same and not c.get("allow_self_review"))
+
+
+def distinct(v, n):
+    return str_list(v) and len({" ".join(x.lower().split()) for x in v if len(x.strip()) >= 8}) >= n
+
+
+def cmd_critic(a, root):
+    s, c = load(root)
+    if s["locked"]:
+        raise Stop(["the contract is already locked"], "bones.py status")
+    p = contract_problems(c)
+    if p:
+        raise Stop(p, "fix .bones/contract.json first; the critic reviews a complete contract")
+    r = read_json(a.file, "critic review")
+    e = []
+    if not isinstance(r, dict):
+        raise Stop(["review must be a JSON object"], "bones.py brief critic")
+    if r.get("contract") != digest(c):
+        e.append(f"review is about another version of the contract (now {digest(c)})")
+    if not_independent(s, c, r.get("by")):
+        e.append("by: the reviewer must not be the worker")
+    if not distinct(r.get("examined"), 3):
+        e.append("examined: list at least three different assumptions and how each was tested")
+    if not text(r.get("order_risk"), 20):
+        e.append("order_risk: say which later work would be wasted if an early layer is wrong")
+    fs = r.get("findings")
+    if not isinstance(fs, list) or not all(isinstance(f, dict) for f in fs):
+        e.append("findings: a list (empty is allowed: do not invent problems)")
+        fs = []
+    for i, f in enumerate(fs):
+        if f.get("severity") not in ("blocking", "major", "minor"):
+            e.append(f"finding {i + 1}: severity must be blocking, major or minor")
+        if not text(f.get("claim"), 10) or not text(f.get("evidence"), 10):
+            e.append(f"finding {i + 1}: needs claim and evidence")
+        if f.get("status", "open") not in ("open", "rejected"):
+            e.append(f"finding {i + 1}: status must be open or rejected (a fixed one is gone from the next review)")
+        if f.get("status") == "rejected" and not text(f.get("reason"), 15):
+            e.append(f"finding {i + 1}: a rejected finding needs a reason")
+    if e:
+        raise Stop(e, "fix the review file and submit it again")
+    last = s["critic"] or {}
+    if last.get("contract") == digest(c) and last.get("open"):
+        told = {str(f.get("claim")).strip().lower() for f in fs
+                if f["severity"] != "minor" or f.get("status") == "rejected"}
+        gone = [f["claim"] for f in last["findings"] if f["severity"] != "minor" and f.get("status", "open") == "open"
+                and f["claim"].strip().lower() not in told]
+        if gone:
+            raise Stop([f"this finding disappeared or became minor although the contract is unchanged: {x}" for x in gone],
+                       "change the contract, or keep the finding as rejected with a reason")
+    open_ = [f for f in fs if f["severity"] != "minor" and f.get("status", "open") == "open"]
+    record(root, "critic", contract=digest(c), by=r["by"], open=len(open_), findings=fs, order_risk=r["order_risk"])
+    for f in open_:
+        print(f"  {f['severity']}: {f['claim']}")
+    if open_:
+        n = s["critic_rounds"] + 1
+        raise Stop([f"{len(open_)} serious finding(s) are open (review round {n})"],
+                   "change the contract and get it reviewed again" if n % MAX_ROUNDS else
+                   "patching does not settle it: rethink the first layer (outcome, limits, assumptions), then "
+                   "review again"
+                   if n < MAX_ROUNDS * MAX_ANALYSES else
+                   "show the findings to the user and ask how to go on")
+    print("Review accepted.")
+    print("NEXT: bones.py lock")
+
+
+def cmd_lock(a, root):
+    s, c = load(root)
+    if s["stopped"]:
+        raise Stop(["the user stopped this task"], "bones.py archive")
+    if s["locked"]:
+        raise Stop(["already locked"], "bones.py status")
+    e = contract_problems(c)
+    if e:
+        raise Stop(e, "fix .bones/contract.json")
+    ids = [x["id"] for x in layers_of(c)]
+    if c["size"] != "small" or s["amends"]:  # an amended contract is reviewed whatever its size
+        cr = s["critic"] or {}
+        if cr.get("contract") != digest(c) or cr.get("open"):
+            raise Stop(["this version of the contract has no passed review"], plan_next({**s, "critic": None}, c))
+    if "conflicts" in rules_of(c):
+        e = conflict_problems(root)
+        if e:
+            raise Stop(e, "look for conflicts with what already exists BEFORE starting; write .bones/conflicts.json")
+    if s["order"]:  # an amended contract keeps the first baseline and the history of each layer
+        lost = [x for x in s["order"] if x not in ids and (s["rounds"].get(x) or s["analyses"].get(x))]
+        if lost:
+            raise Stop([f"layer {x} had failed attempts and is gone from the contract" for x in lost],
+                       "keep its id (with fewer criteria if the user cut the task), or archive and start again")
+    else:
+        early = [f for f in changed(baseline(root, c), manifest(root, c.get("ignore", [])))
+                 if not matches(f, c.get("prepared", []))]
+        if early:
+            raise Stop([f"{f} was changed before the lock" for f in early[:20]],
+                       "the work starts after the lock: undo it, or list files made for the checks in prepared")
+    baseline(root, c)
+    save_mark(root, c, current(s) if s["order"] else None)
+    write_json(P(root, "contract.locked.json"), c)
+    record(root, "lock", contract=digest(c), order=[x["id"] for x in layers_of(c)],
+           defs={x["id"]: digest(x) for x in layers_of(c)},
+           prepared={k: v for k, v in manifest(root).items() if matches(k, c.get("prepared", []))})
+    print("Contract locked.")
+    for i, x in enumerate(layers_of(c)):
+        for k in x["criteria"]:
+            later = [p for y in layers_of(c)[i + 1:] for p in y.get("touch", [])]
+            if k.get("judge") and k.get("recheck") != "at_finish" and set(later) & set(k["watch"]):
+                print(f"  hint: later layers also change what {k['id']} watches; each edit will ask for a new verdict. "
+                      "Consider \"recheck\": \"at_finish\"")
+    cmd_status(a, root)
+
+
+def cmd_amend(a, root):
+    s, c = load(root)
+    if not s["locked"]:
+        raise Stop(["the contract is not locked, just edit it"], plan_next(s, c))
+    if s["escalated"] or s["stopped"]:
+        raise Stop(["the decision belongs to the user first"], stuck(s) or "bones.py archive", user=True)
+    if digest(c) == s["locked"]:
+        raise Stop(["contract.json is unchanged"], "edit it first, then amend")
+    if len(a.reason.strip()) < 15:
+        raise Stop(["say why the contract has to change"], "bones.py amend --reason \"...\"")
+    record(root, "amend", reason=a.reason, was=s["locked"], now=digest(c))
+    print("Amendment recorded; it will be shown in the report.")
+    s, c = load(root)
+    print("NEXT:", plan_next(s, c))
+
+
+def cmd_check(a, root):
+    s, c = load(root)
+    require_locked(s, c, diagnosing=a.dry)  # experiments are allowed while searching for the cause
+    cur = current(s)
+    if not cur:
+        raise Stop(["all layers are closed"], "bones.py finish")
+    name = next(x["name"] for x in layers_of(c) if x["id"] == cur)
+    print(f"{'Rehearsal' if a.dry else 'Check'} of {cur} ({name}) and everything below it")
+    results, broken, need, man, dirty = evaluate(root, s, c, cur)
+    g = guards(root, c, man, cur) + dirty
+    for m in g:
+        print(f"  FAIL {m}")
+    if a.dry:
+        print("Rehearsal only: nothing was recorded.")
+        if broken or g:
+            raise Stop([f"{len(broken) + len(g)} problem(s)"], "fix them, then bones.py check")
+        print("NEXT:", "bones.py brief verifier" if need else "bones.py check")
+        return
+    lower = next((b for b in broken if b[0] != cur), None)
+    lower = lower or (None if dirty else next((n for n in need if n[0] != cur), None))
+    if lower:
+        lid, cid, why = lower
+        record(root, "check", layer=cur, ok=False, counts=False, results=results, guards=g)
+        record(root, "reopen", layer=lid, why=f"{cid}: {why} (after work on {cur})", counts=lower in broken)
+        save_mark(root, c, cur)
+        raise Stop([f"{lid} is no longer true: {cid} ({why}). {lid} and every layer above it are open again"],
+                   stuck(replay(load_log(root))) or
+                   f"repair {lid} first; detail work on a broken base is wasted")
+    if broken or g:
+        record(root, "check", layer=cur, ok=False, counts=True, results=results, guards=g)
+        s2 = replay(load_log(root))
+        left = MAX_ROUNDS - s2["rounds"].get(cur, 0)
+        for r in results:
+            if not r["ok"] and r["tail"]:
+                print(f"  {r['criterion']} printed (full: bones.py out {r['out']}):\n"
+                      + "\n".join("  | " + x for x in r["tail"].split("\n")))
+        raise Stop([f"{cur} is not finished"], stuck(s2) or
+                   f"fix it and check again ({left} attempt(s) left before a wider search; check --dry is free)")
+    if need:
+        record(root, "check", layer=cur, ok=False, counts=False, results=results, guards=g)
+        fails = [cid for _, cid, st in need if st == "failed"]
+        raise Stop([f"{cid}: verdict {st}" for _, cid, st in need],
+                   ("repair what the verdict describes, then " if fails else "") +
+                   "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE")
+    record(root, "check", layer=cur, ok=True, results=results, guards=[])
+    record(root, "close", layer=cur)
+    save_mark(root, c)
+    print(f"{cur} closed.")
+    cmd_status(a, root)
+
+
+def cmd_verdict(a, root):
+    s, c = load(root)
+    require_locked(s, c)
+    r = read_json(a.file, "verdict")
+    if not isinstance(r, dict):
+        raise Stop(["verdict must be a JSON object"], "bones.py brief verifier")
+    if r.get("layer") != "all":
+        return submit_verdict(root, r)
+    # the final look covers several layers in one file: file it layer by layer, the lowest first
+    owner = {k["id"]: x["id"] for x in layers_of(c) for k in x["criteria"]}
+    vs = r.get("verdicts")
+    if current(s):
+        raise Stop(["layer \"all\" is for the end, when every layer is closed"], "bones.py brief verifier")
+    if not isinstance(vs, list) or not vs or not all(isinstance(v, dict) and isinstance(v.get("criterion"), str) and
+                                                     v["criterion"] in owner for v in vs):
+        raise Stop(["verdicts: a list, each entry with the id of a criterion"], "fix the verdict file")
+    parts = [{**r, "layer": lid, "verdicts": [v for v in vs if owner[v["criterion"]] == lid]} for lid in s["order"]]
+    for part in [x for x in parts if x["verdicts"]]:
+        submit_verdict(root, part)  # a failed one stops here: whatever is above it opens again anyway
+
+
+def submit_verdict(root, r):
+    s, c = load(root)
+    ls = layers_of(c)
+    ids = [x["id"] for x in ls]
+    lid, e = r.get("layer"), []
+    if lid not in ids:
+        raise Stop([f"unknown layer {lid!r}"], f"use one of {ids}")
+    cur = current(s)
+    if cur and ids.index(lid) > ids.index(cur):
+        raise Stop([f"{lid} cannot be judged before {cur} is closed"], f"finish {cur} first")
+    if r.get("contract") != s["locked"]:
+        e.append(f"verdict is about another version of the contract (now {s['locked']})")
+    if not_independent(s, c, r.get("by")):
+        e.append("by: the verifier must not be the worker")
+    if not distinct(r.get("tried_to_break"), 2):
+        e.append("tried_to_break: list at least two different ways you tried to prove it wrong")
+    judged = {k["id"]: k for k in next(x for x in ls if x["id"] == lid)["criteria"] if k.get("judge")}
+    vs = r.get("verdicts")
+    if not isinstance(vs, list) or not vs or not all(isinstance(v, dict) for v in vs):
+        raise Stop(e + ["verdicts: a list with one entry per judged criterion"], "fix the verdict file")
+    man, out = manifest(root, c.get("ignore", [])), []
+    twice = [v.get("criterion") for v in vs if isinstance(v.get("criterion"), str)]
+    if len(set(twice)) != len(vs):
+        raise Stop(e + ["verdicts: one entry per criterion, each with its id"], "fix the verdict file")
+    for v in vs:
+        cid = v.get("criterion")
+        if cid not in judged:
+            e.append(f"{cid}: not a judged criterion of {lid} (have {sorted(judged)})")
+            continue
+        if not isinstance(v.get("pass"), bool):
+            e.append(f"{cid}: pass must be true or false")
+        if not text(v.get("observed"), 20):
+            e.append(f"{cid}: observed - describe what you saw, not that it is fine")
+        ev, hashes = v.get("evidence"), {}
+        if not str_list(ev) or not ev:
+            e.append(f"{cid}: evidence - at least one file you looked at")
+            ev = []
+        for p in ev:
+            full = inside(root, p)
+            if p.replace("\\", "/").startswith(f"{DIR}/out/"):
+                e.append(f"{cid}: {p} is temporary - copy it to {DIR}/evidence/")
+            elif not full or not os.path.isfile(full) or not os.path.getsize(full):
+                e.append(f"{cid}: evidence {p} does not exist or is empty")
+            else:
+                hashes[p.replace("\\", "/")] = file_hash(full)
+        for p in judged[cid]["watch"] if v.get("pass") is True else []:
+            if not any(glob_re(p).match(f) for f in man):
+                e.append(f"{cid}: watch pattern {p!r} matches no file, so later changes would go unnoticed"
+                         + ("" if p.endswith("/") else " (a folder needs a slash: docs/)"))
+        old, why = s["last_failed"].get(cid), v.get("overrules")
+        if v.get("pass") is True and old and old["watch"] == watch_hash(man, judged[cid]["watch"]) and not text(why, 20):
+            e.append(f"{cid}: it failed before and nothing it watches has changed since. Repair it - or, if the earlier "
+                     "verdict was wrong, add overrules: what it got wrong (this goes into the report)")
+        out.append({"criterion": cid, "pass": v.get("pass"), "observed": v.get("observed"), "evidence": hashes,
+                    "watch": watch_hash(man, judged[cid]["watch"]),
+                    "overrules": why if v.get("pass") is True and old and text(why, 20) else None})
+    if e:
+        raise Stop(e, "fix the verdict file and submit it again")
+    record(root, "verdict", layer=lid, by=r["by"], verdicts=out, tried_to_break=r["tried_to_break"])
+    bad = [v for v in out if not v["pass"]]
+    if bad:
+        save_mark(root, c, cur)
+        s2 = replay(load_log(root))
+        raise Stop([f"{v['criterion']}: {v['observed']}" for v in bad],
+                   stuck(s2) or f"repair {lid}, then ask for a new verdict")
+    print(f"Verdict accepted for {lid}.")
+    print("NEXT: bones.py", "check" if cur else "finish")
+
+
+def failures(root, layer):
+    """Everything that went wrong on a layer so far, for the people who search for the cause."""
+    out = []
+    for e in load_log(root):
+        d = e["data"]
+        if e["type"] == "check" and d["layer"] == layer and d.get("counts"):
+            out += [f"{r['criterion']}: {r['why']}\n{r['tail']}" for r in d["results"] if not r["ok"]] + d["guards"]
+        elif e["type"] == "verdict" and d["layer"] == layer:
+            out += [f"{v['criterion']}: {v['observed']}" for v in d["verdicts"] if not v["pass"]]
+        elif e["type"] == "reopen" and d["layer"] == layer and d.get("counts"):
+            out.append("reopened: " + d["why"])
+    return list(dict.fromkeys(out))
+
+
+def cmd_diagnose(a, root):
+    """Worker and critic leave the failing spot, look wider and PROVE a cause. Only then repairs go on."""
+    s, c = load(root)
+    require_locked(s, c, diagnosing=True)
+    lid = s["diagnose"]
+    if not lid:
+        raise Stop(["no layer needs a wider search now"], "bones.py status")
+    r = read_json(a.file, "diagnosis")
+    if not isinstance(r, dict):
+        raise Stop(["diagnosis must be a JSON object"], "bones.py brief diagnose")
+    before, e = s["analyses"].get(lid, []), []
+    if r.get("layer") != lid or r.get("contract") != s["locked"]:
+        e.append(f"diagnosis must be about layer {lid} and contract {s['locked']}")
+    if not_independent(s, c, r.get("critic")):
+        e.append("critic: name who searched together with the worker; it must not be the worker")
+    for k, why in (("worker_view", "what the worker thinks went wrong"),
+                   ("critic_view", "what the critic says against or beyond that"),
+                   ("why_repairs_failed", "why the earlier attempts could not work"),
+                   ("cause", "the cause, not the symptom"), ("repair_plan", "what will be done differently")):
+        if not text(r.get(k), 20):
+            e.append(f"{k}: {why}")
+    look = r.get("looked_at")
+    if not isinstance(look, list) or not all(isinstance(x, dict) and text(x.get("where"), 2) and
+                                             text(x.get("learned"), 15) for x in look) or \
+            len({x["where"].strip().lower() for x in look}) < 3:
+        e.append("looked_at: at least three different places outside the failing spot, each with where and learned")
+        look = []
+    hyp = r.get("ruled_out")
+    if not isinstance(hyp, list) or not hyp or not all(isinstance(x, dict) and text(x.get("idea"), 10) and
+                                                       text(x.get("because"), 15) for x in hyp):
+        e.append("ruled_out: at least one other explanation, with idea and because")
+    fault = r.get("layer_at_fault")
+    cur = lid
+    if fault not in s["order"] or s["order"].index(fault) > s["order"].index(cur):
+        e.append(f"layer_at_fault: {lid} or a layer below it - where the cause really sits")
+    seen = {str(x["where"]).strip().lower() for d in before for x in d["looked_at"]}
+    if before and look and not {str(x["where"]).strip().lower() for x in look} - seen:
+        e.append("looked_at: nothing new since the last search - widen it")
+    norm = " ".join(str(r.get("cause", "")).lower().split())
+    if any(norm == " ".join(d["cause"].lower().split()) for d in before):
+        e.append("cause: the same cause as last time; its repairs failed, so it is not the cause")
+    pr = r.get("proof") if isinstance(r.get("proof"), dict) else {}
+    if pr.get("command"):
+        if not isinstance(pr["command"], str) or never_fails(pr["command"]) or not text(pr.get("expect"), 2):
+            e.append("proof: needs a real command and expect, the text its output must contain")
+    elif not str_list(pr.get("files")) or not pr.get("files"):
+        e.append("proof: a command with expect, or files that show the cause")
+    else:
+        for f in pr["files"]:
+            full = inside(root, f)
+            if not full or not os.path.isfile(full) or not os.path.getsize(full):
+                e.append(f"proof: {f} does not exist or is empty")
+    if e:
+        raise Stop(e, "complete the diagnosis and submit it again")
+    if pr.get("command"):
+        code, out = run_command(pr["command"], root, 900)
+        n = keep_output(root, pr["command"], code, out)
+        if code is None or program_missing(pr["command"], code) or pr["expect"] not in out:
+            show_output(n, out)
+            raise Stop([f"the proof does not hold: output does not contain {pr['expect']!r}"],
+                       "a cause without proof is a guess: keep searching")
+    record(root, "diagnose", layer=lid, layer_at_fault=fault, critic=r["critic"], cause=r["cause"], looked_at=look,
+           proof=pr, repair_plan=r["repair_plan"])
+    save_mark(root, c, current(s))
+    print(f"Cause accepted (search {len(before) + 1}/{MAX_ANALYSES}). {MAX_ROUNDS} repairs are open for {lid}.")
+    if fault != lid:
+        print(f"The cause sits in {fault}: it and every layer above it are open again.")
+    cmd_status(a, root)
+
+
+def cmd_run(a, root):
+    """Run anything; the model sees a few lines, the rest waits in a file."""
+    load(root)
+    words = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not words:
+        raise Stop(["no command given"], "bones.py run COMMAND")
+    quoted = subprocess.list2cmdline(words) if os.name == "nt" else shlex.join(words)
+    cmd = words[0] if len(words) == 1 else quoted
+    code, out = run_command(cmd, root, a.timeout)
+    n = keep_output(root, cmd, code, out)
+    print(f"exit {code}, {len(out.splitlines())} lines, output {n}")
+    show_output(n, out)
+    if code != 0:
+        sys.exit(1 if code is None else min(code & 0xFF, 125) or 1)
+
+
+def cmd_out(a, root):
+    load(root)
+    path = P(root, "out", f"{a.n}.txt")
+    if not os.path.isfile(path):
+        raise Stop([f"no output {a.n}"], "bones.py run COMMAND")
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
+    if a.grep:
+        try:
+            rx = re.compile(a.grep, re.I)
+        except re.error as x:
+            raise Stop([f"--grep is not a valid pattern: {x}"], "bones.py out N --grep WORD")
+        pick = [i for i, x in enumerate(lines) if rx.search(x)]
+    else:
+        m = re.match(r"^(\d+)-(\d+)$", a.lines or "1-40")
+        if not m:
+            raise Stop(["--lines must look like 1-40"], "bones.py out N --lines 1-40")
+        pick = range(max(int(m.group(1)), 1) - 1, min(int(m.group(2)), len(lines)))
+    pick = list(pick)
+    for i in pick[:60]:
+        print(f"{i + 1}: {lines[i][:240]}")
+    if len(pick) > 60:
+        print(f"... {len(pick) - 60} more; narrow the search")
+
+
+def cmd_reopen(a, root):
+    s, c = load(root)
+    require_locked(s, c)
+    if a.layer not in s["order"]:
+        raise Stop([f"unknown layer {a.layer}"], f"use one of {s['order']}")
+    if a.layer not in s["closed"]:
+        raise Stop([f"{a.layer} is not closed"], "bones.py status")
+    if len(a.why.strip()) < 10:
+        raise Stop(["say what is wrong with it"], "bones.py reopen LAYER --why \"...\"")
+    record(root, "reopen", layer=a.layer, why=a.why, counts=False)
+    save_mark(root, c, current(s))
+    print(f"{a.layer} and every layer above it are open again.")
+    cmd_status(a, root)
+
+
+def cmd_decide(a, root):
+    s, c = load(root)
+    if len(a.quote.strip()) < 3:
+        raise Stop(["quote the user's words"], "bones.py decide --choice ... --quote \"...\"")
+    if a.choice != "stop" and not s["escalated"]:
+        raise Stop(["there is nothing to decide: no layer is escalated"], "bones.py status")
+    record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"])
+    if s["order"]:
+        save_mark(root, c, current(s))
+    cmd_status(a, root)
+
+
+def cmd_note(a, root):
+    load(root)
+    record(root, "note", text=a.text)
+    print("Noted for the report. Do not fix it now: it is not part of this task.")
+
+
+def cmd_pause(a, root):
+    load(root)
+    if len(a.waiting_for.strip()) < 8:
+        raise Stop(["say what you are waiting for"], "bones.py pause --waiting-for \"...\"")
+    record(root, "pause", waiting_for=a.waiting_for)
+    print("Paused. The next recorded step (check, verdict, amend...) ends the pause.")
+
+
+def cmd_claims(a, root):
+    _, c = load(root)
+    e, info = claims_report(root, c)
+    if info:
+        print(f"claims {info['claims']}, unsupported {info['unsupported']}, unverified {len(info['unverified'])}")
+    if e:
+        raise Stop(e, "fix .bones/claims.json")
+    print("Claims ok.")
+
+
+def cmd_cover(a, root):
+    _, c = load(root)
+    if not c.get("read_fully"):
+        raise Stop(["the contract lists no files in read_fully"], "add them if the task is to read something in full")
+    if a.hashes:
+        for f in c["read_fully"]:
+            full = inside(root, f)
+            print(f, file_hash(full) if full and os.path.isfile(full) else "not found")
+        return
+    e = coverage_report(root, c)
+    if e:
+        raise Stop(e, "read the missing lines and complete .bones/coverage.json (cover --hashes prints file hashes)")
+    print("Every line is covered.")
+
+
+def final_problems(root, c):
+    e, info = [], {}
+    if "sources" in rules_of(c) or os.path.isfile(P(root, "claims.json")):
+        e, info = claims_report(root, c)
+    return e + coverage_report(root, c), info
+
+
+def run_final(root, s, c, elsewhere=False):
+    results, broken, need, man, dirty = evaluate(root, s, c, s["order"][-1], final=True)
+    # on another machine other files differ for honest reasons; the scope was already checked at finish
+    g = [] if elsewhere else guards(root, c, man, s["order"][-1]) + dirty
+    e, info = final_problems(root, c)
+    for m in g + e:
+        print(f"  FAIL {m}")
+    return results, broken, need, man, g + e, info
+
+
+def cmd_finish(a, root):
+    s, c = load(root)
+    require_locked(s, c)
+    if s["done"]:
+        raise Stop(["already finished"], "bones.py gate")
+    if current(s):
+        raise Stop([f"{current(s)} is still open"], "bones.py check")
+    print("Final check of every layer")
+    results, broken, need, man, other, info = run_final(root, s, c)
+    if broken:
+        lid, cid, why = broken[0]
+        record(root, "reopen", layer=lid, why=f"{cid}: {why} (at finish)", counts=True)
+        save_mark(root, c)
+        raise Stop([f"{cid}: {why}"], stuck(replay(load_log(root))) or
+                   f"repair {lid}; it and every layer above it are open again")
+    if need or other:
+        raise Stop([f"{cid}: verdict {st}" for _, cid, st in need] + other,
+                   "bones.py brief verifier -> bones.py verdict FILE" if need else "fix these, then bones.py finish")
+    path = report(root, {"info": info})  # if this fails, nothing is marked as done
+    base = baseline(root, c)
+    record(root, "finish", files=digest(man), info=info, work={f: man.get(f) for f in changed(base, man)})
+    print(f"DONE. Report: {path}")
+
+
+def cmd_gate(a, root):
+    """Exit 0 only when the task is finished and nothing changed since. For hooks and CI."""
+    s, c = load(root)
+    require_locked(s, c)
+    if not s["done"]:
+        raise Stop([f"not finished ({'layer ' + current(s) if current(s) else 'finish is missing'})"],
+                   "bones.py status")
+    if a.rerun:
+        _, broken, need, _, other, _ = run_final(root, s, c, elsewhere=True)
+        now = manifest(root, c.get("ignore", []))
+        e = [f"{f} was changed after the task was finished" for f, h in s["done"]["work"].items() if now.get(f) != h]
+        e += [f"{cid}: {why}" for _, cid, why in broken] + [f"{cid}: verdict {st}" for _, cid, st in need] + other
+        if e:
+            raise Stop(e, "the finished state cannot be reproduced")
+    elif s["done"]["files"] != digest(manifest(root, c.get("ignore", []))):
+        raise Stop(["files changed after the task was finished"], "bones.py reopen LAYER --why \"...\"")
+    print("GATE PASSED")
+
+
+def cmd_hook_stop(a, root):
+    """Stop hook (Claude Code JSON on stdin; other tools: no input). Exit 2 sends the agent back to work."""
+    if not root:
+        return
+    try:
+        s, c = load(root)
+        require_locked(s, c)
+        waiting = bool(s["paused"] or s["done"])
+    except Stop as e:
+        if e.user or not os.path.isfile(P(root, "contract.locked.json")):
+            return  # planning, all searches used up, or stopped: talking to the user is right
+        waiting = False
+    if waiting:
+        return
+    with open(P(root, "log.jsonl"), encoding="utf-8") as fh:
+        n = sum(1 for _ in fh)
+    memo = P(root, "hook.json")
+    with contextlib.suppress(Exception), open(memo, encoding="utf-8") as fh:
+        if json.load(fh)["n"] == n:
+            return  # already sent back once and nothing happened since: do not loop
+    write_json(memo, {"n": n})
+    print("bones-first: the task is not finished. Run `bones.py status` and do the NEXT step. If you need the user, "
+          "run `bones.py pause --waiting-for \"...\"` and ask.", file=sys.stderr)
+    sys.exit(2)
+
+
+def cmd_status(a, root):
+    s, c = load(root)
+    for x in layers_of(c):
+        lid = x.get("id")
+        mark = "x" if lid in s["closed"] else (">" if s["locked"] and lid == current(s) else " ")
+        how = s["closed"].get(lid, {}).get("how", "")
+        how = f" - {how}" if how.startswith("accepted") else ""
+        print(f"[{mark}] {lid} scale {x.get('scale')}: {x.get('name')}{how}")
+    if s["done"]:
+        print("STATE: done\nNEXT: bones.py gate, then report to the user from .bones/REPORT.md")
+        return
+    if not s["locked"] and not s["stopped"]:
+        p = contract_problems(c)
+        print("STATE: planning")
+        for m in p[:12]:
+            print(f"  open: {m}")
+        print("NEXT:", plan_next(s, c))
+        return
+    try:
+        require_locked(s, c)
+    except Stop as e:
+        print("STATE: blocked -", "; ".join(e.problems))
+        print("NEXT:", e.next)
+        return
+    cur = current(s)
+    if not cur:
+        print("STATE: all layers closed\nNEXT: bones.py finish")
+        return
+    x = next(x for x in layers_of(c) if x["id"] == cur)
+    print(f"STATE: working on {cur} ({x['name']}), {attempts(s, cur)}")
+    for k in x["criteria"]:
+        print(f"  must be true: {k['id']} {k['text']}")
+    later = [y["name"] for y in layers_of(c)[s["order"].index(cur) + 1:]]
+    if later:
+        print("  do not touch yet:", ", ".join(later))
+    print("NEXT: do the work of this layer only, then bones.py check (check --dry to rehearse)")
+
+
+def report(root, done=None):
+    log = load_log(root)
+    s, c = load(root)
+    s["done"] = s["done"] or done
+    p = contract_problems(c)
+    if p:
+        raise Stop(p, "complete the contract first")
+    last = {}
+    for e in log:
+        for r in e["data"].get("results", []) if e["type"] == "check" else []:
+            last[r["criterion"]] = r
+    out = [f"# {c['goal']}", "", f"Status: {'finished' if s['done'] else 'NOT finished'}", "", "## Proof"]
+    for x in layers_of(c):
+        how = s["closed"].get(x["id"], {})
+        out.append(f"\n**{x['id']} {x['name']}** - {how.get('how', 'open')}"
+                   + (f": \"{how['quote']}\"" if how.get("quote") else ""))
+        for k in x["criteria"]:
+            v = s["verdicts"].get(k["id"])
+            if k.get("check"):
+                r = last.get(k["id"])
+                res = f"`{k['check']}` -> {r['why'] if r else 'not run'}"
+            elif v:
+                res = f"{'pass' if v['pass'] else 'FAIL'} by {v['by']}: {v['observed']} ({', '.join(v['evidence'])})"
+            else:
+                res = "no verdict"
+            out.append(f"- {k['id']} {k['text']}: {res}")
+    man = manifest(root, c.get("ignore", []))
+    ch = changed(baseline(root, c), man)
+    out += ["", "## Changed files", *([f"- {f}" for f in ch] or ["- none"])]
+    soft = [f"- layer {k} was accepted by the user, not proven" for k, v in s["closed"].items() if v.get("quote")]
+    soft += [f"- assumption: {q['q']} -> {q['answer']}" for q in c.get("questions", []) if q.get("status") == "assumed"]
+    soft += [f"- unverified claim: {x}" for x in ((s["done"] or {}).get("info") or {}).get("unverified", [])]
+    soft += [f"- judged by eye, not measured: {k['id']} {k['text']}" for x in layers_of(c) for k in x["criteria"]
+             if k.get("judge")]
+    if c.get("allow_self_review"):
+        who = {(s["critic"] or {}).get("by")} | {v["by"] for v in s["verdicts"].values()}
+        if any(str(w or "").strip().lower() == s["worker"].strip().lower() for w in who):
+            soft.insert(0, "- reviewed by the worker itself: there was no independent critic or verifier")
+    out += ["", "## Not proven", *(soft or ["- nothing: every criterion has a command behind it"])]
+    if c.get("skip_topics"):
+        out += ["", "## Left out on request", *[f"- {t}" for t in c["skip_topics"]]]
+    if s["notes"]:
+        out += ["", "## Noticed, not changed", *[f"- {n}" for n in s["notes"]]]
+    hist = [f"- contract amended: {x['reason']}" for x in s["amends"]]
+    hist += [f"- {x['layer']} reopened: {x['why']}" for x in s["reopened"]]
+    hist += [f"- verdict failed, {v['criterion']}: {v['observed']}" for v in s["failed_verdicts"]]
+    hist += [f"- earlier verdict overruled, {v['criterion']}: {v['overrules']}" for v in s["overruled"]]
+    hist += [f"- critic's finding rejected: {f['claim']} (reason: {f['reason']})" for f in s["rejected"]]
+    hist += [f"- wider search on {lid}: {d['cause']} (repair: {d['repair_plan']})"
+             for lid, ds in s["analyses"].items() for d in ds]
+    hist += [f"- user decided {x['choice']}: \"{x['quote']}\"" for x in s["decisions"]]
+    if hist:
+        out += ["", "## What went back", *hist]
+    path = P(root, "REPORT.md")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(out) + "\n")
+    return path
+
+
+def cmd_report(a, root):
+    load(root)
+    print(report(root))
+
+
+def cmd_brief(a, root):
+    """Print a complete prompt for a role. Paste it into any model, any provider."""
+    s, c = load(root)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "references", f"role-{a.role}.md"), encoding="utf-8") as fh:
+        body = fh.read()
+    if a.role == "diagnose":
+        require_locked(s, c, diagnosing=True)
+        lid = s["diagnose"]
+        if not lid:
+            raise Stop(["no layer needs a wider search now"], "bones.py status")
+        data = {"contract": s["locked"], "layer": lid, "failures": failures(root, lid),
+                "failures_in_other_layers": {x: failures(root, x) for x in s["order"] if x != lid and failures(root, x)},
+                "earlier_causes_that_did_not_help": [{"cause": d["cause"], "looked_at": [x["where"] for x in
+                                                      d["looked_at"]]} for d in s["analyses"].get(lid, [])],
+                "whole_contract": c}
+    elif a.role == "worker":
+        require_locked(s, c)
+        k = s["order"].index(current(s) or s["order"][-1])
+        data = {"goal": c["goal"], "do_now": layers_of(c)[k], "do_not_touch_yet": [x["name"] for x in
+                layers_of(c)[k + 1:]], "may_change": c["in_scope"], "not_part_of_the_task": c.get("out_of_scope", []),
+                "known_causes": [d["cause"] for d in s["analyses"].get(s["order"][k], [])]}
+    elif a.role == "verifier":
+        require_locked(s, c)
+        lid = a.layer or current(s)
+        x = next((x for x in layers_of(c) if x["id"] == lid), None)
+        if lid:
+            data = {"goal": c["goal"], "contract": s["locked"], "layer": x}
+        else:  # all closed: everything whose verdict is out of date, in one go
+            man = manifest(root, c.get("ignore", []))
+            due = [k for y in layers_of(c) for k in y["criteria"]
+                   if k.get("judge") and verdict_state(root, s, k, man) != "fresh"
+                   and s["closed"].get(y["id"], {}).get("how") != "accepted by user"]
+            x = {"id": "all", "criteria": due} if due else None
+            data = {"goal": c["goal"], "contract": s["locked"], "layer": x}
+        if not x or not any(k.get("judge") for k in x["criteria"]):
+            raise Stop([f"{lid or 'no layer'} has nothing to judge by eye"], "bones.py status")
+        ids = {k["id"] for k in x["criteria"]}
+        data["criteria_of_other_layers"] = [f"{k['id']}: {k['text']}" for y in layers_of(c) for k in y["criteria"]
+                                            if k["id"] not in ids]
+        told = [{"criterion": v["criterion"], "observed": v["observed"]} for v in s["failed_verdicts"]
+                if v["criterion"] in ids]
+        if told:
+            data["failed_before"] = told
+    else:
+        p = contract_problems(c)
+        if p:
+            raise Stop(p, "complete the contract before asking for a review")
+        data = {"contract": digest(c), "content": c}
+        told = [f for e in load_log(root) if e["type"] == "critic" for f in e["data"]["findings"]
+                if f["severity"] != "minor"]
+        if told:
+            data["earlier_findings"] = [{k: f.get(k) for k in ("severity", "claim", "status", "reason")} for f in told]
+        if s["amends"]:
+            data["reasons_for_the_change"] = [x["reason"] for x in s["amends"]]
+            data["contract_before_the_change"] = read_json(P(root, "contract.locked.json"), "locked contract")
+    if "earlier_findings" in data:
+        body += ("\n## This contract was reviewed before\n\nReviews have to come to an end. First check whether each of "
+                 "`earlier_findings` is solved; report it again only if it is not. Something new is `blocking` or `major` "
+                 "only if the goal would be missed or the latest change caused it. Everything else is `minor`.\n")
+    if "failed_before" in data:
+        body += ("\n## Some of this failed before\n\nCheck first whether what `failed_before` describes is repaired. Then "
+                 "judge the result as it is now. Do not fail it for a matter of taste an earlier reader accepted.\n")
+    body += "\n## Material\n\n```json\n" + json.dumps(data, indent=2, ensure_ascii=False) + "\n```\n"
+    if c.get("skip_topics"):
+        body += ("\nLeave these topics out unless the user asks: " + ", ".join(c["skip_topics"]) +
+                 ". Exception: one concrete, severe danger gets one sentence.\n")
+    print(body)
+
+
+def cmd_archive(a, root):
+    s, _ = load(root)
+    if not s["done"] and not s["stopped"] and not a.unfinished:
+        raise Stop(["the task is not finished"], "finish it, or bones.py archive --unfinished")
+    dst = P(root, "archive", time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(dst)
+    for f in os.listdir(P(root)):
+        if f not in ("archive", "lock"):
+            shutil.move(P(root, f), os.path.join(dst, f))
+    print(f"Moved to {dst}")
+
+
+def main(argv=None):
+    for st in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            st.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(prog="bones.py", description=__doc__.split("\n")[0])
+    ap.add_argument("--root", help="project folder (default: search upwards from here)")
+    ap.add_argument("--version", action="version", version=VERSION)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name, fn, help_):
+        p = sub.add_parser(name, help=help_)
+        p.set_defaults(fn=fn)
+        return p
+
+    p = add("init", cmd_init, "start a task")
+    p.add_argument("--goal", required=True)
+    p.add_argument("--kind", choices=list(KINDS), default="general")
+    p.add_argument("--size", choices=["small", "standard"], default="standard")
+    p.add_argument("--worker", default="worker", help="name of whoever does the work")
+    add("status", cmd_status, "where are we and what is next")
+    p = add("brief", cmd_brief, "print a ready prompt for a role, for any model")
+    p.add_argument("role", choices=["critic", "worker", "verifier", "diagnose"])
+    p.add_argument("--layer")
+    add("critic", cmd_critic, "submit a review of the contract").add_argument("file")
+    add("lock", cmd_lock, "freeze the contract and start")
+    add("amend", cmd_amend, "change a locked contract, on the record").add_argument("--reason", required=True)
+    add("check", cmd_check, "prove the current layer").add_argument("--dry", action="store_true")
+    add("verdict", cmd_verdict, "submit the verifier's judgement").add_argument("file")
+    add("diagnose", cmd_diagnose, "submit the proven cause after three failures").add_argument("file")
+    p = add("run", cmd_run, "run a command, keep the output out of the conversation")
+    p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = add("out", cmd_out, "search a stored output")
+    p.add_argument("n", type=int)
+    p.add_argument("--grep")
+    p.add_argument("--lines")
+    p = add("reopen", cmd_reopen, "go back to a layer")
+    p.add_argument("layer")
+    p.add_argument("--why", required=True)
+    p = add("decide", cmd_decide, "record the USER's decision")
+    p.add_argument("--choice", choices=["retry", "accept", "stop"], required=True)
+    p.add_argument("--quote", required=True)
+    add("note", cmd_note, "remember a problem outside the scope").add_argument("text")
+    add("pause", cmd_pause, "wait for the user").add_argument("--waiting-for", required=True)
+    add("claims", cmd_claims, "check that facts have sources")
+    add("cover", cmd_cover, "check that files were read in full").add_argument("--hashes", action="store_true")
+    add("finish", cmd_finish, "prove everything once more and write the report")
+    add("report", cmd_report, "write .bones/REPORT.md")
+    add("gate", cmd_gate, "exit 0 only if finished and unchanged").add_argument("--rerun", action="store_true")
+    add("hook-stop", cmd_hook_stop, "for agent stop hooks")
+    add("archive", cmd_archive, "put the task away").add_argument("--unfinished", action="store_true")
+    a = ap.parse_args(argv)
+    root = find_root(a.root) if a.cmd != "init" else None
+    try:
+        a.fn(a, root)
+        return 0
+    except Stop as e:
+        for m in e.problems:
+            print(f"PROBLEM: {m}")
+        print(f"NEXT: {e.next}")
+        return 1
+    except Exception as e:  # noqa: BLE001 - an agent needs a next step, not a stack trace
+        if os.environ.get("BONES_DEBUG"):
+            raise
+        print(f"PROBLEM: unexpected {type(e).__name__}: {e}")
+        print("NEXT: check the JSON file you wrote last against references/contract.md; set BONES_DEBUG=1 for details")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

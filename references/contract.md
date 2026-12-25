@@ -1,0 +1,67 @@
+# The contract: `.bones/contract.json`
+
+| Field | Meaning |
+|---|---|
+| `goal` | One sentence: what is true when this is done |
+| `kind` | `general`, `code` (conflict check + a check that must fail) or `research` (sources) |
+| `size` | `standard` or `small` (one layer, at most 3 changed files; no critic, no conflict check, no `must_fail`, unless `rules` asks for them) |
+| `rules` | Extra proof for any kind: `conflicts`, `must_fail`, `sources` |
+| `in_scope` | File patterns that may change: `src/**`, `*.md`, `docs/` |
+| `out_of_scope` | What is deliberately not done, in words |
+| `prepared` | Files written before the lock because the checks need them: `tools/**` |
+| `allow_self_review` | `true` only if the user agrees to go without an independent critic and verifier. The report says so |
+| `ignore` | Generated files that do not count as changes: `dist/**` |
+| `read_fully` | Files that must be read line by line |
+| `skip_topics` | Topics to leave out unless the user asks |
+| `max_unverified_share` | How many claims may stay unverified, 0 to 1. Default 0.2, and all of them are listed in the report |
+| `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "...", "blocking": false}` |
+| `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria` |
+
+The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
+
+## Criteria
+
+```json
+{"id": "L2.1", "text": "every section has a heading and at least one sentence", "check": "python tools/outline.py report.md"}
+{"id": "L2.2", "text": "a report without a summary is refused", "check": "python tools/outline.py bad.md", "must_fail": true, "expect": "no summary"}
+{"id": "L1.1", "text": "a reader knows after the first paragraph what to decide", "judge": "Read only the first paragraph. What is to be decided?", "watch": ["report.md"], "recheck": "at_finish"}
+```
+
+- `check` runs in the project folder. `timeout` is in seconds, default 900.
+- `must_fail` passes only if the command fails **and** prints `expect`. That proves the check can catch the problem.
+- In a pipe (`a \| b`) only the last command counts, so it needs `expect`. Endings such as `\|\| true` are refused.
+- Ask a `judge` question that two strangers would answer the same way. "Is anything unsuitable?" invites taste; "Does it name date, room and price?" does not.
+- `judge` is answered by the verifier. When **anything** in a file in `watch` changes, the verdict is out of date. A folder needs a slash: `docs/`. With `"recheck": "at_finish"` it is confirmed once at the end instead of at once. Use that when later layers work on the same file.
+
+Contracts run commands on your computer. Read a contract from someone else before you lock it.
+
+## `.bones/conflicts.json`
+
+```json
+{"items": [
+  {"area": "dependents", "result": "clear", "evidence": "only src/invoice.py:14 calls total()"},
+  {"area": "names", "result": "conflict", "evidence": "src/util.py:3 already defines total", "resolution": "new name sum_total"}
+]}
+```
+
+Areas: `dependents` (who relies on it), `dependencies` (what it relies on), `names`, `settings`, `data`. Results: `clear`, `conflict`, `n/a`. A reference such as `src/util.py:3` is checked: the file and the line must exist.
+
+## `.bones/claims.json`
+
+```json
+{"claims": [
+  {"claim": "...", "status": "sourced", "source": "https://... or file.txt:12", "round": 1},
+  {"claim": "...", "status": "inference", "basis": "follows from claims 1 and 2"},
+  {"claim": "...", "status": "unverified"}
+]}
+```
+
+A second research round must bring at least one new source.
+
+## `.bones/coverage.json`
+
+```json
+{"notes.txt": {"hash": "from: bones.py cover --hashes", "parts": [{"lines": "1-40", "note": "what these lines say"}]}}
+```
+
+At most 80 lines per part, a different note for each, no gaps.

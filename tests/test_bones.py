@@ -22,11 +22,22 @@ class Case(unittest.TestCase):
 
     def setUp(self):
         self.d = os.path.realpath(tempfile.mkdtemp(prefix="bones żółć "))  # spaces and accents on purpose
+        self.roles(**{r: {"name": f"some {r}"} for r in bones.ROLES})
         self.addCleanup(shutil.rmtree, self.d, True)
         self.put("app.py", "def total(xs):\n    return sum(xs)\n")
         self.put("old.py", "import app\n")
 
     # helpers
+    def roles(self, **roles):
+        fd, path = tempfile.mkstemp(suffix=".roles.json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(roles, fh)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        old = os.environ.get("BONES_ROLES")
+        os.environ["BONES_ROLES"] = path
+        self.addCleanup(lambda: os.environ.pop("BONES_ROLES", None) if old is None else os.environ.update(BONES_ROLES=old))
+        return path
+
     def put(self, rel, body):
         full = os.path.join(self.d, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -863,15 +874,6 @@ class Tokens(Case):
 class Models(Case):
     """Roles played by different models. The fake model is a Python script that reads the brief from stdin."""
 
-    def roles(self, **roles):
-        fd, path = tempfile.mkstemp(suffix=".roles.json")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(roles, fh)
-        self.addCleanup(os.remove, path)
-        old = os.environ.get("BONES_ROLES")
-        os.environ["BONES_ROLES"] = path
-        self.addCleanup(lambda: os.environ.pop("BONES_ROLES") if old is None else os.environ.update(BONES_ROLES=old))
-
     def model(self, name, body, **kw):
         path = os.path.join(tempfile.mkdtemp(prefix="model "), "m.py")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
@@ -923,10 +925,38 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
 
     def test_missing_setup_is_explained(self):
         self.plan()
-        self.roles(critic={"name": "x"})
+        self.roles(critic={"command": "x"})
         self.no("no complete entry for critic", "ask", "critic")
         self.roles(critic=self.model("some-model", self.CRITIC, env_from={"T": "SURELY_NOT_SET_XYZ"}))
         self.no("SURELY_NOT_SET_XYZ is not set", "ask", "critic")
+
+    def test_no_start_before_the_user_chose_the_models(self):
+        os.remove(self.roles())
+        out = self.no("has not chosen who plays which role", "init", "--goal", "g")
+        self.assertIn("ask the USER", out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, ".bones")))
+        self.no("verifier is not ready", "roles", "--set", "critic", "thinker", "--set", "worker", "writer", "run me")
+        self.no("cannot read", "roles", "--set", "boss", "thinker")
+        self.assertIn("writer: run me", self.ok("roles", "--set", "verifier", "thinker"))
+        self.assertIn("critic = thinker, worker = writer, verifier = thinker", self.ok("init", "--goal", "g"))
+
+    def test_a_small_task_needs_no_choice(self):
+        os.remove(self.roles())
+        self.ok("init", "--goal", "g", "--size", "small")
+
+    def test_next_step_fits_the_choice(self):
+        self.plan()
+        self.assertIn("NEXT: bones.py brief critic", self.ok("status"))
+        self.no("has no command of its own", "ask", "critic")
+        self.roles(critic=self.model("big-thinker", self.CRITIC))
+        self.assertIn("NEXT: bones.py ask critic", self.ok("status"))
+
+    def test_connection_test(self):
+        good, bad = self.model("good", "print('ok')"), self.model("bad", "print('no login'); sys.exit(3)")
+        self.roles(critic=good, worker=good, verifier=good)
+        self.assertIn("answers: ok", self.ok("roles", "--test"))
+        self.roles(critic=good, worker=bad, verifier=good)
+        self.assertIn("does NOT answer: no login", self.no("worker is not ready", "roles", "--test"))
 
     def test_a_project_cannot_bring_its_own_commands(self):
         self.plan()

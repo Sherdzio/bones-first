@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DIR = ".bones"
 MAX_ROUNDS = 3      # attempts before the work stops and the cause is searched in a wider context
 MAX_ANALYSES = 3    # such searches per layer, each followed by MAX_ROUNDS repairs; only then the user is asked
@@ -377,14 +377,27 @@ def attempts(s, layer):
     return f"{what}: {s['rounds'].get(layer, 0)}/{MAX_ROUNDS} used"
 
 
+def via(role):
+    """The next command for a role: `ask` if the user gave it its own command, otherwise the brief to pass on."""
+    try:
+        r = role_entry(role)
+    except Stop:
+        r = None
+    if r and r.get("command"):
+        return f"bones.py ask {role}" + (' --say "your own view of the cause"' if role == "diagnose" else "")
+    return {"critic": "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE",
+            "verifier": "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE",
+            "diagnose": "bones.py brief diagnose -> worker and critic search the wider context together -> "
+                        "bones.py diagnose FILE"}[role]
+
+
 def stuck(s):
     """What to do after a failure: go on, search wider, or ask the user."""
     if s["escalated"]:
         return ("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote "
                 "\"their words\"")
     if s["diagnose"]:
-        return ("stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> "
-                "bones.py diagnose FILE")
+        return "stop repairing. " + via("diagnose")
     return None
 
 
@@ -410,7 +423,7 @@ def plan_next(s, c):
     if contract_problems(c):
         return "fill in .bones/contract.json, then bones.py lock"
     if (c.get("size") != "small" or s["amends"]) and (s["critic"] or {}).get("contract") != digest(c):
-        return "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+        return via("critic")
     if (s["critic"] or {}).get("open"):
         return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
     return "bones.py lock"
@@ -885,6 +898,13 @@ def cmd_init(a, root):
     root = os.path.abspath(a.root or os.getcwd())
     if os.path.isfile(P(root, "log.jsonl")):
         raise Stop(["a task is already open here"], "bones.py status, or bones.py archive to put it away")
+    if a.size != "small":
+        try:
+            chosen = {r: role_entry(r) for r in ROLES}
+        except Stop as e:
+            raise Stop(["the user has not chosen who plays which role yet"] + e.problems, ASK_ROLES, user=True)
+        print("Roles: " + ", ".join(f"{r} = {x['name']}" for r, x in chosen.items()) +
+              ". Tell the user; to change one: bones.py roles --set ROLE NAME [COMMAND]")
     os.makedirs(P(root, "evidence"), exist_ok=True)
     with open(P(root, ".gitignore"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("out/\nlock\nhook.json\n")
@@ -1052,7 +1072,7 @@ def cmd_check(a, root):
         print("Rehearsal only: nothing was recorded.")
         if broken or g:
             raise Stop([f"{len(broken) + len(g)} problem(s)"], "fix them, then bones.py check")
-        print("NEXT:", "bones.py brief verifier" if need else "bones.py check")
+        print("NEXT:", via("verifier") if need else "bones.py check")
         return
     lower = next((b for b in broken if b[0] != cur), None)
     lower = lower or (None if dirty else next((n for n in need if n[0] != cur), None))
@@ -1079,7 +1099,7 @@ def cmd_check(a, root):
         fails = [cid for _, cid, st in need if st == "failed"]
         raise Stop([f"{cid}: verdict {st}" for _, cid, st in need],
                    ("repair what the verdict describes, then " if fails else "") +
-                   "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE")
+                   via("verifier"))
     record(root, "check", layer=cur, ok=True, results=results, guards=[])
     record(root, "close", layer=cur)
     save_mark(root, c)
@@ -1402,7 +1422,7 @@ def cmd_finish(a, root):
                    f"repair {lid}; it and every layer above it are open again")
     if need or other:
         raise Stop([f"{cid}: verdict {st}" for _, cid, st in need] + other,
-                   "bones.py brief verifier -> bones.py verdict FILE" if need else "fix these, then bones.py finish")
+                   via("verifier") if need else "fix these, then bones.py finish")
     path = report(root, {"info": info})  # if this fails, nothing is marked as done
     base = baseline(root, c)
     record(root, "finish", files=digest(man), info=info, work={f: man.get(f) for f in changed(base, man)})
@@ -1636,14 +1656,27 @@ def roles_file():
     return os.environ.get("BONES_ROLES") or os.path.join(os.path.expanduser("~"), ".bones-first", "roles.json")
 
 
-def role_config(role):
+ROLES = ("critic", "worker", "verifier")
+ASK_ROLES = ("ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - "
+             "by you as a fresh subagent, or by a command of its own? Then bones.py roles --set ROLE NAME [COMMAND] "
+             "for each, bones.py roles --test, and init again. Details: references/models.md")
+
+
+def role_entry(role):
     """Who plays which role. Read from the user's home only: a project must not bring its own commands."""
     path = roles_file()
     cfg = read_json(path, "roles file")
     r = cfg.get("critic" if role == "diagnose" and "diagnose" not in cfg else role) if isinstance(cfg, dict) else None
-    if not isinstance(r, dict) or not text(r.get("command"), 2) or not text(r.get("name"), 2):
-        raise Stop([f"{path} has no complete entry for {role} (name, command)"],
-                   "see references/models.md, or use bones.py brief and pass the text on yourself")
+    if not isinstance(r, dict) or not text(r.get("name"), 2) or not (r.get("command") is None or text(r["command"], 2)):
+        raise Stop([f"{path} has no complete entry for {role}"], ASK_ROLES)
+    return r
+
+
+def role_config(role):
+    path, r = roles_file(), role_entry(role)
+    if not r.get("command"):
+        raise Stop([f"{r['name']} ({role}) has no command of its own"],
+                   f"bones.py brief {role}, and give it to a fresh context of {r['name']}")
     env, need = r.get("env", {}), r.get("env_from", {})
     if not all(isinstance(x, dict) for x in (env, need)) or \
             not all(v is None or isinstance(v, str) for v in [*env.values(), *need.values()]):
@@ -1652,6 +1685,50 @@ def role_config(role):
     if gone:
         raise Stop([f"the environment variable {v} is not set" for v in gone], "set it in your shell, not in a file")
     return r["name"], r["command"], {**env, **{k: os.environ[v] for k, v in need.items()}}
+
+
+def cmd_roles(a, root):
+    """Show, set or test who plays which role."""
+    path = roles_file()
+    cfg = read_json(path, "roles file") if os.path.exists(path) else {}
+    if not isinstance(cfg, dict):
+        raise Stop([f"{path} must hold a JSON object"], f"fix {path}")
+    for part in a.set or []:
+        if len(part) not in (2, 3) or part[0] not in (*ROLES, "diagnose") or not all(text(x, 2) for x in part[1:]):
+            raise Stop([f"cannot read --set {' '.join(part)}"],
+                       'bones.py roles --set critic|worker|verifier|diagnose NAME ["COMMAND"]')
+        old = cfg.get(part[0]) if isinstance(cfg.get(part[0]), dict) else {}
+        cfg[part[0]] = {"name": part[1]} if len(part) == 2 else {**old, "name": part[1], "command": part[2]}
+    if a.set:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        write_json(path, cfg)
+    missing, seen = [], {}
+    for role in (*ROLES, "diagnose"):
+        if role == "diagnose" and role not in cfg:
+            print("  diagnose  like critic")
+            continue
+        try:
+            r = role_entry(role)
+        except Stop:
+            missing.append(role)
+            print(f"  {role:9} not chosen")
+            continue
+        print(f"  {role:9} {r['name']}: {r.get('command') or 'started by the lead as a fresh subagent or chat'}")
+        if a.test and r.get("command"):
+            name, command, env = role_config(role)
+            key = json.dumps([command, r.get("env"), r.get("env_from")], sort_keys=True)
+            if key not in seen:
+                seen[key] = run_command(command, os.getcwd(), a.timeout,
+                                        "This is a connection test. Reply with the single word ok. Use no tools.\n", env)
+            code, out = seen[key]
+            fine = code == 0 and out.strip()
+            print(f"            {'answers' if fine else 'does NOT answer'}: {' '.join(out.split())[-200:] or 'nothing'}")
+            if not fine:
+                missing.append(role)
+    print(f"  (from {path})")
+    if missing:
+        raise Stop([f"{role} is not ready" for role in missing], ASK_ROLES, user=True)
+    print("NEXT: bones.py status")
 
 
 def find_json(out, key):
@@ -1755,6 +1832,10 @@ def main(argv=None):
     p = add("brief", cmd_brief, "print a ready prompt for a role, for any model")
     p.add_argument("role", choices=["critic", "worker", "verifier", "diagnose"])
     p.add_argument("--layer")
+    p = add("roles", cmd_roles, "show, set or test which model plays which role")
+    p.add_argument("--set", nargs="+", action="append", metavar=("ROLE", "NAME [COMMAND]"))
+    p.add_argument("--test", action="store_true", help="send one short message to every command")
+    p.add_argument("--timeout", type=int, default=180)
     p = add("ask", cmd_ask, "send the brief to the model chosen for a role and hand in the answer")
     p.add_argument("role", choices=["critic", "worker", "verifier", "diagnose"])
     p.add_argument("--layer")

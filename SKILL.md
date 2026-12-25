@@ -4,7 +4,7 @@ description: Keeps an agent honest on any multi-step task - code, research, writ
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # bones-first
@@ -28,6 +28,16 @@ Below, `bones.py` stands for that full command. Run it in the project folder. Us
 | Anything else | `bones.py init --kind general\|code\|research --goal "..."` |
 
 `code` adds a conflict check and a check that must fail. `research` adds sources for every fact. You need nothing else from the reference files unless `NEXT:` or this page points to them.
+
+## 0. Who plays which role
+
+Before the first task, `init` refuses until the user has chosen. Ask in one message, for **critic**, **worker** and **verifier**:
+1. Which model, from which provider?
+2. Started how: by you as a fresh subagent, or by a command of its own (another program, another provider)?
+
+You are the lead, whatever model you are. Offer "you start all of them" as the simplest answer. Never choose for the user and never ask for a key. Save the answers with `bones.py roles --set ROLE NAME ["COMMAND"]`, then run `bones.py roles --test`. The choice is kept for later tasks; `init` prints it, so tell the user in one line and change it if they want. How a command must look: [references/models.md](references/models.md).
+
+A role with its own command: `bones.py ask critic|worker|verifier|diagnose` sends the brief and hands in the answer. A separate worker does the work; you plan, decide and read its changes.
 
 ## 1. Plan: `.bones/contract.json`
 
@@ -96,10 +106,6 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 - "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones.py cover`.
 - "Go deeper" means new sources and a new angle (`round: 2` in the claims), not the same answer in longer form.
 - Leave `skip_topics` out unless the user asks. A concrete, severe danger still gets one sentence.
-
-## Different models for different roles
-
-If `~/.bones-first/roles.json` exists, the user has chosen who plays which role. Then use `bones.py ask critic|worker|verifier|diagnose` instead of passing briefs on yourself; it hands in the answer too. With a separate worker you are the lead: plan, decide, read its changes, but do not do its work. Setup: [references/models.md](references/models.md).
 
 ## Save tokens
 

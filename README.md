@@ -79,7 +79,7 @@ Lead, worker, critic, verifier, and a gate that is not a model. No chain of job 
 
 ## Your models, your choice
 
-One model for everything, or a split: Claude thinks and checks, DeepSeek writes; one vendor works, another criticises. Put a command behind each role and `bones.py ask worker` does the rest. [Setups](references/models.md)
+Before the first task the agent asks you who plays which role: which model, from which provider, and how it is started. One model for everything, or a split: a strong one thinks and checks, a cheap one writes; one vendor works, another criticises. The choice is kept and can be changed at any time. [Setups](references/models.md)
 
 ## Saves tokens
 

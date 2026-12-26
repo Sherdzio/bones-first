@@ -27,7 +27,7 @@ Below, `bones.py` stands for that full command. Run it in the project folder. Us
 | One result, at most 3 files, and a mistake costs little | `bones.py init --size small ...` (one layer, no reviewer) |
 | Anything else, also one page that matters | `bones.py init --kind general\|code\|research --request "the user's own words, complete"` |
 
-`code` adds a conflict check and a check that must fail. `research` adds sources for every fact. You need nothing else from the reference files unless `NEXT:` or this page points to them.
+`code` adds a conflict check and a check that must fail. `research` adds sources for every fact (`status` says where; tasks hand in theirs). You need nothing else from the reference files unless `NEXT:` or this page points to them.
 
 ## 0. Who plays which role
 

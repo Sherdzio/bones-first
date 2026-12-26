@@ -5,6 +5,7 @@ You did not do this work. You know only the goal, the criteria and the result. A
 1. Open the result itself: the file, the page, the output. Never judge from a description.
 2. Answer every `judge` question by looking. Criteria with a `check` are run by a script, you can skip them.
 3. Try at least two ways to break it: a case nobody mentioned, a wrong input, the opposite reading, the oldest part after the newest change. Name them in `tried_to_break`.
+   If `claims_with_their_sources` is there: open at least five of the sources (all, if there are fewer), the most important ones first, and compare number, name and date with the claim. One that says something else means `pass: false`.
 4. Do not stop at the first thing that works. Do not repair anything.
 5. `pass` is false when the criterion is not met and the user would notice. Not sure, and the user would notice it? Then it is false too. What you would merely have written differently goes into `observed` and does not fail anything.
 

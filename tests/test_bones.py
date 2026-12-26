@@ -844,10 +844,11 @@ class Research(Case):
         self.ok("check")
         self.put("docs/guide.md", "An empty list gives 0.\n")
         self.ok("verdict", self.verdict())
-        self.ok("check")
-        self.no("claims is missing", "finish")
+        self.assertIn("every fact needs a source", self.ok("status"))
+        self.no("claims.json: needs", "check")
         self.put(".bones/claims.json", {"claims": [
             {"claim": "the file has 100 lines", "status": "sourced", "source": "in.txt:100"}]})
+        self.ok("check")
         self.ok("finish")
 
 
@@ -1683,6 +1684,34 @@ class Tasks(Case):
         self.assertIn("T2 for T1: parts/core.py. If they change different places: shares instead", out)
         self.assertIn("T3 may change parts/more/** (8 files): name the files", out)
         self.assertIn("conflicts.json", out)
+
+    def test_neighbouring_rows_of_a_table(self):
+        self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))
+        both = {"shares": ["parts/table.md"], "reads": ["parts/table.md"]}
+        self.go(card("T1", **both), card("T2", **both), card("T3", **both))
+        self.ok("task", "start")
+        for i, tid in enumerate(("T1", "T2", "T3")):
+            self.work(tid)
+            rel = f".bones/work/{tid}/parts/table.md"
+            self.put(rel, self.get(rel).replace(f"| {i} | TODO |", f"| {i} | done by {tid} |"))
+        for tid in ("T1", "T2", "T3"):
+            self.ok("task", "done", tid)
+        self.assertEqual(self.get("parts/table.md").split("\n")[:4],
+                         ["| 0 | done by T1 |", "| 1 | done by T2 |", "| 2 | done by T3 |", "| 3 | TODO |"])
+
+    def test_tasks_hand_in_their_sources(self):
+        self.go(card("T1"), card("T2"), rules=["sources"])
+        self.ok("task", "start")
+        self.assertIn("claims --from T1 --add FILE", self.ok("brief", "task", "T1"))
+        self.work("T1")
+        self.no("the facts of T1 have no sources yet", "task", "done", "T1")
+        self.put("c.json", {"claims": [{"claim": "total() lives in app.py", "status": "sourced", "source": "app.py:900"}]})
+        self.no("PROBLEM", "claims", "--from", "T1", "--add", os.path.join(self.d, "c.json"))
+        self.put("c.json", {"claims": [{"claim": "total() lives in app.py", "status": "sourced", "source": "app.py:1"}]})
+        self.ok("claims", "--from", "T1", "--add", os.path.join(self.d, "c.json"))
+        os.remove(os.path.join(self.d, "c.json"))
+        self.ok("task", "done", "T1")
+        self.assertIn("claims 1, unsupported 0", self.ok("claims"))
 
     def test_what_may_be_shared(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")

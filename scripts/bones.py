@@ -686,7 +686,7 @@ def check_problems(k, cid):
             return e
     if "expect" in k and not isinstance(k["expect"], str):
         e.append(f"{cid}: expect must be a text")
-    elif not re.search(r"\|\s*(diff|cmp)\s[^|;&]*$", k["check"]) and re.search(r"(?<!\|)\|(?!\|)", re.sub(r"'[^']*'|\"[^\"]*\"", "", k["check"])) and not k.get("expect"):
+    elif not re.search(r"\|\s*(diff|cmp)\s[^|;&]*$", k["check"]) and re.search(r"(?<!\|)\|(?!\|)", re.sub(r"'[^']*'|\"[^\"]*\"|\$\([^()]*\)|`[^`]*`", "", k["check"])) and not k.get("expect"):
         e.append(f"{cid}: in a pipe only the last command counts - add expect, or drop the pipe")
     to = k.get("timeout", 900)
     if isinstance(to, bool) or not isinstance(to, (int, float)) or not 0 < to <= 86400:
@@ -930,7 +930,7 @@ def contract_problems(c, request=None):
             e.append(f"layers go from detail back to the big picture (scales {scales}); order them 1 -> 5")
         if not small and scales[-1] == 1:
             e.append("all layers have scale 1: give later, finer layers a higher scale")
-    if "must_fail" in rules_of(c) and not negatives:
+    if "must_fail" in rules_of(c) and not negatives and not any(tasks_of(x) for x in ls):  # of a task the script tests it itself
         e.append("at least one must_fail check is needed: prove that a wrong result is caught")
     return e
 
@@ -946,6 +946,8 @@ def conflict_problems(root):
         a, r = x.get("area"), x.get("result")
         if r not in ("clear", "conflict", "n/a"):
             e.append(f"conflict {a}: result must be clear, conflict or n/a")
+        if r == "n/a" and text(x.get("evidence"), 3):
+            continue
         if not text(x.get("evidence"), 8):
             e.append(f"conflict {a}: evidence is missing (path:line, or the command you ran and what it printed)")
         else:
@@ -994,11 +996,32 @@ def bad_source(root, src):
 
 
 # ------------------------------------------------------------------ claims and reading coverage
-def claims_report(root, c):
-    data = read_json(P(root, "claims.json"), "claims")
+CLAIM_FORM = """{"claims": [
+  {"claim": "the fact as you use it", "status": "sourced", "source": "https://... or path/to/file:12", "round": 1},
+  {"claim": "a conclusion of yours", "status": "inference", "basis": "what it follows from"},
+  {"claim": "something you could not confirm", "status": "unverified"}]}"""
+
+
+def claims_in(path):
+    data = read_json(path, "claims")
     items = data.get("claims") if isinstance(data, dict) else None
-    if not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items):
-        return ["claims.json: needs {\"claims\": [...]} with at least one claim"], {}
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise Stop([f"{path}: needs {{\"claims\": [...]}}"], "references/contract.md shows the fields")
+    return items
+
+
+def all_claims(root):
+    """The lead's own list and what each task handed in."""
+    parts = [P(root, "claims.json")] if os.path.isfile(P(root, "claims.json")) else []
+    if os.path.isdir(P(root, "claims")):
+        parts += [P(root, "claims", f) for f in sorted(os.listdir(P(root, "claims"))) if f.endswith(".json")]
+    return [x for f in parts for x in claims_in(f)]
+
+
+def claims_report(root, c):
+    items = all_claims(root)
+    if not items:
+        return [f"{P(root, 'claims.json')}: needs {{\"claims\": [...]}} with at least one claim (references/contract.md)"], {}
     e, bad, unv, by_round = [], 0, [], {}
     for i, x in enumerate(items):
         n, st = f"claim {i + 1}", x.get("status")
@@ -1414,9 +1437,9 @@ def cmd_critic(a, root):
     if not distinct(r.get("examined"), 3):
         e.append("examined: list at least three different assumptions and how each was tested")
     if not text(r.get("order_risk"), 20):
-        e.append("order_risk: say which later work would be wasted if an early layer is wrong")
+        e.append("order_risk: say in a whole sentence which later work would be wasted if an early layer is wrong")
     if c.get("size") != "small" and not text(r.get("against_request"), 20):
-        e.append("against_request: compare the contract with the user's own words - what is missing, what was added?")
+        e.append("against_request: say in a whole sentence what is missing or was added, compared with the user's own words; or that nothing is")
     side = {frozenset((x["id"], y["id"])) for z in layers_of(c) for x, y in taskgraph.pairs(tasks_of(z))}
     seen = r.get("pairs") if isinstance(r.get("pairs"), list) else []
     told = {frozenset(x["tasks"]) for x in seen if isinstance(x, dict) and str_list(x.get("tasks"))
@@ -1546,6 +1569,10 @@ def cmd_check(a, root):
             raise Stop([f"task {t} is not done" for t in left] + asked,
                        "bones.py tasks" if left else "bones.py reply N lead \"...\"")
     print(f"{'Rehearsal' if a.dry else 'Check'} of {cur} ({name}) and everything below it")
+    if cur == s["order"][-1] and not a.dry:
+        p = final_problems(root, c)[0]
+        if p:
+            raise Stop(p, "complete this first; the attempt was not counted")
     results, broken, need, man, dirty = evaluate(root, s, c, cur)
     g = guards(root, c, man, cur) + dirty
     for m in g:
@@ -1852,7 +1879,24 @@ def cmd_pause(a, root):
 
 
 def cmd_claims(a, root):
-    _, c = load(root)
+    s, c = load(root)
+    if a.add:
+        items = claims_in(a.add)
+        if a.who not in ("lead", *(t["id"] for x in layers_of(c) for t in tasks_of(x))):
+            raise Stop([f"unknown task {a.who}"], "bones.py claims --from T1 --add FILE")
+        os.makedirs(P(root, "claims"), exist_ok=True)
+        old = P(root, "claims", f"{a.who}.json")
+        was = claims_in(old) if os.path.isfile(old) else None
+        write_json(old, {"claims": items})
+        e = claims_report(root, {"max_unverified_share": 1})[0] if items else []
+        if e and was is not None:
+            write_json(old, {"claims": was})
+        elif e:
+            os.remove(old)
+        if e:
+            raise Stop(e, "repair the file and hand it in again")
+        print(f"{len(items)} claim(s) of {a.who} taken.")
+        return
     e, info = claims_report(root, c)
     if info:
         print(f"claims {info['claims']}, unsupported {info['unsupported']}, unverified {len(info['unverified'])}")
@@ -1878,7 +1922,7 @@ def cmd_cover(a, root):
 
 def final_problems(root, c):
     e, info = [], {}
-    if "sources" in rules_of(c) or os.path.isfile(P(root, "claims.json")):
+    if "sources" in rules_of(c) or os.path.isfile(P(root, "claims.json")) or os.path.isdir(P(root, "claims")):
         e, info = claims_report(root, c)
     return e + coverage_report(root, c), info
 
@@ -2036,6 +2080,8 @@ def cmd_status(a, root):
     later = [y["name"] for y in layers_of(c)[s["order"].index(cur) + 1:]]
     if later:
         print("  do not touch yet:", ", ".join(later))
+    if "sources" in rules_of(c) and not tasks_of(x):
+        print(f"  every fact needs a source, noted while you work: {P(root, 'claims.json')} (references/contract.md)")
     if tasks_of(x):
         return show_tasks(root, s, c)
     if via_command("worker"):
@@ -2186,6 +2232,8 @@ def brief_text(root, role, layer=None, task=None, only=None):
             data["layer"] = x
         if not x or not any(k.get("judge") for k in x["criteria"]):
             raise Stop([f"{lid or 'no layer'} has nothing to judge by eye"], "bones.py status")
+        if "sources" in rules_of(c):
+            data["claims_with_their_sources"] = [y for y in all_claims(root) if y.get("status") == "sourced"]
         ids = {k["id"] for k in x["criteria"]}
         data["criteria_of_other_layers"] = [f"{k['id']}: {k['text']}" for y in layers_of(c) for k in y["criteria"]
                                             if k["id"] not in ids]
@@ -2325,7 +2373,7 @@ def find_json(out, key):
 
 
 ASKED_MAY = ("status", "brief", "run", "out", "hook-stop")
-TASK_MAY = ("tasks", "tell", "inbox", "reply")
+TASK_MAY = ("tasks", "tell", "inbox", "reply", "claims")
 
 
 def only_the_lead(a, root):
@@ -2785,7 +2833,7 @@ def news_for(root, s, c, tid, mine, at_the_merge=False):
     Files in `shares` are joined at the merge itself and proven there; only who declares them in `reads` has to look first."""
     _, t = card_of(c, tid)
     fresh = {f: m["task"] for m in s["merges"] if m["n"] > s["tasks"][tid]["since"] and m["task"] != tid for f in m["files"]
-             if f not in m["shared"] or not at_the_merge and matches(f, t["reads"])}
+             if f not in m["shared"] or not at_the_merge and matches(f, t["reads"]) and f not in t.get("shares", [])}
     out = []
     if not at_the_merge:  # lines both changed: better known before a slow check than after it
         for m in s["merges"]:
@@ -2810,7 +2858,7 @@ def news_for(root, s, c, tid, mine, at_the_merge=False):
     for f, who in sorted(fresh.items()):
         stem = os.path.splitext(os.path.basename(f))[0]
         named = len(stem) >= 4 and stem.lower() not in COMMON_NAMES and re.search(rf"\b{re.escape(stem)}\b", said)
-        if f not in dict(out) and (matches(f, t["reads"]) or named or f in mine):
+        if f not in dict(out) and (matches(f, t["reads"]) and f not in t.get("shares", []) or named or f in mine):
             out.append((f, who))
     return out
 
@@ -2890,6 +2938,9 @@ def finish_task(root, tid, kept=""):
     if open_:
         raise Stop([f"message {m['n']} ({m['type']} from {m['from']}) has no answer: {m['text']}" for m in open_],
                    f"read them, adapt the work if needed, then bones.py reply N {tid} \"what it means for your work\"")
+    if "sources" in rules_of(c) and not os.path.isfile(P(root, "claims", f"{tid}.json")):
+        raise Stop([f"the facts of {tid} have no sources yet"],
+                   f"bones.py claims --from {tid} --add FILE (the brief shows the fields; without facts: {{\"claims\": []}})")
     p = nested_problems(root, t, tid)
     if p:
         raise Stop(p, f"{me(ws)} status")
@@ -3141,6 +3192,7 @@ def cmd_task(a, root):
         print(f"NEXT: start {len(ids)} fresh worker(s) AT THE SAME TIME, one per line. This line is the whole prompt:")
         for tid in ids:
             print(prompt_line(root, tid))
+        print("  (Then bones.py wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)")
         return
     if a.do == "allow":
         return allow_files(root, s, c, a)
@@ -3233,8 +3285,16 @@ def task_brief(root, tid):
                "runs at the same time"} for o in ts if o["id"] != tid]
     if x.get("allowed"):
         t = {**t, "also_allowed_to_change": x["allowed"]}
+    if len(others) > MANY:  # a hundred cards in every brief help nobody
+        linked = {o["id"] for o in ts if o["id"] in up[tid] or tid in up[o["id"]] or set(o.get("shares", [])) & set(t.get("shares", []))
+                  or taskgraph.shared(writes_of(o), t["reads"]) or taskgraph.shared(writes_of(t), o["reads"])}
+        rest = [o["id"] for o in others if o["id"] not in linked]
+        others = [o for o in others if o["id"] in linked] + ([{"not_linked_to_yours": rest}] if rest else [])
     data = {"goal_of_the_whole": c["goal"], "your_task": t, "your_copy": W(root, tid), "other_tasks": others,
             "not_part_of_the_work": c.get("out_of_scope", [])}
+    if "sources" in rules_of(c):
+        body = body.rstrip() + ("\n\n## Every fact needs its source\n\nWrite each fact you use into a file while you work, then "
+                                "`BONES claims --from TASK --add FILE` before you hand in:\n\n```json\n" + CLAIM_FORM + "\n```\n")
     msgs = [{"n": m["n"], "from": m["from"], "type": m["type"], "text": m["text"]} for m in waiting_for(s, tid)]
     answers = [{"you_asked": m["text"], "answers": m["replies"]} for m in s["msgs"] if m["from"] == tid and m["replies"]]
     causes = [d["cause"] for d in s["analyses"].get(lid, [])]
@@ -3579,7 +3639,9 @@ def main(argv=None):
     add("note", cmd_note, "remember a problem outside the scope").add_argument("text")
     add("alone", cmd_alone, "no fresh context and no user: go on, openly unreviewed").add_argument("--why", required=True)
     add("pause", cmd_pause, "wait for the user").add_argument("--waiting-for", required=True)
-    add("claims", cmd_claims, "check that facts have sources")
+    p = add("claims", cmd_claims, "check that facts have sources, or hand in those of one task")
+    p.add_argument("--from", dest="who", default="lead")
+    p.add_argument("--add", metavar="FILE")
     add("cover", cmd_cover, "check that files were read in full").add_argument("--hashes", action="store_true")
     add("finish", cmd_finish, "prove everything once more and write the report")
     add("report", cmd_report, "write .bones/REPORT.md")

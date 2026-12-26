@@ -86,6 +86,8 @@ def merge(base, mine, theirs, names=("yours", "theirs")):
             out += m
         elif m == old:
             out += t
+        elif len(old) == len(m) == len(t) and all(o in (x, y) or x == y for o, x, y in zip(old, m, t)):  # noqa: B905
+            out += [x if y == o else y for o, x, y in zip(old, m, t)]  # noqa: B905 - rows of a table: neighbours, but not the same
         else:
             conflicts += 1
             nl = b"\r\n" if any(x.endswith(b"\r\n") for x in m + t) else b"\n"

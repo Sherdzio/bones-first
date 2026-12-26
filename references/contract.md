@@ -52,6 +52,8 @@ Areas: `dependents` (who relies on it), `dependencies` (what it relies on), `nam
 
 ## `.bones/claims.json`
 
+The facts the lead uses. Tasks hand in their own with `bones.py claims --from T1 --add FILE`; `status` and the brief say when. The verifier compares claims with their sources.
+
 ```json
 {"claims": [
   {"claim": "...", "status": "sourced", "source": "https://... or file.txt:12", "round": 1},

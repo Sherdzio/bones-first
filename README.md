@@ -105,7 +105,7 @@ Before the first task the agent asks you who plays which role: which model, from
 - It cannot see who really wrote a review. It compares names and versions and demands evidence. Someone determined to cheat can. `gate --rerun` in CI is the answer to that.
 - It costs time and tokens. Use `--size small` for small things and nothing at all for one-liners.
 - Contracts run commands on your computer. Read a contract from someone else before you lock it.
-- **That it gives better results than one good agent alone is not shown yet.** On small tasks one agent was as good; larger comparisons were too few or not finished. The clearest effect so far came from the independent critics: they found about 80 faults in this very script while all its tests were green. Numbers, plan and open points: [agent.md](agent.md). Measure it yourself: [bench](bench/bench.py).
+- **That it gives better results than one good agent alone is not shown yet.** On small tasks one agent was as good; larger comparisons were too few or not finished. The clearest effect so far came from the independent critics: they found more than 60 serious faults in this very script while all its tests were green. Numbers, plan and open points: [agent.md](agent.md). Measure it yourself: [bench](bench/bench.py).
 - It enforces what can be checked. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
 
 ## Files

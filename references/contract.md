@@ -46,8 +46,12 @@ Three commands for a tool, one agent each. `format.md` and `check.py` were writt
     {"id": "T1", "goal": "add.py appends one note", "reads": ["format.md"], "writes": ["src/add.py"],
      "gives": "python src/add.py FILE TEXT appends one line as in format.md", "assumes": ["the file may not exist yet"], "check": "python check.py add"},
     {"id": "T2", "goal": "list.py prints all notes", "reads": ["format.md"], "writes": ["src/list.py"],
-     "gives": "python src/list.py FILE prints one note per line", "assumes": ["a missing file is an empty list"], "check": "python check.py list"}],
-   "criteria": [{"id": "L2.1", "text": "what add writes is what list prints", "check": "python check.py together"}]}]}
+     "gives": "python src/list.py FILE prints one note per line", "assumes": ["a missing file is an empty list"], "check": "python check.py list"},
+    {"id": "T3", "goal": "count.py prints the number of notes", "reads": ["format.md"], "writes": ["src/count.py"],
+     "gives": "python src/count.py FILE prints one whole number", "assumes": ["a missing file counts 0"], "check": "python check.py count"}],
+   "criteria": [{"id": "L2.1", "text": "what add writes is what list prints and count counts", "check": "python check.py together"},
+                {"id": "L2.2", "text": "all three explain a wrong call in the same way",
+                 "judge": "Call each command without arguments. Do all three name their arguments and end with an error?", "watch": ["src/**"]}]}]}
 ```
 
 ## Criteria

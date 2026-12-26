@@ -466,6 +466,17 @@ class FoundByTheCritic(Case):
         self.put("docs/guide.md", "An empty list gives 0.\n")
         self.no("matches no file", "verdict", self.verdict())
 
+    def test_status_after_a_repaired_command(self):
+        c = self.contract()
+        c["layers"][1]["criteria"].append({"id": "L2.2", "text": "the guide says zero", "check": self.py("assert 'zero' in open('docs/guide.md').read()")})
+        self.start(layers=c["layers"])
+        self.ok("check")
+        self.put("docs/guide.md", "empty input\n")
+        self.no("L2 is not finished", "check")
+        self.put("docs/guide.md", "empty input gives zero\n")
+        self.no("verdict missing", "check")
+        self.assertIn("what is missing is the verdict", self.ok("status"))
+
     def test_second_opinion_without_a_change(self):
         self.start()
         self.ok("check")
@@ -1026,8 +1037,8 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
         self.put(".bones/contract.json", self.contract())
         self.conflicts()
         out = self.ok("ask", "critic")
-        self.assertIn("left trial.py behind", out)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "trial.py")))
+        self.assertIn("New in the project since then: trial.py", out)
+        os.remove(os.path.join(self.d, "trial.py"))
         self.ok("lock")
 
     def reviewer(self, extra):
@@ -1073,6 +1084,7 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
         self.assertIn("you are the worker: bones.py pause is for the lead", out)
         self.assertNotIn("check --dry is for", out)
         self.assertEqual([e["type"] for e in bones.load_log(self.d)][-2:], ["lock", "asked"])
+        self.assertIn("NEXT: read what the worker has changed", self.ok("status"))
 
     def test_json_is_found_in_chatter(self):
         self.assertEqual(bones.find_json('{"a": 1} text {"findings": [{"x": "}"}]} {bad', "findings"),
@@ -1182,6 +1194,47 @@ class Tasks(Case):
         with open(os.path.join(self.d, ".bones/work/T2/app.py"), "a") as fh:
             fh.write("# zz\n")
         self.no("works alone, fails together", "task", "done", "T2")
+
+    def test_status_leads_on_after_a_repair(self):
+        """After a counted failure and its repair, `check` asked for the verifier and `status` for more repairs."""
+        self.go(card("T1"), card("T2"), rules=[])
+        c = json.loads(self.get(".bones/contract.json"))
+        c["layers"][1]["criteria"].append({"id": "L2.2", "text": "both parts say what they return",
+                                           "judge": "Does each part return a whole number?", "watch": ["parts/**"]})
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "the parts need a reader as well")
+        self.ok("critic", self.review(pairs=[{"tasks": ["T1", "T2"], "hidden_link": "both use whole numbers, settled in app.py"}]))
+        self.ok("lock")
+        self.ok("task", "start")
+        for t in ("T1", "T2"):
+            self.work(t)
+            self.ok("task", "done", t)
+        self.no("verdict missing", "check")
+        bad = [{"criterion": "L2.2", "pass": False, "observed": "the first part returns a text and not a number", "evidence": [".bones/evidence/look.txt"]}]
+        self.b("verdict", self.verdict("L2", verdicts=bad))
+        self.no("verdict failed", "check")
+        self.assertIn("not right yet", self.ok("status"))
+        self.put("parts/t1.py", "def value():\n    return 2\n")
+        self.no("verdict stale", "check")
+        self.assertIn("what is missing is the verdict", self.ok("status"))
+
+    def test_a_merge_during_a_review_stays(self):
+        self.go(card("T1"), card("T2"), card("T3"))
+        self.ok("task", "start")
+        self.work("T1", "def value():\n    return 0\n")
+        for _ in range(3):
+            self.b("task", "done", "T1")
+        self.work("T2")
+        fd, path = tempfile.mkstemp(suffix=".py")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("import os,subprocess,sys\ne=dict(os.environ)\ne.pop('BONES_ROLE',None)\ne.pop('BONES',None)\n"
+                     f"subprocess.run([sys.executable,{bones.__file__!r},'--root',{self.d!r},'task','done','T2'],env=e)\nprint('no idea')\n")
+        self.addCleanup(os.remove, path)
+        self.roles(critic={"name": "cc", "command": f'{PY} "{path}"'}, worker={"name": "ww"}, verifier={"name": "vv"})
+        out = self.no("no JSON", "ask", "diagnose", "--say", "my own view of the cause")
+        self.assertNotIn("New in the project", out)
+        self.assertEqual(self.state("T2"), "done")
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "parts/t2.py")))
 
     def test_plans_that_collide(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
@@ -3192,6 +3245,22 @@ class Package(unittest.TestCase):
         self.assertIn("name: bones-first\n", head)
         self.assertLessEqual(len(desc), 1024)
         self.assertLess(len(t.split("\n")), 500)
+
+    def test_a_whole_structure_started_by_the_benchmark(self):
+        """Nothing but NEXT: is followed, from the request to the gate, every role by its own command."""
+        with tempfile.TemporaryDirectory() as d:
+            for rel, body in (("start/REQUEST.md", "two parts, please"), ("hidden.json", "{}")):
+                os.makedirs(os.path.join(d, "kit/issues/01/start"), exist_ok=True)
+                with open(os.path.join(d, "kit/issues/01", rel), "w") as fh:
+                    fh.write(body)
+            env = {k: v for k, v in os.environ.items() if k != "BONES_ROLES"}
+            r = subprocess.run([sys.executable, os.path.join(SK, "bench/bench.py"), "drive", os.path.join(d, "kit"), "x", "--skill", SK, "--", sys.executable,
+                                os.path.join(SK, "bench/fake_model.py")], env={**env, "BENCH_WORK": os.path.join(d, "w"), "BENCH_PAUSE": "0"},
+                               capture_output=True, text=True, timeout=300)
+            notes = "".join(open(os.path.join(d, "kit/runs/x", f), encoding="utf-8", errors="replace").read()[-3000:]
+                            for f in sorted(os.listdir(os.path.join(d, "kit/runs/x"))) if "turn" in f) if os.path.isdir(os.path.join(d, "kit/runs/x")) else ""
+            self.assertIn("'gate passed'", r.stdout, r.stdout + r.stderr + notes)
+            self.assertIn("'complete': True", r.stdout)
 
     def test_links_and_commands_in_the_docs_are_real(self):
         import re

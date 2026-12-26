@@ -383,7 +383,7 @@ def replay(log):
          "paused": None, "done": None, "stopped": None,
          "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {},
          "alone": None, "unreviewed_ok": None, "synced": {}, "lock_hash": None, "repair": None,
-         "retired": {}, "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": []}
+         "retired": {}, "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": [], "worker_done": False}
 
     def rest(layer):  # a new search or decision gives the tasks of the layer new attempts
         for x in s["tasks"].values():
@@ -417,6 +417,8 @@ def replay(log):
         x = s["tasks"].get(d.get("task")) if t.startswith("task_") else None
         if t != "pause":
             s["paused"] = None
+        if t in ("lock", "check", "close", "reopen", "verdict", "diagnose", "decide"):
+            s["worker_done"] = False  # what comes now is new work
         if t in ("lock", "amend", "reopen", "diagnose", "decide", "verdict"):
             s["last_check"] = {}
         if t == "init":
@@ -461,7 +463,8 @@ def replay(log):
                 s["critic"] = None
         elif t == "check":
             s["last_check"] = d
-            s["repair"] = d["layer"] if d.get("counts") and not d["ok"] else None if d["ok"] else s["repair"]
+            only_unseen = d.get("counts") is False and all(y["ok"] for y in d["results"]) and not d["guards"] and not d.get("failed")
+            s["repair"] = d["layer"] if d.get("counts") and not d["ok"] else None if d["ok"] or only_unseen else s["repair"]
             if not d["ok"] and d.get("counts"):
                 fail(d["layer"])
         elif t == "verdict":
@@ -548,6 +551,8 @@ def replay(log):
         elif t == "reply":
             for n in d["n"] if isinstance(d["n"], list) else [d["n"]]:
                 s["msgs"][n - 1]["replies"][d["from"]] = d["text"]
+        elif t == "asked" and d["role"] == "worker":
+            s["worker_done"] = True
         elif t == "note":
             s["notes"].append(d["text"])
         elif t == "pause":
@@ -1374,8 +1379,8 @@ def verdict_state(root, s, k, man):
     v = s["verdicts"].get(k["id"])
     if not v:
         return "missing"
-    if not v["pass"]:
-        return "failed"
+    if not v["pass"]:  # after a repair the question is open again
+        return "failed" if v["watch"] == seen_by(root, s, k, man) else "stale"
     for path, h in v["evidence"].items():
         full = inside(root, path)
         if not full or not os.path.isfile(full) or file_hash(full) != h:
@@ -1715,8 +1720,8 @@ def cmd_check(a, root):
         raise Stop([f"{cur} is not finished"], stuck(s2) or (REPAIR if tasks_of(layer_of(c, cur)) else "") or
                    f"fix it and check again ({left} attempt(s) left before a wider search; check --dry is free)")
     if need:
-        record(root, "check", layer=cur, ok=False, counts=False, results=results, guards=g)
         fails = [cid for _, cid, st in need if st == "failed"]
+        record(root, "check", layer=cur, ok=False, counts=False, results=results, guards=g, failed=fails)
         raise Stop([f"{cid}: verdict {st}" for _, cid, st in need],
                    ("repair what the verdict describes, then " if fails else "") +
                    via("verifier"))
@@ -2222,6 +2227,9 @@ def cmd_status(a, root):
         print("  all commands passed at the last check; what is missing is the verdict")
         print("NEXT:", via("verifier"))
         return
+    if via_command("worker") and s["worker_done"]:
+        print("NEXT: read what the worker has changed, then bones.py check (check --dry to rehearse)")
+        return
     if via_command("worker"):
         print("NEXT: bones.py ask worker, read what it changed, then bones.py check (check --dry to rehearse)")
         return
@@ -2547,8 +2555,12 @@ def cmd_ask(a, root):
     if a.say:
         prompt += f"\n## From the {'worker' if a.role == 'diagnose' else 'lead'}\n\n{a.say}\n"
     if a.role != "worker":
-        prompt += "\nChange no file of the project.\n"
-    before = manifest(root)
+        prompt += f"\nChange no file of the project. Notes and trial files go to {P(root, 'evidence')} or a temporary folder.\n"
+    if a.role == "worker":
+        before, start = manifest(root), 0
+    else:
+        with merging(root):  # not in the middle of a merge
+            before, start = manifest(root), len(load_log(root))
     print(f"Asking {name} ({a.role}) ...")
     sys.stdout.flush()
     code, out = run_command(command, root, a.timeout, prompt, {**env, "BONES_ROLE": f"{a.role}|{root}"})
@@ -2557,17 +2569,18 @@ def cmd_ask(a, root):
         show_output(n, out)
         raise Stop([f"{name} did not answer ({'timed out' if code is None else f'exit code {code}'})"],
                    f"fix the command in {roles_file()}, or use bones.py brief {a.role}")
-    after = manifest(root)
-    touched = changed(before, after)
+    if a.role == "worker":
+        touched = changed(before, manifest(root))
+    else:  # tasks go on merging while a reviewer reads: that is not his doing
+        with merging(root):
+            after = manifest(root)
+            merged = {f for e in load_log(root)[start:] if e["type"] == "task_done" for f in e["data"]["files"]}
+        touched = [f for f in changed(before, after) if f not in merged]
+        extra = [f for f in touched if f not in before]
+        touched = [f for f in touched if f in before]
+        if extra:  # his own notes are no reason to lose the review, and perhaps they are not his: nothing is moved or deleted
+            print(f"New in the project since then: {', '.join(extra[:12])}. If {name} left it behind, delete it when the review is in")
     record(root, "asked", role=a.role, name=name)
-    if a.role != "worker":  # a reviewer's own notes and trial files are no reason to lose the review
-        for f in [f for f in touched if f not in before and after[f] != UNREADABLE]:
-            put_file(root, os.path.join(root, f), P(root, "evidence", f"left-by-{a.role}", f))
-            os.remove(os.path.join(root, f))
-            with contextlib.suppress(OSError):
-                os.removedirs(os.path.dirname(os.path.join(root, f)))
-            touched.remove(f)
-            print(f"{name} left {f} behind; it is in {P(root, 'evidence', f'left-by-{a.role}', f)} now")
     if a.role == "worker":
         show_output(n, out)
         print(f"{name} changed {len(touched)} file(s): {', '.join(touched[:12]) or 'none'}")

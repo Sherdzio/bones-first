@@ -36,6 +36,6 @@ The choice is kept in `~/.bones-first/roles.json` (or the file named in `BONES_R
 ## Good to know
 
 - The worker gets one layer at a time and must be able to write files and run commands. Use a project folder you can restore, for example with git.
-- Give critic and verifier read-only tools. New files they leave behind are put aside; if they change or delete an existing one, their answer is refused.
+- Give critic and verifier read-only tools. New files they leave behind are only named; if they change or delete an existing one, their answer is refused.
 - The script writes the name into the log and the report; the model cannot claim to be someone else.
 - A model started by `ask` cannot use the commands of the lead, such as `check`, `verdict` or `decide`. It may rehearse with `check --dry`.

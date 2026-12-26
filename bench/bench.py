@@ -165,6 +165,7 @@ def units_of(repo, k):
     return out
 
 
+GRADES = threading.Lock()
 DEAD = "the library cannot be imported"
 RULES = """rest of the library does it. Everything that works today has to keep working, unless a report asks for a different result. Add tests.
 Do not use the network, pip, or another copy of the library on this machine.
@@ -297,6 +298,13 @@ def fresh(root, name, n, skill=None):
     for f in os.listdir(notes) if os.path.isdir(notes) else ():
         if f.startswith(f"{n}.turn"):
             os.remove(os.path.join(notes, f))
+    res = os.path.join(notes, "result.json")  # the grade of the old attempt goes with it
+    with GRADES, contextlib.suppress(OSError, ValueError):
+        with open(res, encoding="utf-8") as fh:
+            marks = json.load(fh)
+        if marks.pop(n, None):
+            with open(res, "w", encoding="utf-8") as fh:
+                json.dump(marks, fh, indent=1)
     home = os.path.join(base, uuid.uuid4().hex[:8])
     dst = os.path.join(home, "project")
     os.makedirs(home)
@@ -415,6 +423,9 @@ def events_of(d):
                 with contextlib.suppress(ValueError):
                     es.append(json.loads(y))
     e = {k: sum(x["type"] == k for x in es) for k in EVENTS}
+    if e["critic"] and e["verdict"] and not e["task_done"] and not any(x["type"] == "asked" for x in es):
+        e["workers_asked"] = None  # sub-agents started by hand leave no trace: look into the transcript
+        return e, bool(e["lock"])
     e["workers_asked"] = sum(x["type"] == "asked" and x["data"]["role"] == "worker" for x in es)
     return e, bool(e["critic"] and e["lock"] and e["verdict"] and (e["task_done"] or e["workers_asked"]))
 
@@ -523,6 +534,9 @@ def drive(root, name, args):
     os.makedirs(notes, exist_ok=True)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, halt)
+    strange = set(opt.get("--only", "").split(",")) - {"", *folders(root, name.startswith("big"))}
+    if strange:
+        raise SystemExit(f"no such issue: {', '.join(sorted(strange))} (there are {' '.join(folders(root, name.startswith('big')))})")
     todo = opt["--only"].split(",") if "--only" in opt else [
         n for n in folders(root, name.startswith("big")) if n not in res or res[n]["state"].startswith("error")]
     with concurrent.futures.ThreadPoolExecutor(int(opt.get("--at-once", 4))) as pool:
@@ -562,6 +576,8 @@ def grade(root, name, only):
             with open(p, encoding="utf-8") as fh:
                 d.update(json.load(fh))
     every = folders(root, name.startswith("big"))
+    for n in [n for n in res if not where(root, name, n) or went.get(n, {}).get("state", "").startswith("error")]:
+        del res[n]
     todo = only or [n for n in every if where(root, name, n) and not went.get(n, {}).get("state", "").startswith("error")]
     with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
         for f in concurrent.futures.as_completed([pool.submit(grade_one, root, name, n) for n in todo]):
@@ -584,14 +600,14 @@ def compare(root, a, b):
     where the shares differ. Hidden checks and broken old tests stand beside it and decide nothing."""
     from math import comb
     arms = [x.split(",") for x in (a, b)]
-    share, lines = [], {}
+    share, runs_ = [], []
     for arm in arms:
-        got, passed, of, broken = {}, 0, 0, 0
+        got, of_arm = {}, []
         for run_ in arm:
             with open(os.path.join(root, "runs", run_, "result.json"), encoding="utf-8") as fh:
                 res = json.load(fh)
+            of_arm.append(res)
             for n, x in res.items():
-                passed, of, broken = passed + x["passed"], of + x["of"], broken + len(x["old_tests_broken"])
                 if "issues_solved" in x:  # the large task: every issue of it counts, but nothing does if the library is broken
                     dead = x["old_tests_broken"] == [DEAD]
                     for y in x["all_issues"]:
@@ -599,7 +615,7 @@ def compare(root, a, b):
                 else:
                     got.setdefault(n, []).append(x["solved"])
         share.append(got)
-        lines[",".join(arm)] = f"solved per run {sum(map(sum, got.values())) / len(arm):.1f} of {len(got)}, hidden checks {passed}/{of}, old tests broken {broken}"
+        runs_.append(of_arm)
     both = sorted(set(share[0]) & set(share[1]))
     for n in both:
         if [len(share[0][n]), len(share[1][n])] != [len(x) for x in arms]:
@@ -613,8 +629,10 @@ def compare(root, a, b):
         up, down = up + (y > x), down + (x > y)
         print(f"| {n} | {sum(share[0][n])}/{len(share[0][n])} | {sum(share[1][n])}/{len(share[1][n])} |")
     print()
-    for k, v in lines.items():
-        print(f"{k}: {v}")
+    for arm, got, of_arm in zip(arms, share, runs_):
+        xs = [x for res in of_arm for n, x in res.items() if n in both or "issues_solved" in x]
+        print(f"{','.join(arm)}: solved per run {sum(sum(got[n]) for n in both) / len(arm):.1f} of {len(both)}, hidden checks "
+              f"{sum(x['passed'] for x in xs)}/{sum(x['of'] for x in xs)}, old tests broken {sum(len(x['old_tests_broken']) for x in xs)}")
     m = up + down
     p = min(1.0, 2 * sum(comb(m, i) for i in range(min(up, down) + 1)) / 2 ** m) if m else 1.0
     print(f"better in {b}: {up} issues, better in {a}: {down}, equal: {len(both) - m}. Exact sign test p = {p:.3f}: "

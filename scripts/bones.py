@@ -383,7 +383,7 @@ def replay(log):
          "paused": None, "done": None, "stopped": None,
          "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {},
          "alone": None, "unreviewed_ok": None, "synced": {}, "lock_hash": None, "repair": None,
-         "retired": {}, "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": [], "worker_done": False}
+         "retired": {}, "request": None, "tasks": {}, "task_defs": {}, "msgs": [], "merges": [], "worker_done": False, "doubt": None, "broken": []}
 
     def rest(layer):  # a new search or decision gives the tasks of the layer new attempts
         for x in s["tasks"].values():
@@ -417,9 +417,10 @@ def replay(log):
         x = s["tasks"].get(d.get("task")) if t.startswith("task_") else None
         if t != "pause":
             s["paused"] = None
-        if t in ("lock", "check", "close", "reopen", "verdict", "diagnose", "decide"):
+        if t in ("lock", "close", "reopen", "diagnose", "decide", "doubt") or t == "check" and not d["ok"] and (d.get("counts") or d.get("failed")) \
+                or t == "verdict" and any(not v["pass"] for v in d["verdicts"]):
             s["worker_done"] = False  # what comes now is new work
-        if t in ("lock", "amend", "reopen", "diagnose", "decide", "verdict"):
+        if t in ("lock", "amend", "reopen", "diagnose", "decide", "verdict", "doubt"):
             s["last_check"] = {}
         if t == "init":
             s["worker"], s["baseline"], s["request"] = d["worker"], d["baseline"], d.get("request")
@@ -452,7 +453,7 @@ def replay(log):
                                      "handovers": [], "allowed": v.get("allowed", []), "new_card": True, "took": v.get("took")}
             s["task_defs"] = now
             s["retired"] = {k: v for k, v in s["retired"].items() if v in now and (k in d["replaces"].get(v, []) if "replaces" in d else True)}
-            s.update(repair=None, lock_hash=d["contract"])
+            s.update(repair=None, lock_hash=d["contract"], doubt=None, broken=[k for k in s["broken"] if k in now])
             s.update(locked=d["contract"], order=d["order"], defs=defs, critic_rounds=0, done=None)
             if s["diagnose"] not in s["order"]:
                 s["diagnose"] = None
@@ -467,7 +468,14 @@ def replay(log):
             s["repair"] = d["layer"] if d.get("counts") and not d["ok"] else None if d["ok"] or only_unseen else s["repair"]
             if not d["ok"] and d.get("counts"):
                 fail(d["layer"])
+        elif t == "doubt":  # the verifier sees a fault where a command sees none
+            s["failed_verdicts"] += d["faults"]
+            fail(d["layer"])
+            forget(d["layer"])
+            s.update(doubt=d, repair=d["layer"])
         elif t == "verdict":
+            if s["doubt"] and s["doubt"]["layer"] == d["layer"]:
+                s["doubt"] = None
             for v in d["verdicts"]:
                 s["verdicts"][v["criterion"]] = {**v, "layer": d["layer"], "by": d["by"]}
                 s["last_failed"].pop(v["criterion"], None)
@@ -490,7 +498,8 @@ def replay(log):
                 fail(d["layer"])
             forget(d["layer"])
             s["reopened"].append(d)
-            s["repair"] = d["layer"]
+            if not d.get("stale"):  # otherwise only a verdict is out of date
+                s["repair"] = d["layer"]
         elif t == "diagnose":
             s["analyses"].setdefault(d["layer"], []).append(d)
             s["rounds"][d["layer"]] = s["swings"] = 0
@@ -531,6 +540,7 @@ def replay(log):
         elif t == "task_done" and x:
             x.update(took=d.get("took"), state="done", files=sorted({*x.get("files", []), *d["files"]}), weak=d.get("weak"), open=d.get("open", []),
                      alone=d.get("alone"), kept=x.get("kept", []) + ([d["kept"]] if d.get("kept") else []))
+            s["broken"] = []
             s["retired"].pop(d["task"], None)  # its check counts until a later task has corrected it
             s["retired"].update({k: d["task"] for k in d.get("replaces", [])})
             s["repair"] = None
@@ -540,6 +550,7 @@ def replay(log):
             x["allowed"] = sorted({*x.get("allowed", []), *d["files"]})
         elif t == "task_again" and x:
             x.update(state="open", why=[d["why"]])
+            s["broken"] = [k for k in s["broken"] if k != d["task"]]
             s["done"] = None
         elif t == "task_handover" and x:
             x["handovers"].append(d["note"])
@@ -547,6 +558,7 @@ def replay(log):
         elif t == "task_taken" and x:
             x["left"] = False
         elif t == "tell":
+            s["broken"] += [k for k in d.get("broken", []) if k not in s["broken"]]
             s["msgs"].append({**d, "n": len(s["msgs"]) + 1, "replies": {}})
         elif t == "reply":
             for n in d["n"] if isinstance(d["n"], list) else [d["n"]]:
@@ -1704,11 +1716,12 @@ def cmd_check(a, root):
     if lower:
         lid, cid, why = lower
         record(root, "check", layer=cur, ok=False, counts=False, results=results, guards=g)
-        record(root, "reopen", layer=lid, why=f"{cid}: {why} (after work on {cur})", counts=lower in broken)
+        record(root, "reopen", layer=lid, why=f"{cid}: {why} (after work on {cur})", counts=lower in broken, stale=lower not in broken)
         save_mark(root, c, cur)
         raise Stop([f"{lid} is no longer true: {cid} ({why}). {lid} and every layer above it are open again"],
                    stuck(replay(load_log(root))) or
-                   f"repair {lid} first; detail work on a broken base is wasted")
+                   (f"repair {lid} first; detail work on a broken base is wasted" if lower in broken else
+                    f"only the verdict is out of date: {via('verifier')}"))
     if broken or g:
         record(root, "check", layer=cur, ok=False, counts=True, results=results, guards=g)
         s2 = replay(load_log(root))
@@ -1754,6 +1767,9 @@ def cmd_verdict(a, root):
         submit_verdict(root, part)  # a failed one stops here: whatever is above it opens again anyway
 
 
+DOUBT = "repair the work, or amend the check so that it catches this too; then "
+
+
 def submit_verdict(root, r):
     s, c = load(root)
     ls = layers_of(c)
@@ -1776,9 +1792,18 @@ def submit_verdict(root, r):
         plain_checks = {k["id"] for x in ls for k in x["criteria"] if k.get("check")}
         seen = [v for v in vs if isinstance(v, dict) and isinstance(v.get("criterion"), str) and v["criterion"] in plain_checks]
         blind = [v for v in seen if v.get("pass") is not True]
-        if blind:
+        if blind and not e:
+            record(root, "doubt", layer=lid, by=r["by"], files=digest(manifest(root, c.get("ignore", []))),
+                   faults=[{"criterion": v["criterion"], "observed": str(v.get("observed"))} for v in blind])
+            save_mark(root, c, cur)
             raise Stop([f"{v['criterion']}: the verifier sees a fault that its command does not see: {v.get('observed')}" for v in blind],
-                       "look at it: repair the work, or amend the check so that it catches this; then ask for a new verdict")
+                       stuck(replay(load_log(root))) or DOUBT + via("verifier"))
+        doubt = s["doubt"] if s["doubt"] and s["doubt"]["layer"] == lid else None
+        if doubt and doubt["files"] == digest(manifest(root, c.get("ignore", []))):
+            cleared = {v["criterion"] for v in seen if text(v.get("overrules"), 20)}
+            e += [f"{f['criterion']}: a verifier saw a fault here and nothing has changed since: {f['observed']}. Repair it - or, if he was "
+                  f"wrong, add an entry for {f['criterion']} with pass: true and overrules: what he got wrong"
+                  for f in doubt["faults"] if f["criterion"] not in cleared]
         vs = [v for v in vs if v not in seen]
     if not isinstance(vs, list) or not vs or not all(isinstance(v, dict) for v in vs):
         raise Stop(e + ["verdicts: a list with one entry per judged criterion"], "fix the verdict file")
@@ -1838,6 +1863,8 @@ def failures(root, layer):
         d = e["data"]
         if e["type"] == "check" and d["layer"] == layer and d.get("counts"):
             out += [f"{r['criterion']}: {r['why']}\n{r['tail']}" for r in d["results"] if not r["ok"]] + d["guards"]
+        elif e["type"] == "doubt" and d["layer"] == layer:
+            out += [f"{f['criterion']}: the verifier saw what the command does not see: {f['observed']}" for f in d["faults"]]
         elif e["type"] == "verdict" and d["layer"] == layer:
             out += [f"{v['criterion']}: {v['observed']}" for v in d["verdicts"] if not v["pass"]]
         elif e["type"] == "task_fail" and d["layer"] == layer:
@@ -2160,6 +2187,16 @@ def cmd_hook_stop(a, root):
     sys.exit(2)
 
 
+def seen_faults(root, s, x, man):
+    """What a verifier has seen on this layer, as long as nothing has changed since."""
+    if tasks_of(x):
+        return []
+    out = [f"{k['id']}: {s['verdicts'][k['id']]['observed']}" for k in x["criteria"] if k.get("judge") and verdict_state(root, s, k, man) == "failed"]
+    if s["doubt"] and s["doubt"]["layer"] == x["id"] and s["doubt"]["files"] == digest(man):
+        out += [f"{f['criterion']}: {f['observed']}" for f in s["doubt"]["faults"]]
+    return out
+
+
 def cmd_status(a, root):
     s, c = load(root)
     for x in layers_of(c):
@@ -2223,6 +2260,23 @@ def cmd_status(a, root):
     if ts and not (wants_verdict and not waiting_for(s, "lead")
                    and all(s["tasks"].get(t["id"], {}).get("state") == "done" for t in ts)):
         return show_tasks(root, s, c)
+    if ts:
+        man = {}
+    else:
+        man = manifest(root, c.get("ignore", []))
+        for m in waiting_for(s, "lead"):
+            print(f"  message {m['n']}, {m['type']} from {m['from']}: {m['text']}  -> bones.py reply {m['n']} lead \"...\"")
+    if not ts and waiting_for(s, "lead"):
+        print("NEXT: answer the messages to you, then bones.py check")
+        return
+    bad = seen_faults(root, s, x, man)
+    if bad:
+        print("\n".join("  the verifier: " + b for b in bad))
+        if via_command("worker") and not s["worker_done"]:
+            print(f"NEXT: bones.py ask worker (his brief says what is wrong), then {via('verifier')}")
+        else:
+            print("NEXT:", (DOUBT if s["doubt"] else "repair what the verdict describes, then ") + via("verifier"))
+        return
     if wants_verdict:
         print("  all commands passed at the last check; what is missing is the verdict")
         print("NEXT:", via("verifier"))
@@ -2367,6 +2421,8 @@ def brief_text(root, role, layer=None, task=None, only=None):
         k = s["order"].index(current(s) or s["order"][-1])
         data = {"goal": c["goal"], "do_now": layers_of(c)[k], "do_not_touch_yet": [x["name"] for x in
                 layers_of(c)[k + 1:]], "may_change": c["in_scope"], "not_part_of_the_task": c.get("out_of_scope", []),
+                "what_failed_last": (failures(root, s["order"][k])[-3:] if s["repair"] == s["order"][k] else []) + [
+                    f"finding of the verifier: {b}" for b in seen_faults(root, s, layers_of(c)[k], manifest(root, c.get("ignore", [])))],
                 "known_causes": [d["cause"] for d in s["analyses"].get(s["order"][k], [])]}
     elif role == "verifier":
         require_locked(s, c)
@@ -2599,7 +2655,12 @@ def cmd_ask(a, root):
     path = P(root, "replies", f"{len(load_log(root)) + 1:04d}-{a.role}.json")
     write_json(path, answer)
     a.file = path
-    {"critic": cmd_critic, "verifier": cmd_verdict, "diagnose": cmd_diagnose}[a.role](a, root)
+    try:
+        {"critic": cmd_critic, "verifier": cmd_verdict, "diagnose": cmd_diagnose}[a.role](a, root)
+    except Stop as e:
+        if "submit it again" in (e.next or ""):  # nobody but its author may change a review
+            raise Stop(e.problems, f"bones.py ask {a.role} again: the answer was incomplete (it is in {path})") from None
+        raise
 
 
 # ------------------------------------------------------------------ tasks: many workers, one result
@@ -2733,6 +2794,10 @@ def show_tasks(root, s, c):
               f": {t['goal']}")
     for m in waiting_for(s, "lead"):
         print(f"  message {m['n']}, {m['type']} from {m['from']}: {m['text']}  -> bones.py reply {m['n']} lead \"...\"")
+    hurt = [k for k in s["broken"] if s["tasks"].get(k, {}).get("state") == "done"]
+    if hurt:
+        print(f"NEXT: bones.py task again {hurt[0]} --why \"its check fails in the project and holds up the others\"")
+        return
     running = [t["id"] for t in ts if s["tasks"].get(t["id"], {}).get("state") == "running"]
     if via_command("worker") and (ready or running) and waiting_for(s, "lead") and not spawning(root):
         print("NEXT: answer the messages to you, then bones.py spawn")
@@ -3379,8 +3444,9 @@ def finish_task(root, tid, kept=""):
             card = {k["id"]: k for k in ts}
             broken = [k for k in bad if k != tid and not prove(card[k], root)["ok"]]
     if bad and broken and len(broken) == len(bad):
-        record(root, "tell", **{"from": tid, "type": "blocked", "to": ["lead"],
-                                "text": f"the check of {', '.join(broken)} fails in the project even without my work"})
+        if not set(broken) <= set(load_tasks(root)[0]["broken"]):  # say it once
+            record(root, "tell", **{"from": tid, "type": "blocked", "to": ["lead"], "broken": broken,
+                                    "text": f"the check of {', '.join(broken)} fails in the project even without my work"})
         raise Stop([f"the check of {k} fails in the project, also without {tid}: this is not your fault" for k in broken],
                    f"end; the lead knows. For the lead: bones.py task again {broken[0]} --why \"...\", then hand in {tid} again")
     if bad:
@@ -3829,6 +3895,9 @@ def run_graph(a, root, lid):
                 if STOPPED.is_set():
                     return f"  {tid}: stopped; its copy stays"
                 s, refused = state(root), e.problems
+                if set(s["broken"]) and "not your fault" in e.problems[0]:
+                    record(root, "task_handover", task=tid, note="Complete, but not merged yet: " + e.problems[0][:300] + ". Hand it in again")
+                    return f"  {tid}: complete; waits until {', '.join(s['broken'])} is repaired"
                 if not_mine(s):
                     return f"  {tid}: the lead has changed its card"
                 if s["tasks"][tid]["fails"] >= MAX_ROUNDS or s["diagnose"] == lid and s["tasks"][tid]["fails"]:

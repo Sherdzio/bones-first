@@ -13,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SK = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(SK, "scripts"))
+sys.path.insert(0, HERE)
 import bones  # noqa: E402
 
 PY = f'"{sys.executable}"'
@@ -466,6 +467,21 @@ class FoundByTheCritic(Case):
         self.put("docs/guide.md", "An empty list gives 0.\n")
         self.no("matches no file", "verdict", self.verdict())
 
+    def test_a_fault_no_command_sees_is_kept(self):
+        c = self.contract()
+        c["layers"][1]["criteria"].append({"id": "L2.2", "text": "the guide has a file", "check": self.py("open('docs/guide.md')")})
+        self.start(layers=c["layers"])
+        self.ok("check")
+        self.put("docs/guide.md", "empty input gives 0\n")
+        good = {"criterion": "L2.1", "pass": True, "observed": "first paragraph covers empty input", "evidence": [".bones/evidence/look.txt"]}
+        self.no("does not see", "verdict", self.verdict(verdicts=[good, {"criterion": "L2.2", "pass": False, "observed": "the guide is in mirror writing"}]))
+        self.assertIn("mirror writing", self.ok("status"))
+        self.assertIn("mirror writing", self.ok("brief", "worker"))
+        self.no("nothing has changed since", "verdict", self.verdict(verdicts=[good]))
+        self.put("docs/guide.md", "empty input gives 0, readable\n")
+        self.ok("verdict", self.verdict(verdicts=[good]))
+        self.ok("check")
+
     def test_status_after_a_repaired_command(self):
         c = self.contract()
         c["layers"][1]["criteria"].append({"id": "L2.2", "text": "the guide says zero", "check": self.py("assert 'zero' in open('docs/guide.md').read()")})
@@ -869,6 +885,9 @@ class Research(Case):
         self.no("a fault that its command does not see: the example in the guide crashes", "verdict", self.put(".bones/v2.json", d) or os.path.join(self.d, ".bones/v2.json"))
         d["verdicts"][-1]["pass"] = True
         self.put(".bones/v2.json", d)
+        self.no("nothing has changed since", "verdict", os.path.join(self.d, ".bones/v2.json"))
+        d["verdicts"][-1]["overrules"] = "the example was read in the wrong shell"
+        self.put(".bones/v2.json", d)
         self.ok("verdict", os.path.join(self.d, ".bones/v2.json"))
         self.assertNotIn("what is missing is the verdict", self.ok("status"))
 
@@ -1217,6 +1236,19 @@ class Tasks(Case):
         self.put("parts/t1.py", "def value():\n    return 2\n")
         self.no("verdict stale", "check")
         self.assertIn("what is missing is the verdict", self.ok("status"))
+
+    def test_a_broken_neighbour_is_repaired_and_not_paid_for(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.put("parts/t1.py", "def value():\n    return 0\n")
+        self.work("T2")
+        for _ in range(3):
+            self.no("not your fault", "task", "done", "T2")
+        s = bones.load(self.d)[0]
+        self.assertEqual((s["tasks"]["T2"]["fails"], len(s["msgs"])), (0, 1))
+        self.assertIn("NEXT: bones.py task again T1", self.ok("status"))
 
     def test_a_merge_during_a_review_stays(self):
         self.go(card("T1"), card("T2"), card("T3"))
@@ -3245,6 +3277,14 @@ class Package(unittest.TestCase):
         self.assertIn("name: bones-first\n", head)
         self.assertLessEqual(len(desc), 1024)
         self.assertLess(len(t.split("\n")), 500)
+
+    def test_following_next_always_leads_to_the_gate(self):
+        """Random mishaps, then everybody works well: no circle and no dead end may be left. More seeds: python tests/walker.py seeds=0-60"""
+        import walker
+        for kw, end in (({}, "gate"), ({"cmd": 1}, "gate"), ({"cmd": 1, "eager": 1, "chaos": 0}, "gate"), ({"kind": "research"}, "gate"), ({"alone": 1}, "unreviewed")):
+            for seed in range(1 if kw.get("cmd") else 4):
+                got, _, text = walker.walk(seed, **kw)
+                self.assertEqual(got, end, f"{kw} seed {seed}\n{text[-3000:]}")
 
     def test_a_whole_structure_started_by_the_benchmark(self):
         """Nothing but NEXT: is followed, from the request to the gate, every role by its own command."""

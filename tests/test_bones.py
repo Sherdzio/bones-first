@@ -839,15 +839,39 @@ class Research(Case):
         self.assertIn("same note", cover([a, {**b, "note": a["note"]}]))
         self.assertIn("changed since", cover([a, b], "x"))
 
+    def test_nobody_compared_the_facts(self):
+        self.start()
+        c = self.c()
+        for x in c["layers"]:
+            x["criteria"] = [k for k in x["criteria"] if not k.get("judge")] or [
+                {"id": x["id"] + ".9", "text": "the guide exists and is not empty", "check": self.py("open('docs/guide.md')")}]
+        self.assertIn("facts need a reader", " ".join(bones.contract_problems(c)))
+
+    def test_changed_claims_need_a_new_look(self):
+        self.start()
+        self.ok("check")
+        self.put("docs/guide.md", "An empty list gives 0.\n")
+        one = {"claim": "the file has 100 lines", "status": "sourced", "source": "in.txt:100"}
+        self.put(".bones/claims.json", {"claims": [one]})
+        self.assertIn("claims_with_their_sources", self.ok("brief", "verifier"))
+        self.ok("verdict", self.verdict())
+        self.put(".bones/claims.json", {"claims": [{**one, "claim": "the file has 999 lines"}]})
+        self.no("verdict stale", "check")
+        self.assertIn("what is missing is the verdict", self.ok("status"))
+        self.ok("verdict", self.verdict())
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("the file has 999 lines: in.txt:100", self.get(".bones/REPORT.md"))
+
     def test_finish_needs_claims(self):
         self.start()
         self.ok("check")
         self.put("docs/guide.md", "An empty list gives 0.\n")
-        self.ok("verdict", self.verdict())
         self.assertIn("every fact needs a source", self.ok("status"))
         self.no("claims.json: needs", "check")
         self.put(".bones/claims.json", {"claims": [
             {"claim": "the file has 100 lines", "status": "sourced", "source": "in.txt:100"}]})
+        self.ok("verdict", self.verdict())
         self.ok("check")
         self.ok("finish")
 
@@ -1017,6 +1041,9 @@ class Tasks(Case):
             {"id": "L2.1", "text": "the parts add up to a positive number",
              "check": whole or self.py("import parts, os; assert len(os.listdir('parts')) > 1")}]}
         c.update(over)
+        if "sources" in over.get("rules", []):
+            c["layers"][1]["criteria"].append({"id": "L2.2", "text": "every fact is what its source says", "watch": ["parts/**"],
+                                               "judge": "Do the sources say what the claims say?"})
         return c
 
     def plan(self, *cards, **over):
@@ -2007,6 +2034,25 @@ class Tasks(Case):
             bones.shutil.copy2 = old
         self.assertEqual(self.state("T1"), "open")
 
+    def test_news_that_come_while_the_check_runs(self):
+        self.go(card("T1", writes=["parts/t1.py", "parts/rates.py"]), card("T2"))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid, "# uses the rates\ndef value():\n    return 1\n")
+        self.work("T1", "EUR = 1\n", "parts/rates.py")
+        old, first = bones.prove, []
+
+        def slow_check(k, root, keep_in=None):
+            if k["id"] == "T2" and not first:
+                first.append(1)
+                self.ok("task", "done", "T1")
+            return old(k, root, keep_in)
+        bones.prove = slow_check
+        try:
+            self.no("T1 has changed parts/rates.py", "task", "done", "T2")
+        finally:
+            bones.prove = old
+
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))
         both = {"shares": ["parts/table.md"], "reads": ["parts/table.md"]}
@@ -2047,7 +2093,7 @@ class Tasks(Case):
             self.assertIn(needle, self.ok("status"), needle)
         self.put(".bones/contract.json", self.cut(card("T1", shares=["parts/x.py"]), card("T2", shares=["parts/x.py"])))
         self.assertNotIn("open:", self.ok("status"))
-        self.assertIn('"T1 and T2: parts/x.py"', self.ok("brief", "critic"))
+        self.assertIn('"T1, T2: parts/x.py"', self.ok("brief", "critic"))
 
     def test_a_layer_does_not_hold_up_what_does_not_need_it(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")

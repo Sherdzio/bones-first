@@ -4,7 +4,7 @@
 |---|---|
 | `sharpened` | What the request means and what makes the result deeper: [request.md](request.md). Not for `small` |
 | `goal` | One sentence: what is true when this is done |
-| `kind` | `general`, `code` (conflict check + a check that must fail) or `research` (sources) |
+| `kind` | `general`, `code` (conflict check + a check that must fail; with tasks the script tries each task's check without the work instead) or `research` (sources for every fact, and at least one `judge`: its verifier compares claims and sources) |
 | `size` | `standard` or `small` (one layer, at most 3 changed files; no critic, no conflict check, no `must_fail`, unless `rules` asks for them) |
 | `rules` | Extra proof for any kind: `conflicts`, `must_fail`, `sources` |
 | `in_scope` | File patterns that may change: `src/**`, `*.md`, `docs/` |

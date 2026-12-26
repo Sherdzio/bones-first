@@ -173,5 +173,5 @@ def same_file(tasks):
     def may(t):
         return t.get("writes", []) + t.get("shares", [])
     return [(n, t["id"], shared(may(by[n]), may(t))[0]) for t in tasks for n in t.get("needs", [])
-            if n not in t.get("replaces", []) and shared(may(by[n]), may(t)) and not shared(may(by[n]), t["reads"])
+            if n not in t.get("replaces", []) and not set(by[n].get("shares", [])) & set(t.get("shares", [])) and shared(may(by[n]), may(t)) and not shared(may(by[n]), t["reads"])
             and not set(by[n].get("uses", [])) & set(t.get("uses", []))]

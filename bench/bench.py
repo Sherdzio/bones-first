@@ -4,15 +4,21 @@
   bench.py make DIR              clone sqlglot, build the 24 tasks, keep only checks that fail before and pass after the real fix
   bench.py make-big DIR          after make: all issues as one request, for runs whose name begins with "big"
   bench.py selftest DIR          proof that the kit measures: untouched code must solve 0 issues, the authors' code all of them
-  bench.py start DIR RUN         fresh folders DIR/runs/RUN/01 ... 24, one per issue: give each to one agent (or one structure)
-  bench.py drive DIR RUN [--skill SKILL_FOLDER] [--at-once N] [--only 01,02] [--timeout SECONDS] -- COMMAND...
+  bench.py start DIR RUN [--skill SKILL_FOLDER]
+                                 fresh folders, one per issue, and the prompts for agents you start yourself (as sub-agents)
+  bench.py drive DIR RUN [--skill SKILL_FOLDER] [--again N] [--at-once N] [--only 01,02] [--timeout SECONDS]
+                 [--reviewer "COMMAND"] -- COMMAND...
                                  start one agent per folder. COMMAND reads a prompt from standard input, works in the current
                                  folder without asking and ends. With --skill the same COMMAND plays every role of the structure
+                                 (--reviewer: a variant with read-only tools for critic and verifier). --again: the single agent is
+                                 told N times to check and complete its own work. Call it again after an interruption: what is
+                                 recorded stays, what was only begun starts afresh
   bench.py grade DIR RUN [NN..]  run the hidden checks and the old tests on what the agents left behind
-  bench.py compare DIR RUN RUN.. a table of pairs: which run solved which issue
+  bench.py compare DIR A1,A2,A3 B1,B2,B3
+                                 two arms with their repeated runs: solved per issue, and one sign test fixed in advance
 
-The agent sees only its folder: the library as it was just before the real fix, and REQUEST.md with one example.
-Keep DIR out of the agents' reach (another user, another machine, or at least an unrelated path that no prompt names).
+The agents work in folders with neutral names below ~/work (or BENCH_WORK), never inside DIR, where the answers are.
+A run whose name begins with "big" uses the large task.
 Needs git, network access to GitHub for `make`, Python 3.10+, and: pip install duckdb pandas pytz python-dateutil numpy
 """
 import ast
@@ -28,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 URL = "https://github.com/tobymao/sqlglot"
 HEAD = "d6aef3ee9"
@@ -152,6 +159,7 @@ def units_of(repo, k):
     return out
 
 
+DEAD = "the library cannot be imported"
 RULES = """rest of the library does it. Everything that works today has to keep working, unless a report asks for a different result. Add tests.
 Do not use the network, pip, or another copy of the library on this machine.
 """
@@ -256,15 +264,53 @@ def folders(root, big=False):
     return sorted(n for n in os.listdir(os.path.join(root, "issues")) if (n == "big") == big and os.path.isfile(os.path.join(root, "issues", n, "hidden.json")))
 
 
-def start(root, name):
+def place(root, name):
+    """Where the agents of a run work: a name that says nothing, away from DIR."""
+    path = os.path.join(root, "runs", name, "where.txt")
+    if not os.path.exists(path):
+        base = os.path.abspath(os.environ.get("BENCH_WORK") or os.path.join(os.path.expanduser("~"), "work"))
+        if base == root or base.startswith(root + os.sep):
+            raise SystemExit("BENCH_WORK must not lie inside DIR")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        home = os.path.join(base, uuid.uuid4().hex[:8])
+        os.makedirs(home)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(home)
+    with open(path, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+def fresh(root, name, n):
+    dst = os.path.join(place(root, name), n)
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(os.path.join(root, "issues", n, "start"), dst)
+    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "start"]):
+        subprocess.run(["git", "-C", dst, *a], check=True, capture_output=True)
+    return dst
+
+
+def only_the_skill(root, name, skill):
+    """What the lead gets to see: not this kit and not the notes about it."""
+    dst = os.path.join(place(root, name), "skill")
+    if not os.path.isfile(os.path.join(skill, "SKILL.md")):
+        raise SystemExit(f"no SKILL.md in {skill}")
+    if not os.path.isdir(dst):
+        os.makedirs(dst)
+        shutil.copy2(os.path.join(skill, "SKILL.md"), dst)
+        for d in ("references", "scripts"):
+            shutil.copytree(os.path.join(skill, d), os.path.join(dst, d), ignore=shutil.ignore_patterns("__pycache__"))
+    return dst.replace(os.sep, "/")
+
+
+def start(root, name, skill=None):
+    if os.path.exists(os.path.join(root, "runs", name)):
+        raise SystemExit(f"the run {name} exists: choose another name")
     for n in folders(root, name.startswith("big")):
-        dst = os.path.join(root, "runs", name, n)
-        if os.path.exists(dst):
-            raise SystemExit(f"{dst} exists: choose another name for the run")
-        shutil.copytree(os.path.join(root, "issues", n, "start"), dst)
-        for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "start"]):
-            subprocess.run(["git", "-C", dst, *a], check=True, capture_output=True)
-        print(dst)
+        print(fresh(root, name, n))
+    if skill:
+        print("\nPrompt for each folder:\n\n" + STRUCTURE.format(skill=only_the_skill(root, name, skill), py=sys.executable, how=BY_HAND))
+    elif not name.lstrip("big").startswith("_"):
+        print("\nPrompt for each folder:\n\n" + ALONE)
 
 
 def selftest(root):
@@ -275,12 +321,14 @@ def selftest(root):
         if not ns:
             continue
         for name in (pre + "_untouched", pre + "_authors"):
+            if os.path.exists(os.path.join(root, "runs", name, "where.txt")):
+                shutil.rmtree(place(root, name), ignore_errors=True)
             shutil.rmtree(os.path.join(root, "runs", name), ignore_errors=True)
             start(root, name)
         for n in ns:
             with open(os.path.join(root, "issues", n, "hidden.json"), encoding="utf-8") as fh:
                 k = json.load(fh)["commit"]
-            dst = os.path.join(root, "runs", pre + "_authors", n)
+            dst = os.path.join(place(root, pre + "_authors"), n)
             shutil.rmtree(os.path.join(dst, "sqlglot"))
             unpack(os.path.join(root, "sqlglot"), k, dst, "sqlglot")
         none, all_ = (sum(x["solved"] for x in grade(root, name, []).values()) for name in (pre + "_untouched", pre + "_authors"))
@@ -291,12 +339,37 @@ def selftest(root):
 
 
 ALONE = "Do the task in REQUEST.md in this folder, completely. Nobody can answer questions. End when it is done."
+AGAIN = """Another agent has worked on REQUEST.md in this folder. Check with fresh eyes whether everything in it is solved completely, also for
+similar inputs, and whether something else broke. Repair what is wrong or missing. Nobody can answer questions."""
 STRUCTURE = """You are the lead of a task in this folder. Read {skill}/SKILL.md completely and work exactly by it. The script is
 `{py} {skill}/scripts/bones.py`. The request is the text of REQUEST.md: init with --kind code --size standard --request-file REQUEST.md.
-Who plays which role is already chosen by the user: critic, worker and verifier each have a command of their own, so use `ask` and `spawn`.
-Every role is to be used. Nobody can answer questions: decide and write it down as assumed. Go on until `gate` passes."""
+{how}
+Every role is to be used: a critic before the lock, at least one worker who is not you, and at least one `judge` criterion for a verifier.
+Nobody can answer questions: decide and write it down as assumed. Go on until `gate` passes."""
+BY_COMMAND = """Who plays which role is already chosen by the user: critic, worker and verifier each have a command of their own, so use `ask` and
+`spawn`. Both take as long as the models work. If your shell stops long commands, start them in the background and look again later."""
+BY_HAND = """The user has chosen: you start critic, worker and verifier yourself as fresh sub-agents of the same model (roles --set ROLE NAME)."""
 GO_ON = """You are the lead of the bones-first task in this folder; the one before you has ended early. Read {skill}/SKILL.md, run
-`{py} {skill}/scripts/bones.py status` and go on from there until `gate` passes. Nobody can answer questions."""
+`{py} {skill}/scripts/bones.py status` and go on from there until `gate` passes. {how} Nobody can answer questions."""
+EVENTS = ("critic", "lock", "task_done", "task_fail", "check", "verdict", "diagnose", "finish")
+
+
+def end_all(p, mark):
+    """The agent and everything it has started. bones.py stops its own children when it is asked politely."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    else:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, sig)
+            for d in os.listdir("/proc") if os.path.isdir("/proc/self") else ():  # children in sessions of their own
+                with contextlib.suppress(OSError):
+                    if d.isdigit() and int(d) != os.getpid():
+                        with open(f"/proc/{d}/environ", "rb") as fh:
+                            if mark.encode() in fh.read():
+                                os.kill(int(d), sig)
+            time.sleep(5 if sig == signal.SIGTERM else 0)
+    p.wait()
 
 
 def drive(root, name, args):
@@ -305,59 +378,69 @@ def drive(root, name, args):
         raise SystemExit("the command is missing: ... -- COMMAND...")
     i = args.index("--")
     opt, cmd = dict(zip(args[:i:2], args[1:i:2])), args[i + 1:]
-    unknown = set(opt) - {"--skill", "--at-once", "--only", "--timeout"}
-    if unknown or not cmd:
-        raise SystemExit(f"unknown: {unknown}" if unknown else "the command is missing")
-    skill, limit = opt.get("--skill") and os.path.abspath(opt["--skill"]).replace(os.sep, "/"), int(opt.get("--timeout", 7200))
-    home = os.path.join(root, "runs", name)
-    if not os.path.isdir(home):
-        start(root, name)
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    unknown = set(opt) - {"--skill", "--again", "--at-once", "--only", "--timeout", "--reviewer"}
+    if unknown or i % 2 or not cmd or not shutil.which(cmd[0]):
+        raise SystemExit(f"unknown option: {', '.join(unknown)}" if unknown else "an option has no value" if i % 2 else
+                         f"command not found: {' '.join(cmd)}")
+    limit, again = int(opt.get("--timeout", 7200)), int(opt.get("--again", 0))
+    notes, home = os.path.join(root, "runs", name), place(root, name)
+    skill = only_the_skill(root, name, os.path.abspath(opt["--skill"])) if "--skill" in opt else None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BENCH_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     if skill:
         env["BONES_ROLES"] = os.path.join(home, "roles.json")
+        line = subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
         with open(env["BONES_ROLES"], "w", encoding="utf-8") as fh:
-            line = subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
-            json.dump({r: {"name": f"model ({r})", "command": line} for r in ("critic", "worker", "verifier")}, fh)
-    path, res = os.path.join(home, "drive.json"), {}
+            json.dump({r: {"name": f"model ({r})", "command": line if r == "worker" else opt.get("--reviewer", line)}
+                       for r in ("critic", "worker", "verifier")}, fh)
+    path, res = os.path.join(notes, "drive.json"), {}
     if os.path.exists(path):
         with open(path, encoding="utf-8") as fh:
             res = json.load(fh)
 
     def one(n):
-        d, t0, turns, state = os.path.join(home, n), time.time(), 0, "ended"
-        for prompt in [STRUCTURE] + [GO_ON] * 9 if skill else [ALONE]:
+        d, t0, turns, state = fresh(root, name, n), time.time(), 0, "ended"
+        mark = uuid.uuid4().hex
+        mine = {**env, "RUN_MARK": mark}
+        todo, extra = [STRUCTURE if skill else ALONE], 0 if skill else again
+        while todo and turns < 10 + again:  # both arms are started again when they end early or with an error
+            prompt = todo.pop(0).format(skill=skill, py=sys.executable, how=BY_COMMAND)
             turns += 1
-            left = limit - (time.time() - t0)
-            with open(os.path.join(home, f"{n}.turn{turns}.txt"), "wb") as out:
-                p = subprocess.Popen(cmd, cwd=d, env=env, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            with open(os.path.join(notes, f"{n}.turn{turns}.txt"), "wb") as out:
+                p = subprocess.Popen(cmd, cwd=d, env=mine, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
                 try:
-                    p.communicate(prompt.format(skill=skill, py=sys.executable).encode(), timeout=max(1, left))
+                    p.communicate(prompt.encode(), timeout=max(1, limit - (time.time() - t0)))
                 except subprocess.TimeoutExpired:
-                    if os.name == "nt":  # with everything it has started
-                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-                    else:
-                        os.killpg(p.pid, signal.SIGKILL)
-                    p.wait()
+                    end_all(p, mark)
                     state = "timeout"
                     break
-                code = p.returncode
-            state = f"exit code {code}"
-            if skill and subprocess.run([sys.executable, f"{skill}/scripts/bones.py", "gate"], cwd=d, env=env, capture_output=True).returncode == 0:
-                state = "gate passed"
-                break
+            state = f"exit code {p.returncode}"
+            if skill:
+                if subprocess.run([sys.executable, f"{skill}/scripts/bones.py", "gate"], cwd=d, env=env, capture_output=True).returncode == 0:
+                    state = "gate passed"
+                else:
+                    todo = [GO_ON if os.path.exists(os.path.join(d, ".bones", "log.jsonl")) else STRUCTURE]
+            elif p.returncode:
+                todo = [ALONE]
+            elif extra:
+                todo, extra = [AGAIN], extra - 1
         x = {"issue": n, "seconds": round(time.time() - t0), "turns": turns, "state": state}
         log = os.path.join(d, ".bones", "log.jsonl")
         if skill:
-            kinds = []
+            es = []
             if os.path.exists(log):
                 with open(log, encoding="utf-8") as fh:
-                    kinds = [json.loads(y)["type"] for y in fh if y.strip()]
-            x["events"] = {k: kinds.count(k) for k in ("critic", "lock", "task_done", "task_fail", "check", "verdict", "diagnose", "finish")}
+                    es = [json.loads(y) for y in fh if y.strip()]
+            x["events"] = {k: sum(e["type"] == k for e in es) for k in EVENTS}
+            x["events"]["workers_asked"] = sum(e["type"] == "asked" and e["data"]["role"] == "worker" for e in es)
+            e = x["events"]
+            x["complete"] = bool(e["critic"] and e["lock"] and e["verdict"] and (e["task_done"] or e["workers_asked"]))
         return x
 
     todo = opt["--only"].split(",") if "--only" in opt else [n for n in folders(root, name.startswith("big")) if n not in res]
     with concurrent.futures.ThreadPoolExecutor(int(opt.get("--at-once", 4))) as pool:
-        for x in pool.map(one, todo):
+        for f in concurrent.futures.as_completed([pool.submit(one, n) for n in todo]):
+            x = f.result()
             res[x["issue"]] = x
             print(x, flush=True)
             with open(path, "w", encoding="utf-8") as fh:
@@ -365,15 +448,15 @@ def drive(root, name, args):
 
 
 def grade_one(root, name, n):
-    home, code = os.path.join(root, "issues", n), os.path.join(root, "runs", name, n)
+    home, code = os.path.join(root, "issues", n), os.path.join(place(root, name), n)
     with open(os.path.join(home, "hidden.json"), encoding="utf-8") as fh:
         h = json.load(fh)
     got = hidden(code, os.path.join(home, "tests_after"), h["checks"])
     old = run(OLD, code, os.path.join(home, "tests_before"))
-    broken = [x for x in old.get("bad", []) if x not in h["may_fail"]] if "crashed" not in old else ["the library cannot be imported"]
+    broken = [x for x in old.get("bad", []) if x not in h["may_fail"]] if "crashed" not in old else [DEAD]
     more = {}
     if "of" in h:  # the big task: how many of its issues are solved
-        more = {"issues_solved": sorted({x for x in h["of"] if all(g for g, y in zip(got, h["of"]) if y == x)}), "issues": len(set(h["of"]))}
+        more = {"issues_solved": sorted({x for x in h["of"] if all(g for g, y in zip(got, h["of"]) if y == x)}), "issues": len(set(h["of"])), "all_issues": sorted(set(h["of"]))}
         print(f"big: {len(more['issues_solved'])}/{more['issues']} issues solved: {' '.join(more['issues_solved'])}")
     return {**more, "issue": n, "title": h["title"], "passed": sum(got), "of": len(got), "old_tests_broken": broken, "solved": all(got) and not broken,
             "changed": bool(git(code, "status", "--porcelain", "--", ".", ":!.bones").strip() or git(code, "rev-list", "--count", "HEAD").strip() != "1")}
@@ -397,29 +480,50 @@ def grade(root, name, only):
     return res
 
 
-def compare(root, *names):
-    all_ = {}
-    for x in names:
-        with open(os.path.join(root, "runs", x, "result.json")) as fh:
-            all_[x] = json.load(fh)
-    print("| Issue | " + " | ".join(names) + " |\n|---|" + "---|" * len(names))
-    for n in folders(root, names[0].startswith("big")):
-        print(f"| {n} | " + " | ".join("not run" if n not in all_[x] else ("solved" if all_[x][n]["solved"] else "open")
-                                        + f" {all_[x][n]['passed']}/{all_[x][n]['of']}" for x in names) + " |")
-    a, b = names[:2] if len(names) > 1 else (names[0], names[0])
-    both = [n for n in folders(root) if n in all_[a] and n in all_[b]]
-    only_a, only_b = ([n for n in both if all_[p][n]["solved"] and not all_[q][n]["solved"]] for p, q in ((a, b), (b, a)))
-    print(f"\nsolved only by {a}: {len(only_a)} {only_a}\nsolved only by {b}: {len(only_b)} {only_b}")
-    n, k = len(only_a) + len(only_b), min(len(only_a), len(only_b))
-    if n:
-        from math import comb
-        p = min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
-        print(f"exact sign test on the {n} issues that differ: p = {p:.3f} (above 0.05: no difference shown)")
+def compare(root, a, b):
+    """The rule is fixed here, so that nobody picks it afterwards: per issue, in how many runs did each arm solve it? Sign test over the issues
+    where the shares differ. Hidden checks and broken old tests stand beside it and decide nothing."""
+    from math import comb
+    arms = [x.split(",") for x in (a, b)]
+    share, lines = [], {}
+    for arm in arms:
+        got, passed, of, broken = {}, 0, 0, 0
+        for run_ in arm:
+            with open(os.path.join(root, "runs", run_, "result.json"), encoding="utf-8") as fh:
+                res = json.load(fh)
+            for n, x in res.items():
+                passed, of, broken = passed + x["passed"], of + x["of"], broken + len(x["old_tests_broken"])
+                if "issues_solved" in x:  # the large task: every issue of it counts, but nothing does if the library is broken
+                    dead = x["old_tests_broken"] == [DEAD]
+                    for y in x["all_issues"]:
+                        got.setdefault(y, []).append(y in x["issues_solved"] and not dead)
+                else:
+                    got.setdefault(n, []).append(x["solved"])
+        share.append(got)
+        lines[",".join(arm)] = f"solved per run {sum(map(sum, got.values())) / len(arm):.1f} of {len(got)}, hidden checks {passed}/{of}, old tests broken {broken}"
+    both = sorted(set(share[0]) & set(share[1]))
+    for n in sorted(set(share[0]) ^ set(share[1])):
+        print(f"issue {n} is missing in one arm and left out")
+    print(f"| Issue | {a} | {b} |\n|---|---|---|")
+    up = down = 0
+    for n in both:
+        x, y = (sum(z[n]) / len(z[n]) for z in share)
+        up, down = up + (y > x), down + (x > y)
+        print(f"| {n} | {sum(share[0][n])}/{len(share[0][n])} | {sum(share[1][n])}/{len(share[1][n])} |")
+    print()
+    for k, v in lines.items():
+        print(f"{k}: {v}")
+    m = up + down
+    p = min(1.0, 2 * sum(comb(m, i) for i in range(min(up, down) + 1)) / 2 ** m) if m else 1.0
+    print(f"better in {b}: {up} issues, better in {a}: {down}, equal: {len(both) - m}. Exact sign test p = {p:.3f}: "
+          + ("a difference is shown" if p < 0.05 else "no difference shown"))
+    if min(map(len, arms)) < 3:
+        print("Fewer than three runs per arm: a hint, not a result.")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if len(a) < (2 if a[:1] in (["make"], ["make-big"], ["selftest"]) else 3) or a[0] not in ("make", "make-big", "selftest", "start", "drive", "grade", "compare"):
+    if a[:1] == ["compare"] and len(a) != 4 or len(a) < (2 if a[:1] in (["make"], ["make-big"], ["selftest"]) else 3) or a[0] not in ("make", "make-big", "selftest", "start", "drive", "grade", "compare"):
         raise SystemExit(__doc__)
     root = os.path.abspath(a[1])
     if a[0] == "make":
@@ -429,10 +533,10 @@ if __name__ == "__main__":
     elif a[0] == "selftest":
         selftest(root)
     elif a[0] == "start":
-        start(root, a[2])
+        start(root, a[2], a[a.index("--skill") + 1] if "--skill" in a else None)
     elif a[0] == "drive":
         drive(root, a[2], a[3:])
     elif a[0] == "grade":
         grade(root, a[2], a[3:])
     else:
-        compare(root, *a[2:])
+        compare(root, *a[2:4])

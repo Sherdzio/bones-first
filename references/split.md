@@ -2,7 +2,7 @@
 
 Do this while planning, without being asked. Two questions:
 
-1. **Does it have to be cut?** The script estimates how much one agent would need. Above `context_limit` it refuses the plan.
+1. **Does it have to be cut?** The script estimates how much one agent would need. Above the limit (100,000 tokens, unless the user chose another) it refuses the plan. You cannot raise it: cut, name the files that are really needed instead of whole folders, or set `own_lead`. A file above 48 kB counts as searched, not read; list it in `read_fully` if it has to be read to the end.
 2. **Can it be cut?** If parts do not wait for each other, cut even when one agent could do it all. Twelve independent checks are twelve tasks.
 
 Do not cut when a part would have to guess what another one decides, or when handing over costs more than doing it.
@@ -28,8 +28,10 @@ Do not cut when a part would have to guess what another one decides, or when han
 | Field | Meaning |
 |---|---|
 | `needs` | Tasks that must be merged first. Only if this one really uses their result |
+| `why_waits` | Needed with `needs`: which result it uses. Also needed when a card in a later layer touches nothing that the layer before makes; the better answer is to move that card forward |
 | `reads` | Files it has to understand |
 | `writes` | Files only this task changes, including its own tests |
+| `shares` | Single files that several tasks change in different places: a big module, a route table. They are joined line by line; the same line changed twice is shown to the later one |
 | `gives` | What others may rely on |
 | `assumes` | What it takes for granted. The critic compares these lists: here hidden links show up |
 | `uses` | Things that are not files and cannot be shared: a database, a port, a device. Never used twice at the same time |
@@ -46,13 +48,15 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 The script checks every pair:
 
-- neither changes a file the other reads or changes,
+- neither changes a file the other reads or changes (files in `shares` of both are the exception),
 - neither waits for the other,
 - they do not need the same thing in `uses` (such pairs simply take turns).
 
 The critic checks what a script cannot see: whether they assume the same.
 
-**A file everybody needs to change** (settings, routes, a table of contents): one owner. Either a last task that puts it together, or an earlier layer that prepares a place for each part.
+**A file everybody needs to change** is no reason to queue. If each one touches a different place, put it into `shares` of each. If they would touch the same lines (one long list, one version number), give it one owner: a last task that puts it together, or an earlier layer that prepares a place for each part.
+
+**Several requests at once** (a list of bugs, chapters, records) are usually as many independent tasks. Start from one card per item and join only those that really need each other's result or would change the same lines.
 
 ## Running it
 
@@ -60,16 +64,20 @@ The critic checks what a script cannot see: whether they assume the same.
 bones.py spawn                 the worker has its own command: everything runs by itself. It takes as long as
                                the work does: start it in the background if your shell stops long commands
 bones.py task start            otherwise: prints one short prompt per task; start all of them at once
+bones.py wait                  returns when a worker asks something, hands in, or a place gets free
 bones.py tasks                 who is ready, running, done
 ```
 
 Each worker gets its own copy of the project and hands in with `task done`. Then the script runs its check there, merges, and runs all finished checks again in the project. If one fails, the merge is undone. When these repeated checks take longer than a minute, the rest waits for `bones.py check`, which always runs all of them.
+
+Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
 
 Read the results, not the way there. As lead you answer questions, decide what crosses the lines, and otherwise keep your hands off files that belong to a running task.
 
 | Happens | Do |
 |---|---|
 | A worker asks | `bones.py reply N lead "..."`. If the answer concerns others: `bones.py tell lead assumption "..."` |
+| A running task needs a file outside its card | `bones.py task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
 | A finished task needs a repair | `bones.py task again ID --why "..."` |
 | A task failed three times | The joint search for the cause, as for a layer |

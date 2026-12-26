@@ -4,7 +4,7 @@ description: Keeps an agent honest on any multi-step task - code, research, writ
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # bones-first
@@ -65,7 +65,7 @@ Words such as "good" or "works properly" are refused. Write what one would see o
 Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it.
 Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
 
-**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions and work too large for one agent; the critic looks for hidden links. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent; the critic looks for hidden links. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
 
 ## 2. Critic, conflicts, lock
 
@@ -75,7 +75,7 @@ Put questions for the user into `questions`. `answered` means the user or the ma
 
 ## 3. Work, one layer at a time
 
-- If the layer has tasks: `bones.py tasks` and do what `NEXT:` says. Start all ready workers **at the same time**, each as a fresh subagent with the one-line prompt that is printed. Do not do their work and do not read their files before they are merged. No subagents available? Then do the tasks yourself, one after another, with the same commands.
+- If the layer has tasks: `bones.py tasks` and do what `NEXT:` says. Start all ready workers **at the same time**, each as a fresh subagent with the one-line prompt that is printed. Then `bones.py wait` in a loop and answer their questions at once. Do not do their work and do not read their files before they are merged. No subagents available? Then do the tasks yourself, one after another, with the same commands.
 - Do only the current layer. Work on a later one is refused as `out of order`.
 - Change only files in `in_scope`. For anything else you notice: `bones.py note "..."`.
 - `bones.py check --dry` rehearses for free. `bones.py check` counts as an attempt.

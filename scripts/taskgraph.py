@@ -97,13 +97,15 @@ def pairs(tasks):
 def collisions(tasks):
     out = []
     for a, b in pairs(tasks):
-        both = shared(a["writes"], b["writes"])
+        mine, theirs = a.get("shares", []), b.get("shares", [])
+        both = shared(a.get("writes", []), b.get("writes", []) + theirs) or shared(mine, b.get("writes", []))
         if both:
             out.append(f"{a['id']} and {b['id']} both change {both[0]}"
                        + (f" / {both[1]}" if both[0] != both[1] else "")
-                       + ": join them, give it to one owner, or put one in needs of the other")
+                       + ": give it to one owner, join them, or, if they change different places of one file, name that file "
+                         "in shares of both")
         for x, y in ((a, b), (b, a)):
-            hit = shared(x["writes"], y["reads"])
+            hit = shared(x.get("writes", []), y["reads"])
             if hit:
                 out.append(f"{y['id']} reads {hit[1]}, which {x['id']} changes: put {x['id']} in needs of {y['id']}, or "
                            "settle that file in an earlier layer")
@@ -137,4 +139,5 @@ def needless(tasks):
     """Dependencies without a visible reason: nothing the earlier task writes is read or written by the later one."""
     by = {t["id"]: t for t in tasks}
     return [(n, t["id"]) for t in tasks for n in t.get("needs", [])
-            if not shared(by[n]["writes"], t["reads"] + t["writes"]) and not set(by[n].get("uses", [])) & set(t.get("uses", []))]
+            if not shared(by[n].get("writes", []) + by[n].get("shares", []),
+                          t["reads"] + t.get("writes", []) + t.get("shares", [])) and not set(by[n].get("uses", [])) & set(t.get("uses", []))]

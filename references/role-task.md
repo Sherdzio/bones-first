@@ -4,7 +4,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
-- Change only what matches `writes` in your card. Read whatever you need.
+- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? Ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
 - If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
@@ -16,11 +16,11 @@ BONES tell TASK assumption "..."   you take something for granted that is not wr
 BONES tell TASK change "..."       something others rely on is different from what was agreed
 BONES tell TASK question "..."     you cannot decide it alone and it matters to others
 BONES tell TASK blocked "..."      you cannot go on at all
-BONES inbox TASK                   messages for you and answers to you
-BONES reply N TASK "..."           what a message means for your work
+BONES inbox TASK [--wait 100]      messages for you and answers to you; --wait: until something new comes
+BONES reply N TASK "..."           what a message means for your work; N may be 1,2,5 or all
 ```
 
-Do not wait for an answer if you can go on with a sensible assumption. Send that assumption instead.
+Do not wait for an answer if you can go on with a sensible assumption. Send that assumption instead. If you cannot, finish everything else first, then wait a few minutes with `inbox --wait`; only then hand over.
 
 When you are ready:
 

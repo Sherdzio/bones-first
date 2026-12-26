@@ -2,28 +2,64 @@
 
 Pure functions, no files, no state. Used by bones.py.
 """
+import bisect
 import difflib
 
 MAX_LINES = 200_000
+MIDDLE = b"======= and here the other version"
+
+
+def _anchors(a, b):
+    """Lines that stand exactly once on both sides, in the longest order that both sides share."""
+    seen, there = {}, {}
+    for i, x in enumerate(a):
+        seen[x] = None if x in seen else i
+    for j, x in enumerate(b):
+        there[x] = None if x in there else j
+    pairs = [(i, there[x]) for x, i in seen.items() if i is not None and there.get(x) is not None]
+    ends, best, before = [], [], {}
+    for i, j in pairs:  # longest increasing run
+        k = bisect.bisect_left(ends, j)
+        before[i, j] = best[k - 1] if k else None
+        ends[k:k + 1], best[k:k + 1] = [j], [(i, j)]
+    out, x = [], best[-1] if best else None
+    while x:
+        out.append(x)
+        x = before[x]
+    return out[::-1]
 
 
 def _blocks(a, b):
     """Equal runs of a and b as (start in a, start in b, length)."""
-    lo = 0
-    while lo < len(a) and lo < len(b) and a[lo] == b[lo]:
-        lo += 1
-    hi = 0
-    while hi < len(a) - lo and hi < len(b) - lo and a[-1 - hi] == b[-1 - hi]:
-        hi += 1
-    out = [(0, 0, lo)] if lo else []
-    ma, mb = a[lo:len(a) - hi], b[lo:len(b) - hi]
-    if ma and mb:
-        # short files exactly; in long ones very frequent lines (blank, "}") are no anchors, otherwise it takes minutes
-        m = difflib.SequenceMatcher(None, ma, mb, autojunk=len(ma) * len(mb) > 4_000_000)
-        out += [(lo + x.a, lo + x.b, x.size) for x in m.get_matching_blocks() if x.size]
-    if hi:
-        out.append((len(a) - hi, len(b) - hi, hi))
-    return out
+    out, todo = [], [(0, len(a), 0, len(b))]
+    while todo:
+        i, k, j, m = todo.pop()
+        lo = 0
+        while i + lo < k and j + lo < m and a[i + lo] == b[j + lo]:
+            lo += 1
+        if lo:
+            out.append((i, j, lo))
+        i, j, hi = i + lo, j + lo, 0
+        while i < k - hi and j < m - hi and a[k - 1 - hi] == b[m - 1 - hi]:
+            hi += 1
+        k, m = k - hi, m - hi
+        if hi:
+            out.append((k, m, hi))
+        if i == k or j == m:
+            continue
+        large = (k - i) * (m - j) > 250_000
+        at = _anchors(a[i:k], b[j:m]) if large else []
+        if at:
+            x, y = 0, 0
+            for u, v in at:
+                todo.append((i + x, i + u, j + y, j + v))
+                out.append((i + u, j + v, 1))
+                x, y = u + 1, v + 1
+            todo.append((i + x, k, j + y, m))
+        else:
+            eq = difflib.SequenceMatcher(None, a[i:k], b[j:m], autojunk=large).get_matching_blocks()
+            out += [(i + x.a, j + x.b, x.size) for x in eq if x.size]
+    return sorted(out)
 
 
 def _stable(base, a, b):
@@ -57,19 +93,28 @@ def merge(base, mine, theirs, names=("yours", "theirs")):
             def closed(part, nl=nl):
                 return [*part[:-1], part[-1] if part[-1].endswith(b"\n") else part[-1] + nl] if part else []
 
-            out += [b"<<<<<<< " + names[0].encode() + nl, *closed(m), b"=======" + nl, *closed(t),
+            out += [b"<<<<<<< " + names[0].encode() + nl, *closed(m), MIDDLE + nl, *closed(t),
                     b">>>>>>> " + names[1].encode() + nl]
         out += base[sb:sb + n]
         z, p, q = sb + n, sm + n, st + n
     return out, conflicts
 
 
+def _ends(x):
+    n = x.count(b"\r\n")
+    return None if b"\n" not in x else b"\r\n" if n == x.count(b"\n") else b"\n" if not n else b"mixed"
+
+
 def merge_bytes(base, mine, theirs, names=("yours", "theirs")):
-    """The same for whole files. None if it is no text."""
-    if any(b"\0" in x[:65536] for x in (base, mine, theirs)):
+    """The same for whole files. None if it is no text. The line ends of `theirs` win: an editor may have changed them all."""
+    if any(b"\0" in x or b"\r" in x.replace(b"\r\n", b"") for x in (base, mine, theirs)):
         return None
-    parts = [x.splitlines(keepends=True) if b"\r" not in x.replace(b"\r\n", b"") else None for x in (base, mine, theirs)]
-    if any(x is None or len(x) > MAX_LINES for x in parts):
+    ends = [_ends(x) for x in (base, mine, theirs)]
+    if b"mixed" not in ends:
+        base, mine, theirs = (x.replace(b"\r\n", b"\n") for x in (base, mine, theirs))
+    parts = [x.splitlines(keepends=True) for x in (base, mine, theirs)]
+    if any(len(x) > MAX_LINES for x in parts):
         return None
     out, n = merge(*parts, names)
-    return b"".join(out), n
+    out = b"".join(out)
+    return (out.replace(b"\n", b"\r\n") if b"mixed" not in ends and (ends[2] or ends[1]) == b"\r\n" else out), n

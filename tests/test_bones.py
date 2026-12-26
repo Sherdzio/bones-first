@@ -687,7 +687,7 @@ class FoundByTheCritic(Case):
         self.ok("verdict", self.verdict(by="worker"))
         self.ok("check")
         self.ok("finish")
-        self.assertIn("reviewed by the worker itself", self.get(".bones/REPORT.md"))
+        self.assertIn("the user allowed the worker to review his own work", self.get(".bones/REPORT.md"))
 
     def test_rerun_works_on_another_machine(self):
         self.put(".env", "SECRET=1\n")
@@ -1080,7 +1080,7 @@ class Tasks(Case):
             self.put(".bones/contract.json", self.cut(*cards))
             self.assertIn(needle, self.ok("status"), needle)
         self.put(".bones/contract.json", self.contract(why_no_split=""))
-        self.assertIn("no layer has tasks", self.ok("status"))
+        self.assertIn("why_no_split: L2 has no tasks", self.ok("status"))
         c = self.cut(card("T1"), card("T2"))
         c["layers"][0]["tasks"] = [card("T8"), card("T9")]
         self.put(".bones/contract.json", c)
@@ -1446,17 +1446,8 @@ class Tasks(Case):
             self.work(tid)
             self.edit(tid, f"return {k}\n", f"return {k}00\n")
         self.ok("task", "done", "T1")
-        for tid in ("T2", "T3"):
-            self.no("T1 has changed parts/core.py", "task", "done", tid)
-            self.assertIn("joined parts/core.py", self.ok("task", "sync", tid))
-        self.ok("task", "done", "T2")  # T3 has not seen this one: it is joined at the merge itself
-        s, c = bones.load_tasks(self.d)
-        self.assertEqual(bones.news_for(self.d, s, c, "T3", ["parts/core.py"], merged_later=True), [])
-        old, bones.news_for = bones.news_for, lambda *a, **k: []
-        try:
-            self.assertIn("Joined line by line with the work of others: parts/core.py", self.ok("task", "done", "T3"))
-        finally:
-            bones.news_for = old
+        for tid in ("T2", "T3"):  # nobody is sent back: different places are joined at the merge and proven there
+            self.assertIn("Joined line by line with the work of others: parts/core.py", self.ok("task", "done", tid))
         got = self.get("parts/core.py")
         for k in (3, 20, 37):
             self.assertIn(f"return {k}00\n", got)
@@ -1471,26 +1462,227 @@ class Tasks(Case):
         self.edit("T2", "return 30\n", "return 'thirty'\n")
         self.ok("task", "done", "T1")
         self.no("T1 has changed parts/core.py", "task", "done", "T2")
-        self.assertIn("1 place(s) in parts/core.py were changed by both", self.ok("task", "sync", "T2"))
-        joined = self.get(".bones/work/T2.merged/parts/core.py")
-        self.assertIn("<<<<<<< yours (T2)\n    return 'two'\n=======\n    return 'one'\n>>>>>>> in the project now\n", joined)
+        self.assertIn("1 place(s) were changed by both", self.ok("task", "sync", "T2"))
+        joined = self.get(".bones/work/T2/parts/core.py")
+        self.assertIn("<<<<<<< yours (T2)\n    return 'two'\n======= and here the other version\n    return 'one'\n>>>>>>> in the project now\n", joined)
         self.assertIn("'thirty'", joined)
-        self.no("your version is still the one from before", "task", "done", "T2")
-        self.put(".bones/work/T2/parts/core.py", joined.replace("<<<<<<< yours (T2)\n    return 'two'\n=======\n", "")
+        self.no("still has the markers", "task", "done", "T2")
+        self.no("settle these places first", "task", "sync", "T2")
+        self.put(".bones/work/T2/parts/core.py", joined.replace("<<<<<<< yours (T2)\n    return 'two'\n", ""))
+        self.no("still has the markers", "task", "done", "T2")  # half removed
+        self.put(".bones/work/T2/parts/core.py", joined.replace("<<<<<<< yours (T2)\n    return 'two'\n======= and here the other version\n", "")
                  .replace(">>>>>>> in the project now\n", ""))
         self.ok("task", "done", "T2")
         self.assertIn("'one'", self.get("parts/core.py"))
         self.assertIn("'thirty'", self.get("parts/core.py"))
 
-    def test_markers_are_not_handed_in(self):
+    def test_a_second_sync_does_not_settle_a_conflict(self):
         self.share()
-        for tid, v in (("T1", "one"), ("T2", "two")):
+        for tid in ("T1", "T2", "T3"):
             self.work(tid)
-            self.edit(tid, "return 5\n", f"return '{v}'\n")
+        self.edit("T1", "return 5\n", "return 'one'\n")
+        self.edit("T1", "return 20\n", "return 'also one'\n")
+        self.edit("T2", "return 5\n", "return 'two'\n")
+        self.edit("T3", "return 35\n", "return 'three'\n")
         self.ok("task", "done", "T1")
         self.ok("task", "sync", "T2")
-        self.put(".bones/work/T2/parts/core.py", self.get(".bones/work/T2.merged/parts/core.py"))
-        self.no("still has the markers", "task", "done", "T2")
+        self.ok("task", "done", "T3")
+        self.no("settle these places first", "task", "sync", "T2")
+        x = self.get(".bones/work/T2/parts/core.py")
+        self.assertIn("'also one'", x)
+        i, j = x.index("<<<<<<<"), x.index(">>>>>>>")
+        self.put(".bones/work/T2/parts/core.py", x[:i] + "    return 'one and two'\n" + x[x.index("\n", j) + 1:])
+        self.ok("task", "done", "T2")
+        for w in ("'one and two'", "'also one'", "'three'"):
+            self.assertIn(w, self.get("parts/core.py"))
+
+    def test_other_line_ends_are_no_change(self):
+        self.share()
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.edit("T1", "return 5\n", "return 'one'\n")
+        self.edit("T2", "return 25\n", "return 'two'\n")
+        full = os.path.join(self.d, ".bones/work/T2/parts/core.py")
+        with open(full, "rb") as fh:
+            data = fh.read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        with open(full, "wb") as fh:
+            fh.write(data)
+        self.ok("task", "done", "T1")
+        self.assertIn("Joined", self.ok("task", "done", "T2"))
+        with open(os.path.join(self.d, "parts/core.py"), "rb") as fh:
+            data = fh.read()
+        self.assertIn(b"'one'", data)
+        self.assertIn(b"'two'", data)
+
+    def test_edits_during_the_check_are_not_proven(self):
+        import threading
+        wait = self.py("import time; time.sleep(3)")
+        self.go(card("T1", check=wait), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        old, bones.SLOW = bones.SLOW, 1
+        self.addCleanup(setattr, bones, "SLOW", old)
+        t = threading.Timer(1.5, lambda: self.work("T1", "def value(:\n"))
+        t.start()
+        self.no("was changed while the check ran", "task", "done", "T1")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "parts/t1.py")))
+        self.work("T1")
+        self.assertIn("done and merged", self.ok("task", "done", "T1"))
+        self.assertIsNone(bones.load(self.d)[0]["tasks"]["T1"]["weak"])
+
+    def test_undo_during_a_merge_is_complete(self):
+        """A check that rewrites the merged file in the project, then fails."""
+        self.go(card("T1"), card("T2"))
+        self.put(".bones/work/T9.undo/parts/t1.py", "ORIGINAL = 1\n")
+        self.put("parts/t1.py", "written by a check\n")
+        old = bones.file_hash(os.path.join(self.d, ".bones/work/T9.undo/parts/t1.py"))
+        j = {"task": "T9", "new_dirs": [], "was": {"parts/t1.py": old}, "new": {"parts/t1.py": "0123"}}
+        self.assertEqual(bones.put_back(self.d, j), ["parts/t1.py"])  # after a kill: maybe a person wrote it
+        self.assertEqual(self.get("parts/t1.py"), "written by a check\n")
+        bones.put_back(self.d, j, all_of_it=True)
+        self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
+        self.assertEqual(self.get(".bones/evidence/T9-written-by-a-check/parts/t1.py"), "written by a check\n")
+
+    def test_plan_of_an_older_version_can_be_finished(self):
+        self.go(card("T1"), card("T2", needs=["T1"]))
+        for tid in ("T1", "T2"):
+            self.ok("task", "start")
+            self.work(tid)
+            self.ok("task", "done", tid)
+        c = json.loads(self.get(".bones/contract.json"))
+        before = bones.layer_digest(c["layers"][1])
+        c["layers"][1]["tasks"][1].pop("why_waits")
+        self.assertEqual(before, bones.layer_digest(c["layers"][1]))
+        log = self.get(".bones/log.jsonl")
+        old = bones.contract_problems
+        self.ok("check")
+        bones.contract_problems = lambda *a: ["a rule that did not exist then"]
+        try:
+            self.ok("finish")
+        finally:
+            bones.contract_problems = old
+        self.assertTrue(log)
+
+    def test_three_failures_count_also_with_a_new_card(self):
+        self.go(card("T1", check=self.py("assert False")), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        for _ in range(3):
+            self.no("fails in its own copy", "task", "done", "T1")
+        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L2")
+        self.amend(lambda ts: ts[0].update(goal="part T1 exists, described in other words"))
+        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L2")
+
+    def test_reworded_reason_keeps_the_work(self):
+        self.go(card("T1"), card("T2", needs=["T1"]))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start")
+        self.amend(lambda ts: ts[1].update(why_waits="it adds up what value() of T1 returns"))
+        self.assertEqual((self.state("T1"), self.state("T2")), ("done", "running"))
+
+    def test_change_after_the_end_is_not_done(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+            self.ok("task", "done", tid)
+        self.ok("check")
+        self.ok("finish")
+        self.assertIn("STATE: done", self.ok("status"))
+        c = json.loads(self.get(".bones/contract.json"))
+        c["layers"][1]["criteria"][0]["text"] = "the parts add up to a positive number, always"
+        self.put(".bones/contract.json", c)
+        self.assertNotIn("STATE: done", self.ok("status"))
+        self.ok("amend", "--reason", "the user wants more than that")
+        self.assertNotIn("STATE: done", self.ok("status"))
+
+    def test_handover_is_seen_by_the_lead(self):
+        import time
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.ok("task", "handover", "T1", "--note", "half of it is done, the other half needs a second look")
+        t0 = time.time()
+        out = self.ok("wait", "--seconds", "20")
+        self.assertLess(time.time() - t0, 10)
+        self.assertIn("handed over, needs a fresh worker", out)
+        self.assertIn("half of it is done", self.ok("brief", "task", "T1"))
+        self.assertNotIn("handed over", self.ok("status"))
+
+    def test_prepared_files_stay_frozen(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.no("was prepared for the checks and is frozen", "task", "allow", "T1", "parts/__init__.py", "--why", "it needs that file")
+        self.work("T1")
+        self.work("T2")
+        self.ok("task", "done", "T1")
+        self.ok("task", "done", "T2")
+        self.put("parts/__init__.py", "X = 1\n")
+        self.no("was prepared for the checks and changed", "check")
+
+    def test_a_folder_becomes_a_file(self):
+        self.put("parts/data/a.txt", "a")
+        self.go(card("T1", writes=["parts/t1.py", "parts/dat*", "parts/data/**"]), card("T2"))
+        self.ok("task", "start")
+        import shutil
+        shutil.rmtree(os.path.join(self.d, ".bones/work/T1/parts/data"))
+        self.work("T1")
+        self.work("T1", "now a file\n", "parts/data")
+        self.ok("task", "done", "T1")
+        self.assertIn("new version of parts/data", self.ok("task", "sync", "T2"))
+        self.assertEqual(self.get(".bones/work/T2/parts/data"), "now a file\n")
+
+    def test_a_late_permission_still_joins(self):
+        self.put("parts/core.py", self.BIG)
+        self.go(card("T1"), card("T2", writes=["parts/t2.py", "parts/core.py"]))
+        self.ok("task", "start")
+        for tid, k in (("T1", 3), ("T2", 30)):
+            self.work(tid)
+            self.edit(tid, f"return {k}\n", f"return {k}00\n")
+        self.ok("task", "done", "T2")
+        self.no("not in writes", "task", "done", "T1")
+        self.ok("task", "allow", "T1", "parts/core.py", "--why", "f3 is wrong there")
+        self.assertIn("joined parts/core.py", self.ok("task", "sync", "T1"))
+        self.ok("task", "done", "T1")
+        self.assertIn("return 300\n", self.get("parts/core.py"))
+        self.assertIn("return 3000\n", self.get("parts/core.py"))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no program mark")
+    def test_program_mark_and_links(self):
+        self.put("parts/core.py", self.BIG)
+        both = {"shares": ["parts/core.py"]}
+        self.go(card("T1", **both), card("T2", **both))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        os.chmod(os.path.join(self.d, ".bones/work/T1/parts/core.py"), 0o755)  # nothing else in that file
+        self.ok("task", "done", "T1")
+        self.assertTrue(os.access(os.path.join(self.d, "parts/core.py"), os.X_OK))
+        self.edit("T2", "return 7\n", "return 77\n")
+        os.symlink("t2.py", os.path.join(self.d, ".bones/work/T2/parts/t2b.py"))
+        self.ok("task", "done", "T2")  # a link outside its files is not handed in
+        self.assertTrue(os.access(os.path.join(self.d, "parts/core.py"), os.X_OK))
+        self.assertIn("return 77\n", self.get("parts/core.py"))
+
+    @unittest.skipIf(os.name == "nt", "links")
+    def test_a_link_is_not_a_result(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        os.symlink("__init__.py", os.path.join(self.d, ".bones/work/T1/parts/t1.py"))
+        self.no("is a link", "task", "done", "T1")
+
+    def test_what_status_says_about_a_bad_cut(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put("parts/core.py", self.BIG)
+        for i in range(8):
+            self.put(f"parts/more/{i}.py", "")
+        self.put(".bones/contract.json", self.cut(
+            card("T1", writes=["parts/core.py"]), card("T2", needs=["T1"], writes=["parts/core.py"]), card("T3", writes=["parts/more/**"])))
+        out = self.ok("status")
+        self.assertIn("T2 for T1: parts/core.py. If they change different places: shares instead", out)
+        self.assertIn("T3 may change parts/more/** (8 files): name the files", out)
+        self.assertIn("conflicts.json", out)
 
     def test_what_may_be_shared(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
@@ -1514,8 +1706,8 @@ class Tasks(Case):
         c["layers"].append(later)
         self.put(".bones/contract.json", c)
         out = self.ok("status")
-        self.assertIn("T4: it touches nothing that L2 makes", out)
-        self.assertNotIn("T3: it touches", out)
+        self.assertIn("T4: it reads nothing that L2 makes", out)
+        self.assertNotIn("T3: it reads", out)
         later["tasks"][1]["why_waits"] = "it measures the finished parts together"
         self.put(".bones/contract.json", c)
         self.assertNotIn("open:", self.ok("status"))
@@ -1524,7 +1716,8 @@ class Tasks(Case):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
         self.put(".bones/contract.json", self.cut(card("T1"), card("T2"), context_limit=200000))
         self.assertIn("Only the user can raise it", self.ok("status"))
-        self.assertIn("up to 300,000 tokens", self.ok("roles", "--context", "300000"))
+        self.no("the user's decision", "roles", "--context", "300000")
+        self.assertIn("up to 300,000 tokens", self.ok("roles", "--context", "300000", "--quote", "my models hold a million"))
         self.assertNotIn("open:", self.ok("status"))
 
     def test_one_more_file_without_a_new_plan(self):
@@ -1590,8 +1783,9 @@ class Tasks(Case):
         self.ok("task", "done", "T1")
         self.no("T1 has changed parts/shared.py", "task", "done", "T3")
         self.ok("task", "sync", "T3")
-        self.assertEqual(self.get(".bones/work/T3.theirs/parts/shared.py"), "A = 100\n")
-        self.no("your version is still the one from before", "task", "done", "T3")
+        self.assertIn("A = 100\n", self.get(".bones/work/T3/parts/shared.py"))
+        self.assertEqual(self.get(".bones/work/T3.mine/parts/shared.py"), "A = 1\nB = 2\n")
+        self.no("still has the markers", "task", "done", "T3")
         self.work("T3", "A = 100\nB = 2\n", "parts/shared.py")
         self.ok("task", "done", "T3")
 
@@ -1775,10 +1969,11 @@ class Tasks(Case):
         self.ok("task", "done", "T1")
 
     def test_kept_version_is_in_the_report(self):
-        self.go(card("T1"), card("T2"))
+        self.go(card("T1", writes=["parts/t1.py", "parts/t1.bin"]), card("T2"))
         self.ok("task", "start")
         self.work("T1")
-        self.put("parts/t1.py", "def value():\n    return 5\n")
+        self.work("T1", "\0mine", "parts/t1.bin")
+        self.put("parts/t1.bin", "\0five")
         self.no("meanwhile", "task", "done", "T1")
         self.ok("task", "sync", "T1")
         self.no("still the one from before", "task", "done", "T1")

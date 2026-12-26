@@ -1542,7 +1542,7 @@ class Tasks(Case):
         self.assertEqual(self.get("parts/t1.py"), "written by a check\n")
         bones.put_back(self.d, j, all_of_it=True)
         self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
-        self.assertEqual(self.get(".bones/evidence/T9-written-by-a-check/parts/t1.py"), "written by a check\n")
+        self.assertEqual(self.get(".bones/evidence/T9-written-meanwhile/parts/t1.py"), "written by a check\n")
 
     def test_plan_of_an_older_version_can_be_finished(self):
         self.go(card("T1"), card("T2", needs=["T1"]))
@@ -1685,6 +1685,86 @@ class Tasks(Case):
         self.assertIn("T3 may change parts/more/** (8 files): name the files", out)
         self.assertIn("conflicts.json", out)
 
+    def test_old_text_written_over_the_work_of_others(self):
+        """The worker goes on from what he remembers of the file, not from what a sync has brought into it."""
+        self.share()
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.edit("T1", "return 5\n", "return 500\n")
+        self.edit("T2", "return 30\n", "return 3000\n")
+        remembered = self.get(".bones/work/T2/parts/core.py")
+        self.ok("task", "done", "T1")
+        self.work("T2", "def value():\n    return 0\n")
+        out = self.no("fails in its own copy", "task", "done", "T2")
+        self.assertIn("read these files again", out)
+        self.assertIn("others_changed_these_files", self.ok("brief", "task", "T2"))
+        self.work("T2")
+        self.put(".bones/work/T2/parts/core.py", remembered.replace("return 31\n", "return 3100\n"))
+        self.no("which your version undoes, for example: 'return 500'", "task", "done", "T2")
+        self.put(".bones/work/T2/parts/core.py", remembered.replace("return 5\n", "return 500\n"))
+        self.ok("task", "done", "T2")
+        self.assertIn("return 500\n", self.get("parts/core.py"))
+        self.assertIn("return 3000\n", self.get("parts/core.py"))
+
+    def test_folders_that_are_never_handed_in(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.cut(card("T1", writes=["docs/.vscode/settings.json"]), card("T2")))
+        self.assertIn("a folder that is never handed in (.vscode)", self.ok("status"))
+
+    def test_unreadable_is_not_gone(self):
+        self.share()
+        self.work("T1")
+        old = bones.quick_hash
+
+        def held(path):
+            if path.replace(os.sep, "/").endswith("work/T1/parts/core.py"):
+                raise PermissionError(13, "held by another program")
+            return old(path)
+        bones.quick_hash = held
+        try:
+            self.no("cannot be read", "task", "done", "T1")
+        finally:
+            bones.quick_hash = old
+        self.ok("task", "done", "T1")
+        self.assertIn("return 39", self.get("parts/core.py"))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no program mark")
+    def test_marks_and_line_ends_survive_a_sync(self):
+        self.share()
+        for tid in ("T1", "T2", "T3"):
+            self.work(tid)
+        os.chmod(os.path.join(self.d, ".bones/work/T2/parts/core.py"), 0o755)
+        self.edit("T1", "return 5\n", "return 500\n")
+        self.ok("task", "done", "T1")
+        self.ok("task", "done", "T2")
+        self.assertTrue(os.access(os.path.join(self.d, "parts/core.py"), os.X_OK))
+        self.ok("task", "sync", "T3")
+        full = os.path.join(self.d, ".bones/work/T3/parts/core.py")
+        with open(full, "rb") as fh:
+            data = fh.read()
+        with open(full, "wb") as fh:
+            fh.write(data.replace(b"\n", b"\r\n"))
+        self.ok("task", "done", "T3")
+        with open(os.path.join(self.d, "parts/core.py"), "rb") as fh:
+            self.assertIn(b"return 500\r\n", fh.read())
+
+    def test_a_settled_conflict_stays_settled(self):
+        self.put("parts/x.bin", "\0base")
+        both = {"shares": ["parts/x.bin"]}
+        self.go(card("T1", **both), card("T2", **both), card("T3"))
+        self.ok("task", "start")
+        for tid in ("T1", "T2", "T3"):
+            self.work(tid)
+        for tid in ("T1", "T2"):
+            self.put(f".bones/work/{tid}/parts/x.bin", "\0" + tid)
+        self.ok("task", "done", "T1")
+        self.no("T1 has changed parts/x.bin", "task", "done", "T2")
+        self.ok("task", "sync", "T2")
+        self.no("still the one from before", "task", "done", "T2")
+        self.put(".bones/work/T2/parts/x.bin", "\0T1 and T2")
+        self.ok("task", "done", "T3")
+        self.ok("task", "done", "T2")
+
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))
         both = {"shares": ["parts/table.md"], "reads": ["parts/table.md"]}
@@ -1762,9 +1842,7 @@ class Tasks(Case):
         self.ok("task", "done", "T1")
         self.work("T2")
         self.put(".bones/work/T2/parts/extra.py", self.BIG.replace("return 30\n", "return 303\n"))
-        self.no("T1 has changed parts/extra.py", "task", "done", "T2")
-        self.ok("task", "sync", "T2")
-        self.ok("task", "done", "T2")
+        self.assertIn("Joined line by line with the work of others: parts/extra.py", self.ok("task", "done", "T2"))
         self.assertIn("return 33\n", self.get("parts/extra.py"))
         self.assertIn("return 303\n", self.get("parts/extra.py"))
         self.ok("check")
@@ -2495,6 +2573,20 @@ class Merge(unittest.TestCase):
             out, n = merge(base, mine, theirs)
             for line in {x for x in mine + theirs if x[:1] in b"mt"}:  # nothing new gets lost
                 self.assertIn(line, out)
+
+    def test_long_texts_of_few_different_lines(self):
+        import random
+        import time
+        rnd = random.Random(1)
+        base = [b"%d\n" % rnd.randint(0, 40) for _ in range(20000)]
+        mine, theirs = list(base), list(base)
+        for k in range(100, 20000, 500):
+            mine[k], theirs[k + 250] = b"mine %d\n" % k, b"theirs %d\n" % k
+        t0 = time.time()
+        out, n = bones.textmerge.merge(base, mine, theirs)
+        self.assertEqual((n, len(out)), (0, 20000))
+        self.assertEqual(sum(x.startswith((b"mine", b"theirs")) for x in out), 80)
+        self.assertLess(time.time() - t0, 20)
 
     def test_what_is_no_text(self):
         f = bones.textmerge.merge_bytes

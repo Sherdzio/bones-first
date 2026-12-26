@@ -29,6 +29,34 @@ def _anchors(a, b):
     return out[::-1]
 
 
+def _few_edits(a, b, most=1500):
+    """Equal runs for long texts of ever the same lines (Myers' algorithm). Too different: nothing is equal, so it is a conflict."""
+    ends, steps = {1: 0}, []
+    for d in range(min(len(a) + len(b), most) + 1):
+        steps.append(dict(ends))
+        for k in range(-d, d + 1, 2):
+            x = ends[k + 1] if k == -d or k != d and ends[k - 1] < ends[k + 1] else ends[k - 1] + 1
+            y = x - k
+            while x < len(a) and y < len(b) and a[x] == b[y]:
+                x, y = x + 1, y + 1
+            ends[k] = x
+            if x >= len(a) and y >= len(b):
+                out, x, y = [], len(a), len(b)
+                for e in range(d, -1, -1):
+                    v, k = steps[e], x - y
+                    p = k + 1 if k == -e or k != e and v[k - 1] < v[k + 1] else k - 1
+                    u = v[p]
+                    w = u - p
+                    s = u if p == k + 1 else u + 1  # after the edit, before the run of equal lines
+                    if e == 0:
+                        s = w = 0
+                    if x > s:
+                        out.append((s, s - k, x - s))
+                    x, y = u, w
+                return out[::-1]
+    return []
+
+
 def _blocks(a, b):
     """Equal runs of a and b as (start in a, start in b, length)."""
     out, todo = [], [(0, len(a), 0, len(b))]
@@ -57,8 +85,9 @@ def _blocks(a, b):
                 x, y = u + 1, v + 1
             todo.append((i + x, k, j + y, m))
         else:
-            eq = difflib.SequenceMatcher(None, a[i:k], b[j:m], autojunk=large).get_matching_blocks()
-            out += [(i + x.a, j + x.b, x.size) for x in eq if x.size]
+            eq = _few_edits(a[i:k], b[j:m]) if large else [
+                (x.a, x.b, x.size) for x in difflib.SequenceMatcher(None, a[i:k], b[j:m], autojunk=False).get_matching_blocks()]
+            out += [(i + x, j + y, n) for x, y, n in eq if n]
     return sorted(out)
 
 

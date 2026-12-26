@@ -173,6 +173,7 @@ def matches_everything(p):
     return p.strip("./*?") == "" or all(glob_re(p).match(x) for x in ("zq/xq/wq.zzz", "vq/uq.yy"))
 
 
+UNREADABLE = "unreadable"
 HASHES = {}  # within one run of the script: what a file held when it looked exactly like this
 
 
@@ -202,8 +203,17 @@ def manifest(root, ignore=()):
             rel = os.path.relpath(full, root).replace(os.sep, "/")
             if f.endswith((".pyc", ".pyo")) or os.path.islink(full) or matches(rel, ignore):
                 continue
-            with contextlib.suppress(OSError):
-                out[rel] = quick_hash(full)
+            for wait in (0.1, 0.4, None):
+                try:
+                    out[rel] = quick_hash(full)
+                except FileNotFoundError:
+                    pass
+                except OSError:  # perhaps another program holds it for a moment; not readable is not the same as gone
+                    if wait:
+                        time.sleep(wait)
+                        continue
+                    out[rel] = UNREADABLE
+                break
     return out
 
 
@@ -476,9 +486,9 @@ def replay(log):
         elif t == "task_start":
             old = x or {"fails": 0, "handovers": []}
             s["tasks"][d["task"]] = {**old, "layer": d["layer"], "state": "running", "base": d["base"], "since": e["n"],
-                                     "conflicts": {}}
+                                     "conflicts": {}, "brought": {}}
         elif t == "task_sync" and x:
-            x.update(base=d["base"], since=e["n"], conflicts={**x.get("conflicts", {}), **d.get("conflicts", {})})
+            x.update(base=d["base"], since=e["n"], brought=d.get("brought", {}), conflicts={**x.get("conflicts", {}), **d.get("conflicts", {})})
         elif t == "alone":
             s["alone"] = d["why"]
         elif t == "synced":
@@ -729,6 +739,8 @@ def task_problems(x, seen):
             e += [f"{tid}: shares {p!r}: write it as {plain(p)!r}" for p in t.get("shares", []) if p != plain(p)]
             e += [f"{tid}: {p!r} is in writes and in shares: a file others change too belongs only in shares"
                   for p in t.get("shares", []) if matches(p, t.get("writes", []))]
+            e += [f"{tid}: {p!r} lies in a folder that is never handed in ({', '.join(sorted(SKIP_DIRS & set(plain(p).split('/'))))})"
+                  for p in writes_of(t) if SKIP_DIRS & set(plain(p).split("/"))]
             e += [f"{tid}: pattern {p!r} matches everything" for p in t.get("writes", []) if matches_everything(p)]
             e += [f"{tid}: {p!r} is not a path inside the project" for p in writes_of(t)
                   if re.match(r"([A-Za-z]:|[/\\~])", p) or ".." in re.split(r"[/\\]", p)]
@@ -2688,6 +2700,34 @@ def flipped(root, tid):
     return out
 
 
+def other_ends(root, tid):
+    """Files in which the task changed nothing but the line ends."""
+    b, out = W(root, f"{tid}.base"), []
+    for d, _, fs in os.walk(b):
+        for f in fs:
+            old = os.path.join(d, f)
+            rel = os.path.relpath(old, b).replace(os.sep, "/")
+            new = os.path.join(W(root, tid), rel)
+            with contextlib.suppress(OSError):
+                if not os.path.islink(new) and os.path.getsize(old) != os.path.getsize(new) and file_hash(old) == file_hash(new):
+                    out.append(rel)
+    return out
+
+
+def their_lines(root, tid, f, old, merged):
+    """What a sync brought into a file of the task: lines that came and lines that went, as far as they can be told apart."""
+    def lines(x):
+        if not x:
+            return set()
+        with open(x, "rb") as fh:
+            data = fh.read()
+        data = re.sub(rb"(?ms)^<<<<<<< yours \([^\n]*\n.*?^>>>>>>> [^\n]*(\n|\Z)", b"", data)  # still to be settled
+        return {y.strip() for y in data.splitlines() if len(y.strip()) > 2}
+    was, here, now, mine = lines(old), lines(os.path.join(root, f)), lines(merged), lines(os.path.join(W(root, tid), f))
+    came, gone = (here - was) & now, (was - here) - now - (mine - was)
+    return {k: sorted(x.decode("utf-8", "replace") for x in v)[:400] for k, v in (("came", came), ("gone", gone))}
+
+
 def links_in(top):
     out = set()
     for base, dirs, files in os.walk(top):
@@ -2721,7 +2761,9 @@ def put_back(root, j, all_of_it=False):
     if all_of_it:
         for f in foreign:
             if now[f] is not None:
-                put_file(root, os.path.join(root, f), P(root, "evidence", f"{j['task']}-written-by-a-check", f))
+                put_file(root, os.path.join(root, f), P(root, "evidence", f"{j['task']}-written-meanwhile", f))
+                print(f"{f} was changed in the project during the merge, by a check or by hand. It is as before the merge again; "
+                      f"what was written is in {P(root, 'evidence', j['task'] + '-written-meanwhile', f)}")
     else:
         kept = foreign
     for f in j["was"]:
@@ -2911,7 +2953,10 @@ def finish_task(root, tid, kept=""):
     ws, ign = W(root, tid), c.get("ignore", [])
     now = manifest(ws, ign)
     chmod = [f for f in flipped(root, tid) if f in now]
-    mine = sorted({*changed(base, now), *chmod})
+    mine = sorted({*changed(base, now), *chmod, *other_ends(root, tid)})
+    dark = [f for f in mine if now.get(f) == UNREADABLE]
+    if dark:
+        raise Stop([f"{f} in the copy cannot be read" for f in dark], "close the program that holds it, or repair its rights")
     links = [f for f in sorted(links_in(ws) - links_in(root)) if f in base or matches(f, writes_of(t, s))]
     if links:
         raise Stop([f"{f} is a link: a task hands in plain files" for f in links[:12]], "put the file itself there, or ask the lead")
@@ -2934,6 +2979,20 @@ def finish_task(root, tid, kept=""):
     left = [f for f in mine if markers(tid, os.path.join(ws, f))]
     if left:
         raise Stop([f"{f} still has the markers of the merge" for f in left], "settle these places, then hand in again")
+    lost = {}
+    for f, d in x.get("brought", {}).items():
+        full = os.path.join(ws, f)
+        if f in mine and os.path.isfile(full) and len(kept.strip()) < 15:
+            with open(full, "rb") as fh:
+                have = {y.strip().decode("utf-8", "replace") for y in fh.read().splitlines()}
+            gone = [y for y in d["came"] if y not in have] + [y for y in d["gone"] if y in have]
+            if gone:
+                lost[f] = gone
+    if lost:
+        raise Stop([f"{f}: the last sync brought changes of others which your version undoes, for example: {v[0][:120]!r}"
+                    + (f" and {len(v) - 1} more" if len(v) > 1 else "") for f, v in lost.items()],
+                   f"read the file in your copy again and keep their work; if it has to go: bones.py task done {tid} "
+                   "--kept \"why their change is not needed\"")
     open_ = waiting_for(s, tid)
     if open_:
         raise Stop([f"message {m['n']} ({m['type']} from {m['from']}) has no answer: {m['text']}" for m in open_],
@@ -2952,14 +3011,15 @@ def finish_task(root, tid, kept=""):
     news = news_for(root, s, c, tid, mine)
     if news:
         ask_sync(news)
-    taken = []
+    taken, told = [], []
     if any(m["n"] > x["since"] and m["task"] != tid for m in s["merges"]):  # nothing to look at: take it over, prove the whole here
-        taken = [y.split()[1].strip(":,") for y in sync_task(root, tid) if y.startswith("  joined ")]
+        told, taken = sync_task(root, tid)
+        settled = x.get("conflicts", {})
         s, c, lid, t, x, base = running_task(root, tid)
         now = manifest(ws, ign)
         chmod = [f for f in flipped(root, tid) if f in now]
-        mine = sorted({*changed(base, now), *chmod})
-        left = [f for f in mine if markers(tid, os.path.join(ws, f)) or f in x.get("conflicts", {})]
+        mine = sorted({*changed(base, now), *chmod, *other_ends(root, tid)})
+        left = [f for f in mine if markers(tid, os.path.join(ws, f)) or x.get("conflicts", {}).get(f) != settled.get(f)]
         if left:
             raise Stop([f"{f} was changed by another task at the same places meanwhile" for f in left],
                        "settle it in your copy, then hand in again")
@@ -2969,7 +3029,9 @@ def finish_task(root, tid, kept=""):
     took = time.time() - t0
     slow = took > SLOW
     if not r["ok"]:
-        fail_task(root, tid, lid, [f"the check of {tid} fails in its own copy: {tail_of(r)}"])
+        fail_task(root, tid, lid, [f"the check of {tid} fails in its own copy: {tail_of(r)}"] + (
+            ["before the check your copy was brought up to date, so read these files again before you edit them:\n" + "\n".join(told[:30])]
+            if told and taken else []))
     with merging(root):
         s, c, lid, t, x, base = running_task(root, tid)
         now = manifest(ws, ign)
@@ -2986,7 +3048,7 @@ def finish_task(root, tid, kept=""):
         if news:
             ask_sync(news)
         # true without this work? Then it proves nothing. A slow check is not tested for that, and the report says so
-        weak = False if before else None if slow else prove(t, root)["ok"]
+        weak = x.get("weak") if before else None if slow else prove(t, root)["ok"]
         main = manifest(root, ign)
         clash, joined = [], {}
         for f in mine:
@@ -3064,8 +3126,8 @@ def finish_task(root, tid, kept=""):
                     open_points = section(inner, "Not proven") + section(inner, "Noticed, not changed")
                     open_points = [y for y in open_points if not y.startswith("nothing: every criterion")]
                 record(root, "task_done", task=tid, layer=lid, files=mine, weak=weak, open=open_points,
-                       shared=[f for f in mine if f in t.get("shares", [])],
-                       kept=kept if same else None, replaces=t.get("replaces", []), card=card_digest(t), alone=alone,
+                       shared=[f for f in mine if f in t.get("shares", []) or any(f in y.get("allowed", []) for y in s["tasks"].values())],
+                       kept=kept if kept.strip() else None, replaces=t.get("replaces", []), card=card_digest(t), alone=alone,
                        hashes={f: h for f, h in j["new"].items() if h})
         finally:  # the log decides, also when a signal came right after the entry
             if not was_merged(root, j):
@@ -3078,6 +3140,17 @@ def finish_task(root, tid, kept=""):
             else:
                 shutil.rmtree(P(root, "versions"), ignore_errors=True)
             close_journal(root, j)
+        if not bad:
+            last = manifest(ws, ign)
+            if last != now:  # somebody went on writing in the copy while it was handed in
+                n = next(i for i in range(1, 10_000) if not os.path.exists(W(root, f"{tid}.old{i}")))
+                with contextlib.suppress(OSError):
+                    shutil.copytree(ws, W(root, f"{tid}.old{n}"), symlinks=True)
+                    print(f"{', '.join(changed(now, last)[:8])} changed in the copy while it was handed in; that is not in the "
+                          f"project. The copy is kept in {W(root, f'{tid}.old{n}')}")
+            drop_copy(root, tid)
+            with contextlib.suppress(OSError):  # the shell of the worker still stands here; without a folder its next command fails
+                os.mkdir(W(root, tid))
         if bad:  # whose fault is it? Without the merge the same check has to pass
             card = {k["id"]: k for k in ts}
             broken = [k for k in bad if k != tid and not prove(card[k], root)["ok"]]
@@ -3091,9 +3164,6 @@ def finish_task(root, tid, kept=""):
                                    for k, why in bad.items()] +
                   [f"the merge was undone. bones.py task sync {tid} brings the work of the others into your copy, so that you "
                    "can see the failure"])
-    drop_copy(root, tid)
-    with contextlib.suppress(OSError):  # the shell of the worker still stands here; without a folder its next command fails
-        os.mkdir(W(root, tid))
     s, c = load_tasks(root)
     ready = ready_tasks(s, c)[0]
     return [f"{tid} is done and merged: {len(mine)} file(s)."
@@ -3113,7 +3183,12 @@ def sync_task(root, tid):
         raise Stop([f"{f} still has the markers of the last sync" for f in left], "settle these places first, then sync again")
     with merging(root):
         main, now = manifest(root, ign), manifest(ws, ign)
-        mine, lines, both, fresh = changed(base, now), [], {}, {}
+        mine, lines, both, fresh, joined = changed(base, now), [], {}, {}, []
+        own = {f: runs(os.path.join(ws, f)) for f in flipped(root, tid)}
+        brought = dict(x.get("brought", {}))
+        dark = [f for f in changed(base, main) if main.get(f) == UNREADABLE]
+        if dark:
+            raise Stop([f"{f} in the project cannot be read now" for f in dark], f"bones.py task sync {tid}, a little later")
         old = {f: h for f, h in x.get("conflicts", {}).items() if now.get(f) == h}  # seen, but not settled yet
         for f in sorted(changed(base, main), key=lambda f: f in main):  # first what goes away: a folder may become a file
             src, dst = os.path.join(root, f), os.path.join(ws, f)
@@ -3122,7 +3197,8 @@ def sync_task(root, tid):
             elif f not in mine and f in main:
                 if os.path.isdir(dst) or any(os.path.isfile(os.path.join(ws, *f.split("/")[:k])) for k in range(1, f.count("/") + 1)):
                     raise Stop([f"in the project {f} is now a file, in your copy a folder, or the other way round"],
-                               f"bones.py task handover {tid} --note \"...\"; the lead decides which one stays")
+                               f"not needed any more? delete yours in the copy and sync again. Otherwise bones.py task handover {tid} "
+                               "--note \"...\": the lead decides which one stays")
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 put_file(root, src, dst)
                 lines.append(f"  new version of {f}")
@@ -3137,7 +3213,11 @@ def sync_task(root, tid):
             else:
                 got = merge_file(root, tid, f, base.get(f)) if f not in old else None
                 if got:
-                    prog = runs(dst) if f in flipped(root, tid) else runs(src)
+                    news = their_lines(root, tid, f, base.get(f) and origin(root, tid, f, base.get(f)), got[0])
+                    old_news = brought.get(f, {"came": [], "gone": []})
+                    brought[f] = {k: sorted({*news[k], *old_news[k]} - {*news["gone" if k == "came" else "came"]})[:400] for k in news}
+                    joined.append(f)
+                    prog = own.get(f, runs(src))
                     put_file(root, dst, W(root, f"{tid}.mine", f))
                     put_file(root, got[0], dst)
                     set_runs(dst, prog)
@@ -3153,15 +3233,16 @@ def sync_task(root, tid):
                                                         "matters" if f in main else "it is gone in the project"))
         if fresh and os.path.isfile(P(ws, "log.jsonl")):
             record(ws, "synced", files=fresh)
-        own = flipped(root, tid)
+        for f, prog in own.items():
+            set_runs(os.path.join(ws, f), prog)
         for f in now:
             if f in main and f not in own and runs(os.path.join(root, f)) != runs(os.path.join(ws, f)):
                 set_runs(os.path.join(ws, f), runs(os.path.join(root, f)))
                 set_runs(W(root, f"{tid}.base", f), runs(os.path.join(root, f)))
         write_json(W(root, f"{tid}.{digest(main)}.json"), main)
-        record(root, "task_sync", task=tid, base=digest(main), conflicts=both)
+        record(root, "task_sync", task=tid, base=digest(main), conflicts=both, brought=brought)
         keep_base(root, tid, [f for f in changed(base, main) if f in main and matches(f, writes_of(t, s))], root)
-    return lines or ["  nothing new"]
+    return lines or ["  nothing new"], joined
 
 
 def cmd_tasks(a, root):
@@ -3202,7 +3283,7 @@ def cmd_task(a, root):
     if a.do == "done":
         print("\n".join(finish_task(root, tid, a.kept)))
     elif a.do == "sync":
-        print("\n".join([f"Brought into the copy of {tid}:", *sync_task(root, tid)]))
+        print("\n".join([f"Brought into the copy of {tid}:", *sync_task(root, tid)[0]]))
         print(f"NEXT: see what this means for your work, then bones.py task done {tid}")
     elif a.do == "handover":
         running_task(root, tid)
@@ -3240,7 +3321,7 @@ def allow_files(root, s, c, a):
     if s["tasks"].get(tid, {}).get("state") != "running":
         raise Stop([f"{tid} is not running"], "bones.py tasks")
     bad = [f for f in files if re.search(r"[*?]|/$", f) or not inside(root, f) or not matches(f, c["in_scope"])
-           or os.path.isdir(os.path.join(root, f))]
+           or os.path.isdir(os.path.join(root, f)) or SKIP_DIRS & set(f.split("/"))]
     if bad:
         raise Stop([f"{f}: only single files inside in_scope" for f in bad], "for more, change the cards and amend")
     fixed = [f for f in files if matches(f, c.get("prepared", []))]
@@ -3302,6 +3383,7 @@ def task_brief(root, tid):
               for m in s["msgs"] if tid in m["replies"]]
     news = [{"from": m["from"], "text": m["text"]} for m in s["msgs"] if tid in m.get("fyi", [])]
     for k, v in (("messages_to_answer", msgs), ("others_take_for_granted", news), ("messages_already_answered", agreed), ("answers_to_you", answers), ("proven_causes_of_earlier_failures", causes),
+                 ("others_changed_these_files_since_you_started", sorted(x.get("brought", {}))),
                  ("what_failed_last", x.get("why")), ("left_by_the_agent_before_you", x.get("handovers"))):
         if v:
             data[k] = v

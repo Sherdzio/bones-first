@@ -17,7 +17,7 @@ The user writes a vision. Understanding it, splitting the work, starting agents 
 | Who cuts? | The lead proposes, the script calculates, the critic attacks | Meaning needs a model; collisions, waves and sizes are arithmetic |
 | When? | While planning. The cut is part of the contract, reviewed and frozen with it | Nobody has to ask for it, and it cannot change unnoticed |
 | When must work be split? | `2000 + bytes read / 4 x 2.5` tokens is more than `context_limit` (100,000) | An agent needs room for attempts, not only for reading. The numbers are starting values |
-| When may two tasks run together? | Neither writes what the other reads or writes (Bernstein's conditions) and neither needs the other | Can be decided from the cards |
+| When may two tasks run together? | Neither writes what the other reads or writes (Bernstein's conditions; files in `shares` are joined line by line) and neither needs the other | Can be decided from the cards |
 | Shared things that are not files | `uses`: never two at the same time | One database, one port |
 | Where does a worker work? | In its own copy: `.bones/work/ID` | Works without git and for any kind of file |
 | How do results come together? | One at a time. The work of others is brought in, the own check runs in the copy, then the quick checks of finished tasks in the real project. If one fails, the merge is undone. The layer check runs all of them | "Works alone, fails together" is caught at the merge that caused it |

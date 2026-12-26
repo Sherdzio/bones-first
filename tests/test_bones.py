@@ -1874,6 +1874,139 @@ class Tasks(Case):
         self.ok("task", "done", "T3")
         self.ok("task", "done", "T2")
 
+    def test_one_of_several_neighbours_breaks(self):
+        """Checks side by side: only a pass counts, and one failure among many is enough."""
+        self.go(card("T1", check=self.py("import parts.t1, os; assert not os.path.exists('parts/t4.py')")),
+                *[card(f"T{i}") for i in (2, 3, 4)])
+        self.ok("task", "start")
+        for i in range(1, 5):
+            self.work(f"T{i}")
+        for i in (1, 2, 3):
+            self.ok("task", "done", f"T{i}")
+        self.no("works alone, fails together: the check of T1", "task", "done", "T4")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "parts/t4.py")))
+        self.assertEqual(bones.run_together([{"id": "A", "check": self.py("assert False")}, {"id": "B", "check": self.py("pass")}],
+                                            self.d).keys(), {"B"})
+
+    def test_what_uses_one_thing_never_runs_together(self):
+        mark = os.path.join(self.d, "in-use")
+        code = self.py(f"import os, time; p={mark!r}; assert not os.path.exists(p); open(p,'w').close(); time.sleep(0.4); os.remove(p)")
+        cards = [{"id": f"C{i}", "check": code, "uses": ["database"]} for i in range(4)]
+        self.start()
+        self.assertEqual(len(bones.run_together(cards, self.d)), 4)
+
+    def test_a_resource_in_use_is_left_alone(self):
+        self.go(card("T1", uses=["database"]), card("T2"), card("T3", uses=["database"]))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.ok("task", "start", "T3")
+        self.work("T2")
+        self.assertIn("1 other check(s) wait", self.ok("task", "done", "T2"))
+
+    def test_slow_neighbours_do_not_hold_up_a_merge(self):
+        self.go(card("T1", check=self.py("import time, os; time.sleep(2.5); assert os.path.exists('parts/t1.py')")), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.assertGreater(bones.load(self.d)[0]["tasks"]["T1"]["took"], 2)
+        self.work("T2")
+        self.assertIn("1 other check(s) wait", self.ok("task", "done", "T2"))
+
+    def test_proof_with_everything_merged_so_far(self):
+        """T2 is right alone and wrong with T1. Its own check says so, in the copy, before any merge."""
+        self.go(card("T1"), card("T2", check=self.py("import parts.t2, os; assert not os.path.exists('parts/t1.py')")))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.ok("task", "done", "T1")
+        self.no("the check of T2 fails in its own copy", "task", "done", "T2")
+        self.assertTrue(os.path.exists(os.path.join(self.d, ".bones/work/T2/parts/t1.py")))
+
+    def test_conflict_that_appears_during_the_merge(self):
+        """Another task changes the same line while the check of this one runs."""
+        self.share()
+        for tid, v in (("T1", "one"), ("T2", "two")):
+            self.work(tid)
+            self.edit(tid, "return 5\n", f"return '{v}'\n")
+        old, first = bones.prove, []
+
+        def slow_check(k, root, keep_in=None):
+            if k["id"] == "T2" and not first:
+                first.append(1)
+                self.ok("task", "done", "T1")
+            return old(k, root, keep_in)
+        bones.prove = slow_check
+        try:
+            self.no("was changed in the project meanwhile", "task", "done", "T2")
+        finally:
+            bones.prove = old
+        got = self.get("parts/core.py")
+        self.assertIn("'one'", got)
+        self.assertNotIn("<<<<", got)
+
+    def test_moved_task_counts_in_its_new_layer(self):
+        self.go(card("T1"), card("T2"), card("T3"))
+        self.ok("task", "start")
+        self.ok("task", "allow", "T3", "parts/more.py", "--why", "it needs a second file")
+        c = json.loads(self.get(".bones/contract.json"))
+        t3 = c["layers"][1]["tasks"].pop()
+        c["layers"].append({"id": "L3", "scale": 4, "name": "Later", "tasks": [
+            {**t3, "gives": "value() in parts/t3.py returns a whole number", "why_waits": "it looks at the finished parts"},
+            card("T4", why_waits="it looks at the finished parts")],
+            "criteria": [{"id": "L3.1", "text": "the later parts still work", "check": self.py("import parts.t3")}]})
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "the third part rests on the others")
+        self.ok("critic", self.review(pairs=[{"tasks": x, "hidden_link": "both return whole numbers, settled"}
+                                             for x in (["T1", "T2"], ["T3", "T4"])]))
+        self.ok("lock")
+        x = bones.load(self.d)[0]["tasks"]["T3"]
+        self.assertEqual((x["layer"], x["allowed"], x["state"]), ("L3", ["parts/more.py"], "open"))
+
+    def test_the_longest_chain_goes_first(self):
+        self.go(card("T1"), card("T2"), card("T3", needs=["T2"]), max_parallel=1)
+        self.assertIn("task start T2", self.ok("status"))
+
+    def test_an_editor_leaves_its_traces(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        for rel in (".DS_Store", "parts/Thumbs.db", ".bones/work/T1/.DS_Store"):
+            self.put(rel, "x")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.work("T2")
+        self.ok("task", "done", "T2")
+        self.ok("check")
+
+    def test_the_prompt_names_the_interpreter_at_work(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for x in ("python", "python3", "python.exe", "python3.exe"):
+            with open(os.path.join(d, x), "w") as fh:
+                fh.write("another one")
+            os.chmod(os.path.join(d, x), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = d + os.pathsep + old
+        try:
+            self.assertIn(sys.executable, bones.python_name())
+        finally:
+            os.environ["PATH"] = old
+
+    def test_a_path_too_long_to_copy_is_said(self):
+        self.go(card("T1"), card("T2"))
+        old = bones.shutil.copy2
+
+        def limited(a, b, **k):
+            if a.endswith("app.py"):
+                raise FileNotFoundError(2, "path too long")
+            return old(a, b, **k)
+        bones.shutil.copy2 = limited
+        try:
+            self.no("the path is too long", "task", "start", "T1")
+        finally:
+            bones.shutil.copy2 = old
+        self.assertEqual(self.state("T1"), "open")
+
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))
         both = {"shares": ["parts/table.md"], "reads": ["parts/table.md"]}

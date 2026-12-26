@@ -20,7 +20,7 @@ The user writes a vision. Understanding it, splitting the work, starting agents 
 | When may two tasks run together? | Neither writes what the other reads or writes (Bernstein's conditions) and neither needs the other | Can be decided from the cards |
 | Shared things that are not files | `uses`: never two at the same time | One database, one port |
 | Where does a worker work? | In its own copy: `.bones/work/ID` | Works without git and for any kind of file |
-| How do results come together? | One at a time. Own check, then every finished check of the layer, in the real project. If one fails, the merge is undone | "Works alone, fails together" is caught at the merge that caused it |
+| How do results come together? | One at a time. The work of others is brought in, the own check runs in the copy, then the quick checks of finished tasks in the real project. If one fails, the merge is undone. The layer check runs all of them | "Works alone, fails together" is caught at the merge that caused it |
 | How do agents talk? | A board with four kinds of messages. An answer is compulsory before a task can be done | Open chat fills up with vague messages; a precise note about a change helps |
 | Hidden dependencies | Every card lists assumptions, the critic compares them. At the end the script looks whether the work mentions a file someone else has changed since | Not complete: that is why the merge test exists |
 | A task that is still too large | `own_lead`: the worker opens its own bones-first task in its copy | The same rules on every level, no second mechanism |
@@ -34,5 +34,5 @@ The user writes a vision. Understanding it, splitting the work, starting agents 
 - An error in the first layers is copied into every task.
 - An assumption nobody is aware of is found by a check of the whole, or not at all.
 - Reading is declared, not observed. A card can forget a file.
-- Merges run one after another. Repeating every finished check at each merge would grow with the square of the number of tasks, so it stops after 60 seconds per merge; the layer check runs them all.
+- Merges run one after another. Repeating every finished check at each merge would grow with the square of the number of tasks, so only quick ones are repeated, for a few seconds; the layer check runs them all.
 - Token use is estimated from file sizes, because tools do not report it in one common way. The script does not learn from earlier runs.

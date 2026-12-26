@@ -20,7 +20,7 @@ A command reads the brief from **standard input**, runs in the project folder wi
 
 ## The file
 
-The choice is kept in `~/.bones-first/roles.json` (or the file named in `BONES_ROLES`). It belongs to the user, not to the project: a project cannot bring its own commands. Two more fields can be added there by hand:
+The choice is kept in `~/.bones-first/roles.json` (or the file named in `BONES_ROLES`). It belongs to the user, not to the project: a project cannot bring its own commands. `context` and `context_quote` hold the limit for one agent and the user's words for it. Two more fields can be added there by hand:
 
 | Field | Meaning |
 |---|---|

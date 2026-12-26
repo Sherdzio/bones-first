@@ -26,7 +26,7 @@ It works for code, reports, research, planning, operations. It works with **any 
 |---|---|
 | Takes a rough request literally | It first writes down what you really want and what an expert would add. Your own words stay in the log, and the critic compares the plan with them |
 | One agent for a job that is far too large | The script estimates the size and refuses. The work is cut into tasks, and the ones that do not wait for each other run at the same time |
-| Parallel agents overwrite each other | Every pair of tasks is checked for collisions before the start. Each worker has its own copy; a merge that breaks something is undone |
+| Parallel agents overwrite each other | Every pair of tasks is checked for collisions before the start. Each worker has its own copy; a merge that breaks a quick check is undone, slow checks run again with the whole layer |
 | Details before the foundation | Five layers, from the whole to the details. The next one opens only when the one below is proven |
 | Later work silently breaks earlier work | Every check runs all lower layers again. A broken layer opens again, with everything above it |
 | "Done!" without evidence | Each criterion needs a command that passes, or a verdict by someone else with evidence |
@@ -89,7 +89,7 @@ L2: 20 tasks, up to 10 at the same time, in 2 wave(s): T1 T2 T3 ... T10 | U1 U2 
   longest chain: T1 -> U1 (more agents cannot make it shorter)
 ```
 
-A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering. [How to cut](references/split.md), [design](docs/design-2.0.md)
+A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering those meant for him. [How to cut](references/split.md), [design](docs/design-2.0.md)
 
 ## Your models, your choice
 

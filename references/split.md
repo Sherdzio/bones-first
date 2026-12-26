@@ -48,7 +48,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 The script checks every pair:
 
-- neither changes a file the other reads or changes (files in `shares` of both are the exception),
+- neither changes a file the other reads or changes. The exception are files in `shares`: several may share one, and others may read it; whoever only reads it has to look at the new version before handing in,
 - neither waits for the other,
 - they do not need the same thing in `uses` (such pairs simply take turns).
 
@@ -68,7 +68,7 @@ bones.py wait                  returns when a worker asks something, hands in, o
 bones.py tasks                 who is ready, running, done
 ```
 
-Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the finished checks in the project, as many as fit into ten seconds. If one fails, the merge is undone. Checks that take longer than five seconds are not repeated while others wait. `bones.py check` always runs all of them, side by side: they must not write into the project.
+Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only. `bones.py check` always runs all of them in the project, side by side: they must not write into the project.
 
 Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
 
@@ -84,6 +84,8 @@ Read the results, not the way there. As lead you answer questions, decide what c
 | A worker is gone or full | `bones.py tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
 | Everything is done, but the layer fails | Find the part at fault, `task again`. A few lines you may repair yourself in the project |
 
+With more than eight open tasks, an `assumption` has to be answered only by the tasks it is linked to; the others can read it.
+
 A worker should do one task and end. Pieces so small that they take minutes: put them into one card.
 
-The copy leaves out the git folder and links installed packages (`node_modules`, `.venv`). Symbolic links and a changed "executable" bit are not merged; do those yourself.
+The copy leaves out the git folder and links installed packages (`node_modules`, `.venv`). Symbolic links are refused at the hand-in; make those yourself. An "executable" mark is merged. What file managers and editors write (`.DS_Store`, `.vscode`) never counts.

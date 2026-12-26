@@ -1281,6 +1281,22 @@ class Tasks(Case):
         self.assertEqual((self.state("T1"), self.state("T2")), ("done", "open"))
         self.assertIn("is kept in", self.ok("task", "start", "T2"))
 
+    def test_accepted_by_the_user_stays_accepted(self):
+        log = [("init", {"worker": "w", "baseline": "b"}),
+               ("lock", {"contract": "c", "order": ["A", "B"], "defs": {"A": 1, "B": 2}, "prepared": {}}), ("close", {"layer": "A"})]
+        log += [("check", {"layer": "B", "ok": False, "counts": True, "results": []})] * 3
+        log += [("diagnose", {"layer": "B", "layer_at_fault": "B"}), *[log[-1]] * 3] * 3
+        log += [("decide", {"choice": "accept", "quote": "fine for me"}), ("reopen", {"layer": "A", "counts": False, "why": "stale"})]
+        s = bones.replay([{"type": t, "data": d, "n": i} for i, (t, d) in enumerate(log)])
+        self.assertEqual((sorted(s["closed"]), bones.current(s)), (["B"], "A"))
+
+    def test_a_stuck_inner_lead_is_told_to_ask(self):
+        self.go(card("T1", own_lead=True, writes=["parts/t1.py", "parts/note.md"]), card("T2"))
+        self.ok("task", "start")
+        out = bones.for_the_user(os.path.join(self.d, ".bones/work/T1"), "bones.py decide")
+        self.assertIn("tell T1 blocked", out)
+        self.assertEqual(bones.for_the_user(self.d, "bones.py decide"), "bones.py decide")
+
     def inner_task(self, small=False):
         """A finished bones-first task inside the copy of T1. Returns a Case that works there."""
         x = Tasks("test_limit_of_workers")
@@ -1392,6 +1408,99 @@ class Tasks(Case):
         self.ok("critic", self.review(pairs=[{"tasks": list(x), "hidden_link": "both return whole numbers, settled"}
                                              for x in (pairs or [("T1", "T2")])]))
         self.ok("lock")
+
+    def fail_three_times(self, *cards):
+        self.go(card("T1"), card("T2", check=self.py("assert False")), *cards)
+        self.ok("task", "start")
+        self.work("T2")
+        for _ in range(3):
+            self.no("fails in its own copy", "task", "done", "T2")
+
+    def test_a_new_name_does_not_end_the_search(self):
+        self.fail_three_times()
+        self.amend(lambda ts: ts[1].update(id="T2b"), pairs=[("T1", "T2b")])
+        self.assertEqual(bones.load(self.d)[0]["diagnose"], "L2")
+
+    def test_correcting_task_leaves_the_plan(self):
+        self.go(card("T1"), card("T2"), card("U1", needs=["T1"], writes=["parts/t1.py"], replaces=["T1"],
+                                              check=self.py("import parts.t1 as p; assert p.value() == 2")))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+            self.ok("task", "done", tid)
+        self.ok("task", "start")
+        self.work("U1", "def value():\n    return 2\n", "parts/t1.py")
+        self.ok("task", "done", "U1")
+        self.amend(lambda ts: ts.pop())
+        self.assertEqual(bones.load(self.d)[0]["retired"], {})
+        self.ok("task", "again", "T1", "--why", "its own check counts again")
+
+    def test_cards_of_an_older_version_with_a_note(self):
+        self.go(card("T1", note="written by 2.0.0"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        old, bones.card_digest = bones.card_digest, bones.digest  # how 2.0.0 counted
+        try:
+            with open(os.path.join(self.d, ".bones/log.jsonl"), encoding="utf-8") as fh:
+                log = [json.loads(x) for x in fh]
+            prev = "0" * 16
+            t1 = json.loads(self.get(".bones/contract.json"))["layers"][1]["tasks"][0]
+            for e in log:
+                if e["type"] == "lock":
+                    e["data"]["tasks"]["T1"] = bones.digest(t1)
+                if e["type"] == "task_done":
+                    e["data"]["card"] = bones.digest(t1)
+                e["prev"] = prev
+                e["hash"] = prev = bones.entry_hash(e)
+            self.put(".bones/log.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in log))
+        finally:
+            bones.card_digest = old
+        self.amend(lambda ts: ts[1].update(gives="value() in parts/t2.py returns a whole number, never zero"))
+        self.assertEqual((self.state("T1"), self.state("T2")), ("done", "open"))
+
+    def test_a_repaired_check_file_needs_no_dummy_edit(self):
+        self.go(card("T1"), card("T2"))
+        self.put("parts/__init__.py", "FIXED = 1\n")
+        self.ok("amend", "--reason", "the prepared file had a mistake in it")
+        self.assertIn("brief critic", self.ok("status"))
+        self.ok("critic", self.review(pairs=[{"tasks": ["T1", "T2"], "hidden_link": "both use whole numbers, settled in app.py"}]))
+        self.ok("lock")
+        self.assertIn("task start", self.ok("status"))
+
+    def test_done_is_not_said_after_a_change(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+            self.ok("task", "done", tid)
+        self.ok("check")
+        self.ok("finish")
+        self.put("parts/t1.py", "def value():\n    return 77\n")
+        self.assertIn("files were changed since then", self.ok("status"))
+
+    def test_moved_task_that_deleted_a_file(self):
+        self.put("parts/old.py", "")
+        self.go(card("T1"), card("T2", writes=["parts/t2.py", "parts/old.py"]), card("T3"))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        os.remove(os.path.join(self.d, ".bones/work/T2/parts/old.py"))
+        for tid in ("T1", "T2"):
+            self.ok("task", "done", tid)
+        c = json.loads(self.get(".bones/contract.json"))
+        t2 = c["layers"][1]["tasks"].pop(1)
+        c["layers"].append({"id": "L3", "scale": 4, "name": "Later", "tasks": [
+            {**t2, "why_waits": "it cleans up what the others left"}, card("T4", why_waits="it looks at the finished parts")],
+            "criteria": [{"id": "L3.1", "text": "the cleaned parts still work", "check": self.py("import parts.t2")}]})
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "cleaning up belongs to the end")
+        self.ok("critic", self.review(pairs=[{"tasks": x, "hidden_link": "both return whole numbers, settled"}
+                                             for x in (["T1", "T3"], ["T2", "T4"])]))
+        self.ok("lock")
+        self.work("T3")
+        self.ok("task", "done", "T3")
+        self.ok("check")
 
     def test_finished_task_whose_card_was_reworded(self):
         self.go(card("T1"), card("T2"))
@@ -2316,6 +2425,32 @@ print('five lines', tid)
         self.assertLess(max(x[0] for x in t), min(x[1] for x in t), "they did not overlap")
         self.assertGreater(self.times("T6")[0], max(self.times("T1")[1], self.times("T2")[1]))
         self.ok("check")
+
+    def test_worker_that_never_hands_in_reaches_the_lead(self):
+        body = self.BODY.replace("time.sleep(1)", "").replace("open('parts/'", "open('app.py', 'a').write('#') if tid == 'T1' else open('parts/'").replace(
+            ".write('def value", ".write('def value")
+        self.spawn(body, card("T1"), card("T2"))
+        self.no("T1 is not done", "spawn")
+        self.assertEqual(self.state("T2"), "done")
+        self.assertEqual(bones.load(self.d)[0]["tasks"]["T1"]["fails"], 1)
+        self.assertIn("NEXT: answer the messages to you", self.ok("status"))
+        self.no("6 turns without an accepted", "spawn")
+
+    def test_new_card_waits_for_the_worker_of_the_old_one(self):
+        import threading
+        import time
+        body = self.BODY.replace("time.sleep(1)", "time.sleep(6 if tid == 'T2' else 1.5)\nopen(os.environ['TRACE'] + '/starts', 'a').write(f'{tid} {start} {time.time()}\\n')")
+        self.spawn(body, card("T1"), card("T2"))
+        t = threading.Timer(1, lambda: self.amend(lambda ts: ts[1].update(gives="value() in parts/t2.py, a whole number")))
+        t.start()
+        time.sleep(0)
+        rc, out = self.b("spawn")
+        t.join()
+        with open(os.path.join(self.trace, "starts")) as fh:
+            runs = sorted((float(x.split()[1]), float(x.split()[2])) for x in fh if x.startswith("T2"))
+        for a, b in zip(runs, runs[1:]):  # noqa: B905
+            self.assertGreaterEqual(b[0], a[1] - 0.2, "two workers in one copy")
+        self.assertEqual(self.state("T2"), "done", out)
 
     def test_worker_repairs_with_the_reason(self):
         body = self.BODY.replace("return 1", "return ' + ('1' if 'Not accepted yet' in brief else '-1') + '")

@@ -839,6 +839,37 @@ class Research(Case):
         self.assertIn("same note", cover([a, {**b, "note": a["note"]}]))
         self.assertIn("changed since", cover([a, b], "x"))
 
+    def test_the_verifier_sees_what_a_command_does_not(self):
+        self.start()
+        self.ok("check")
+        self.put("docs/guide.md", "An empty list gives 0.\n")
+        v = self.verdict()
+        with open(v, encoding="utf-8") as fh:
+            d = json.load(fh)
+        c = self.c()
+        c["layers"][1]["criteria"].append({"id": "L2.7", "text": "the guide exists and is not empty", "check": self.py("open('docs/guide.md')")})
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "one more command for the guide")
+        self.ok("critic", self.review())
+        self.ok("lock")
+        d["contract"] = bones.load(self.d)[0]["locked"]
+        d["verdicts"].append({"criterion": "L2.7", "pass": False, "observed": "the example in the guide crashes", "evidence": ["docs/guide.md"]})
+        self.no("a fault that its command does not see: the example in the guide crashes", "verdict", self.put(".bones/v2.json", d) or os.path.join(self.d, ".bones/v2.json"))
+        d["verdicts"][-1]["pass"] = True
+        self.put(".bones/v2.json", d)
+        self.ok("verdict", os.path.join(self.d, ".bones/v2.json"))
+        self.assertNotIn("what is missing is the verdict", self.ok("status"))
+
+    def test_facts_are_fixed_after_the_end(self):
+        self.test_finish_needs_claims()
+        self.ok("gate")
+        self.put("c.json", {"claims": []})
+        self.no("the task is finished", "claims", "--from", "lead", "--add", os.path.join(self.d, "c.json"))
+        os.remove(os.path.join(self.d, "c.json"))
+        self.put(".bones/claims.json", {"claims": [
+            {"claim": "the file has 900 lines", "status": "sourced", "source": "in.txt:100"}]})
+        self.no("claims changed after", "gate")
+
     def test_nobody_compared_the_facts(self):
         self.start()
         c = self.c()
@@ -2183,6 +2214,40 @@ class Tasks(Case):
         log = bones.load_log(self.d)
         again = [{**e, "n": len(log) + 1} for e in log if e["type"] == "task_done" and e["data"]["task"] == "T1"]
         self.assertEqual(bones.replay(log + again)["retired"], {})
+
+    def test_a_lost_line_that_looks_like_many_others(self):
+        self.put("parts/core.py", "".join(f"ROUTES['page{i}'] = 'handler_{i}'\n" for i in range(12)))
+        both = {"shares": ["parts/core.py"]}
+        self.go(card("T1", **both), card("T2", **both))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        remembered = self.get("parts/core.py")
+        self.edit("T1", "ROUTES['page3'] = 'handler_3'\n", "ROUTES['page3'] = 'handler_3'\nROUTES['invoices'] = 'handler_invoices'\n")
+        self.edit("T2", "'handler_9'", "'handler_nine'")
+        self.ok("task", "done", "T1")
+        self.ok("task", "sync", "T2")
+        self.put(".bones/work/T2/parts/core.py", remembered.replace("'handler_9'", "'handler_nine'"))
+        self.no("which your version undoes", "task", "done", "T2")
+
+    def test_a_file_on_no_card_is_free(self):
+        self.go(card("T1"), card("T2", writes=["parts/t2.py", "parts/theirs.py"]))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.work("T1", "HELP = 1\n", "docs/helper.md")
+        self.assertIn("Not on its card, but free: docs/helper.md", self.ok("task", "done", "T1"))
+        self.ok("task", "done", "T2")
+        self.ok("task", "again", "T1", "--why", "one more look")
+        self.ok("task", "start", "T1")
+        self.work("T1", "MINE = 1\n", "parts/theirs.py")
+        self.no("which is not in writes", "task", "done", "T1")
+
+    def test_places_are_said_before_the_lock(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.cut(*[card(f"T{i}") for i in range(5)], max_parallel=2))
+        self.assertIn("3 task(s) wait only because of max_parallel (2)", self.ok("status"))
+        self.assertIn("NEXT: look for conflicts", self.ok("status"))
 
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))

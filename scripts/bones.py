@@ -42,7 +42,7 @@ LINK_DIRS = {"node_modules", ".venv", "venv"}  # installed packages: linked into
 CONTEXT_LIMIT = 100_000  # tokens one agent should need at most: half of a common window, the rest is for repairs
 READ_FACTOR = 2.5        # attempts, output and re-reading on top of the plain size of the files
 SEARCHED = 48_000        # bytes: a longer file is searched, not read in full, unless the contract lists it in read_fully
-MAX_PARALLEL = 8
+MAX_PARALLEL = 32
 TOGETHER = 4             # checks that run side by side at least
 SLOW = 2                 # seconds: a check that takes longer is never repeated at a merge; the layer check runs them all
 MERGE_BUDGET = 3         # seconds one merge may repeat the checks of others, because everybody else waits meanwhile
@@ -416,6 +416,8 @@ def replay(log):
         x = s["tasks"].get(d.get("task")) if t.startswith("task_") else None
         if t != "pause":
             s["paused"] = None
+        if t in ("lock", "amend", "reopen", "diagnose", "decide", "verdict"):
+            s["last_check"] = {}
         if t == "init":
             s["worker"], s["baseline"], s["request"] = d["worker"], d["baseline"], d.get("request")
         elif t == "critic":
@@ -618,6 +620,7 @@ def load(root):
     if not isinstance(c, dict):
         raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
     s["facts"] = facts_criterion(c)
+    s["look_first"] = "conflicts" in rules_of(c) and not os.path.isfile(P(root, "conflicts.json"))
     return s, c
 
 
@@ -707,6 +710,9 @@ def plan_next(s, c):
     if contract_problems(c, s["request"]):
         return "fill in .bones/contract.json, then bones.py status"
     if (c.get("size") != "small" or s["amends"]) and (s["critic"] or {}).get("contract") != digest(c):
+        if s.get("look_first"):  # what it finds may change the plan: better before the critic than after him
+            return (f"look for conflicts with what already exists and write .bones/conflicts.json ({', '.join(CONFLICT_AREAS)}: "
+                    "references/contract.md), then bones.py status")
         return via("critic")
     if (s["critic"] or {}).get("open"):
         return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
@@ -1721,7 +1727,8 @@ def cmd_verdict(a, root):
                                                      v["criterion"] in owner for v in vs):
         raise Stop(["verdicts: a list, each entry with the id of a criterion"], "fix the verdict file")
     parts = [{**r, "layer": lid, "verdicts": [v for v in vs if owner[v["criterion"]] == lid]} for lid in s["order"]]
-    for part in [x for x in parts if x["verdicts"]]:
+    asked = {k["id"] for x in layers_of(c) for k in x["criteria"] if k.get("judge")}
+    for part in [x for x in parts if any(v["criterion"] in asked or v.get("pass") is not True for v in x["verdicts"])]:
         submit_verdict(root, part)  # a failed one stops here: whatever is above it opens again anyway
 
 
@@ -1745,7 +1752,12 @@ def submit_verdict(root, r):
     vs = r.get("verdicts")
     if isinstance(vs, list):  # answers to what a command proves anyway are not needed
         plain_checks = {k["id"] for x in ls for k in x["criteria"] if k.get("check")}
-        vs = [v for v in vs if not (isinstance(v, dict) and isinstance(v.get("criterion"), str) and v["criterion"] in plain_checks)]
+        seen = [v for v in vs if isinstance(v, dict) and isinstance(v.get("criterion"), str) and v["criterion"] in plain_checks]
+        blind = [v for v in seen if v.get("pass") is not True]
+        if blind:
+            raise Stop([f"{v['criterion']}: the verifier sees a fault that its command does not see: {v.get('observed')}" for v in blind],
+                       "look at it: repair the work, or amend the check so that it catches this; then ask for a new verdict")
+        vs = [v for v in vs if v not in seen]
     if not isinstance(vs, list) or not vs or not all(isinstance(v, dict) for v in vs):
         raise Stop(e + ["verdicts: a list with one entry per judged criterion"], "fix the verdict file")
     man, out = manifest(root, c.get("ignore", [])), []
@@ -1972,6 +1984,9 @@ def cmd_pause(a, root):
 def cmd_claims(a, root):
     s, c = load(root)
     if a.add:
+        if s["done"]:
+            raise Stop(["the task is finished, its facts were compared with their sources"],
+                       "bones.py reopen LAYER --why \"which fact is wrong\", then hand the claims in again")
         items = claims_in(a.add)
         if a.who not in ("lead", *(t["id"] for x in layers_of(c) for t in tasks_of(x))):
             raise Stop([f"unknown task {a.who}"], "bones.py claims --from T1 --add FILE")
@@ -2044,7 +2059,7 @@ def cmd_finish(a, root):
                    via("verifier") if need else "fix these, then bones.py finish")
     path = report(root, {"info": info})  # if this fails, nothing is marked as done
     base = baseline(root, c)
-    record(root, "finish", files=digest(man), info=info, work={f: man.get(f) for f in changed(base, man)})
+    record(root, "finish", files=digest(man), claims=digest(all_claims(root)), info=info, work={f: man.get(f) for f in changed(base, man)})
     print(f"DONE. Report: {path}")
 
 
@@ -2089,6 +2104,8 @@ def cmd_gate(a, root):
         e += [f"{cid}: {why}" for _, cid, why in broken] + [f"{cid}: verdict {st}" for _, cid, st in need] + other
         if e:
             raise Stop(e, "the finished state cannot be reproduced")
+    elif s["done"].get("claims", digest(all_claims(root))) != digest(all_claims(root)):
+        raise Stop(["claims changed after the task was finished"], "bones.py reopen LAYER --why \"...\"")
     elif s["done"]["files"] != digest(manifest(root, c.get("ignore", []))):
         raise Stop(["files changed after the task was finished"], "bones.py reopen LAYER --why \"...\"")
     print("GATE PASSED")
@@ -2148,9 +2165,6 @@ def cmd_status(a, root):
     if not s["locked"] and not s["stopped"]:
         p = contract_problems(c, s["request"]) or size_problems(root, c)
         print("STATE: planning")
-        if not p and "conflicts" in rules_of(c) and not os.path.isfile(P(root, "conflicts.json")):
-            print(f"  needed before the lock: {P(root, 'conflicts.json')} (references/contract.md): what the change meets in "
-                  + ", ".join(CONFLICT_AREAS))
         for m in p[:12]:
             print(f"  open: {m}")
         if not p:
@@ -2180,7 +2194,8 @@ def cmd_status(a, root):
         return show_tasks(root, s, c)
     last = s["last_check"]
     if last.get("layer") == cur and not last["ok"] and last.get("counts") is False and all(y["ok"] for y in last["results"]) \
-            and not last["guards"] and s["repair"] != cur:
+            and not last["guards"] and s["repair"] != cur and all(any(matches(f, k["watch"]) for f in manifest(root))
+                                                                  for k in x["criteria"] if k.get("judge")):
         print("  all commands passed at the last check; what is missing is the verdict")
         print("NEXT:", via("verifier"))
         return
@@ -2355,6 +2370,8 @@ def brief_text(root, role, layer=None, task=None, only=None):
         if p:
             raise Stop(p, "complete the contract before asking for a review")
         data = {"contract": digest(c), "the_users_own_words": s["request"], "content": c, "tokens_one_agent_may_need": user_limit()}
+        if os.path.isfile(P(root, "conflicts.json")):
+            data["conflicts_found_with_what_exists"] = read_json(P(root, "conflicts.json"), "conflict check")
         cut = plan_facts(root, c)
         if cut:
             data["calculated_from_the_cards"] = cut
@@ -2596,6 +2613,9 @@ def show_plan(root, c):
         n = sum(len(w) for w in x["waves"])
         print(f"  {lid}: {n} tasks, up to {min(max(len(w) for w in x['waves']), c.get('max_parallel', MAX_PARALLEL))} at the same time, in "
               f"{len(x['waves'])} wave(s): " + " | ".join(" ".join(w) for w in x["waves"]))
+        wide, top = max(len(w) for w in x["waves"]), c.get("max_parallel", MAX_PARALLEL)
+        if wide > top:
+            print(f"    {wide - top} task(s) wait only because of max_parallel ({top}): raise it now, after the lock it needs a new review")
         print(f"    longest chain: {' -> '.join(x['longest_chain'])} (more agents cannot make it shorter)")
         for w in x["waits_without_visible_reason"]:
             print(f"    is this wait needed? {w}: they share no file")
@@ -3090,6 +3110,12 @@ def finish_task(root, tid, kept=""):
         raise Stop([f"{f} is a link: a task hands in plain files" for f in links[:12]], "put the file itself there, or ask the lead")
     out = [f for f in mine if not matches(f, writes_of(t, s))]
     main = manifest(root, ign)
+    free = [f for f in out if matches(f, c["in_scope"]) and not matches(f, c.get("prepared", []))
+            and not any(matches(f, touch_of(y)) for y in layers_of(c)) and main.get(f) != now.get(f)]
+    if free:  # nobody else has it on a card: asking would only cost a round. If two tasks do this, their lines are joined
+        record(root, "task_allow", task=tid, files=free, why="the work needed it, and it is on no card")
+        s, c, lid, t, x, base = running_task(root, tid)
+        out = [f for f in out if f not in free]
     if out and all(main.get(f) == now.get(f) for f in out):
         raise Stop([f"{f} in your copy is newer than your start: a sync was interrupted" for f in out[:12]],
                    f"bones.py task sync {tid}")
@@ -3116,9 +3142,16 @@ def finish_task(root, tid, kept=""):
             with open(full, "rb") as fh:
                 have = {y.strip()[:300].decode("utf-8", "replace") for y in fh.read().splitlines()}
             gone = [y for y in d["came"] if y not in have]
-            if gone and len(gone) <= 50:  # worked on, not thrown away: a new line of this task that is much like it
-                new = sorted(have - set(d["came"]) - set(d["gone"]))[:3000]
-                gone = [y for y in gone if not difflib.get_close_matches(y, new, 1, 0.6)]
+            start = W(root, f"{tid}.base", f)
+            if 0 < len(gone) <= 50 and os.path.isfile(start):  # worked on, not thrown away: this task wrote a line much like it
+                with open(start, "rb") as fh:
+                    began = {y.strip()[:300].decode("utf-8", "replace") for y in fh.read().splitlines()}
+                missing = sorted(began - have)[:3000]
+                for y in sorted(have - began - set(d["gone"]))[:300]:  # each new line stands for the one line it is most like
+                    like = difflib.get_close_matches(y, missing, 1, 0.6)
+                    if like:
+                        missing.remove(like[0])
+                gone = [y for y in gone if y in missing or len(missing) == 3000]
             gone += [y for y in d["gone"] if y in have]
             if gone:
                 lost[f] = gone
@@ -3307,6 +3340,7 @@ def finish_task(root, tid, kept=""):
     s, c = load_tasks(root)
     ready = ready_tasks(s, c)[0]
     return [f"{tid} is done and merged: {len(mine)} file(s)."
+            + (f" Not on its card, but free: {', '.join(free)}." if free else "")
             + (f" Joined line by line with the work of others: {', '.join(sorted({*joined, *taken}))}." if joined or taken else "")
             + (f" {later} other check(s) wait for bones.py check." if later else "")
             + ("".join(f" Your question {m['n']} had no answer yet; what you assumed instead belongs into your last lines."

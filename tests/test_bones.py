@@ -1676,7 +1676,9 @@ class Tasks(Case):
         j = {"task": "T9", "new_dirs": [], "was": {"parts/t1.py": old}, "new": {"parts/t1.py": "0123"}}
         self.assertEqual(bones.put_back(self.d, j), ["parts/t1.py"])  # after a kill: maybe a person wrote it
         self.assertEqual(self.get("parts/t1.py"), "written by a check\n")
-        bones.put_back(self.d, j, all_of_it=True)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            bones.put_back(self.d, j, all_of_it=True)
+        self.assertIn("was changed in the project during the merge", said.getvalue())
         self.assertEqual(self.get("parts/t1.py"), "ORIGINAL = 1\n")
         self.assertEqual(self.get(".bones/evidence/T9-written-meanwhile/parts/t1.py"), "written by a check\n")
 
@@ -2015,9 +2017,14 @@ class Tasks(Case):
         old = os.environ["PATH"]
         os.environ["PATH"] = d + os.pathsep + old
         try:
-            self.assertIn(sys.executable, bones.python_name())
+            bones.python_name.cache_clear()
+            name = bones.python_name()
+            self.assertNotIn(name, ("python", "python3"))
+            out = subprocess.run(f'{name} -c "import sys; print(sys.version)"', shell=True, capture_output=True, text=True).stdout
+            self.assertEqual(out.strip(), sys.version.strip())
         finally:
             os.environ["PATH"] = old
+            bones.python_name.cache_clear()
 
     def test_a_path_too_long_to_copy_is_said(self):
         self.go(card("T1"), card("T2"))

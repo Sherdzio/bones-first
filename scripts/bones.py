@@ -12,6 +12,7 @@ import concurrent.futures
 import contextlib
 import difflib
 import errno
+import functools
 import hashlib
 import json
 import os
@@ -2604,6 +2605,7 @@ def show_plan(root, c):
             print(f"    {w}: name the files it needs, the folder keeps others away from all of them")
 
 
+@functools.lru_cache(maxsize=1)
 def python_name():
     """The interpreter at work, by its short name if that leads to the same one. Another `python` may be too old, or a stub."""
     here = os.path.realpath(sys.executable or "")
@@ -2614,7 +2616,10 @@ def python_name():
     if not sys.executable:
         return "python"
     if os.name == "nt" and shutil.which("py"):  # the one name that works in every shell of Windows
-        return f"py -{sys.version_info[0]}.{sys.version_info[1]}"
+        v = f"-{sys.version_info[0]}.{sys.version_info[1]}"
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            if subprocess.run(["py", v, "-c", ""], capture_output=True, timeout=20).returncode == 0:
+                return f"py {v}"
     here = sys.executable.replace("\\", "/") if os.name == "nt" else sys.executable
     return f'"{here}"' if " " in here else here
 

@@ -2155,6 +2155,35 @@ class Tasks(Case):
         self.amend(lambda ts: ts.pop())
         self.assertIn("claims 1,", self.ok("claims"))
 
+    def test_only_new_lines_count_as_a_mention(self):
+        """A route table that has always named every module is no reason to look at each of them."""
+        self.put("parts/routes.py", "import rates\n" + self.BIG)
+        self.put("parts/rates.py", "EUR = 1\n")
+        self.go(card("T1", writes=["parts/t1.py", "parts/rates.py"]), card("T2", writes=["parts/t2.py", "parts/routes.py"]))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.work("T1", "EUR = 2\n", "parts/rates.py")
+        rel = ".bones/work/T2/parts/routes.py"
+        self.put(rel, self.get(rel).replace("return 7\n", "return 77\n"))
+        self.ok("task", "done", "T1")
+        self.ok("task", "done", "T2")
+
+    def test_corrected_task_done_again_counts_itself(self):
+        self.go(card("T1"), card("T2"), card("U1", needs=["T1"], writes=["parts/t1.py"], replaces=["T1"],
+                                             check=self.py("import parts.t1 as p; assert p.value() == 2")))
+        self.ok("task", "start")
+        for tid in ("T1", "T2"):
+            self.work(tid)
+            self.ok("task", "done", tid)
+        self.ok("task", "start")
+        self.work("U1", "def value():\n    return 2\n", "parts/t1.py")
+        self.ok("task", "done", "U1")
+        self.assertEqual(bones.load(self.d)[0]["retired"], {"T1": "U1"})
+        log = bones.load_log(self.d)
+        again = [{**e, "n": len(log) + 1} for e in log if e["type"] == "task_done" and e["data"]["task"] == "T1"]
+        self.assertEqual(bones.replay(log + again)["retired"], {})
+
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))
         both = {"shares": ["parts/table.md"], "reads": ["parts/table.md"]}

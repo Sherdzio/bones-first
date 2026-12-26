@@ -30,7 +30,7 @@ import unicodedata
 import taskgraph
 import textmerge
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 DIR = ".bones"
 MAX_ROUNDS = 3      # attempts before the work stops and the cause is searched in a wider context
 MAX_ANALYSES = 3    # such searches per layer, each followed by MAX_ROUNDS repairs; only then the user is asked
@@ -185,6 +185,7 @@ def matches_everything(p):
 
 UNREADABLE = "unreadable"
 HELD = set()  # files that could not be read even after a second and third try
+NOBODY_ELSE = set()  # filled when the log says `alone`: no second pair of eyes can be had
 HASHES = {}  # within one run of the script: what a file held when it looked exactly like this
 
 
@@ -620,6 +621,9 @@ def load(root):
     if not isinstance(c, dict):
         raise Stop(["contract must be a JSON object"], "fix .bones/contract.json")
     s["facts"] = facts_criterion(c)
+    NOBODY_ELSE.clear()
+    if s["alone"]:
+        NOBODY_ELSE.add(root)
     s["look_first"] = "conflicts" in rules_of(c) and not os.path.isfile(P(root, "conflicts.json"))
     return s, c
 
@@ -651,6 +655,9 @@ def attempts(s, layer):
 
 def via(role):
     """The next command for a role: `ask` if the user gave it its own command, otherwise the brief to pass on."""
+    if NOBODY_ELSE:
+        return (f"no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief {role}, "
+                f"save the JSON, bones.py {dict(critic='critic', verifier='verdict', diagnose='diagnose')[role]} FILE")
     try:
         r = role_entry(role)
     except Stop:
@@ -740,7 +747,7 @@ def sharpened_problems(c, request):
         e.append("sharpened.understood: that is a copy of the request, not your understanding of it")
     if not str_list(x.get("professional")) or not distinct(x["professional"], 2):
         e.append("sharpened.professional: at least two things an expert would do here that the request does not mention")
-    if not str_list(x.get("raw_material")) or not x["raw_material"]:
+    if not str_list(x.get("raw_material")) or not x["raw_material"] or not all(text(y, 1) for y in x["raw_material"]):
         e.append("sharpened.raw_material: what an expert would start from (files, data, sources), not a summary of it")
     if not text(x.get("outside_check"), 20):
         e.append("sharpened.outside_check: what, apart from you and the user, would show that the result is right")
@@ -843,6 +850,16 @@ def user_limit():
         if isinstance(v, int) and not isinstance(v, bool) and v > 0:
             return v
     return CONTEXT_LIMIT
+
+
+def user_skips():
+    """Topics the user never wants to hear about unless he asks: bones.py roles --skip "TOPIC" ..."""
+    with contextlib.suppress(OSError, ValueError), open(roles_file(), encoding="utf-8") as fh:
+        v = json.load(fh)
+        v = v.get("skip_topics") if isinstance(v, dict) else None
+        if str_list(v):
+            return v
+    return []
 
 
 def size_of(root, patterns, man=None, in_full=()):
@@ -1470,7 +1487,7 @@ def cmd_init(a, root):
     ladder = [("Result", "what is true when this is done")] if small else LADDER
     c = {"goal": a.goal or "TODO: one sentence, what is true when this is done", "kind": a.kind, "size": a.size, "rules": [],
          "in_scope": ["TODO: file patterns that may change"],
-         "out_of_scope": [], "ignore": [], "read_fully": [], "skip_topics": [], "max_unverified_share": 0.2,
+         "out_of_scope": [], "ignore": [], "read_fully": [], "skip_topics": user_skips(), "max_unverified_share": 0.2,
          "questions": [], "prepared": [],
          "layers": [{"id": f"L{i + 1}", "scale": min(i + 1, 5), "name": n, "touch": [],
                      "criteria": [{"id": f"L{i + 1}.1", "text": f"TODO: {hint}",
@@ -2081,8 +2098,9 @@ def cmd_alone(a, root):
     if has:
         raise Stop([f"{r} has a command of its own" for r in has], f"bones.py ask {has[0]}")
     if len(a.why.strip()) < 30:
-        raise Stop(["say what you tried to get a fresh context, and why the user cannot help"], "bones.py alone --why \"...\"")
+        raise Stop(["say in at least 30 characters what you tried to get a fresh context, and why the user cannot help"], "bones.py alone --why \"...\"")
     record(root, "alone", why=a.why)
+    NOBODY_ELSE.add(root)
     print("Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays "
           "compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.")
     cmd_status(a, root)
@@ -2167,6 +2185,8 @@ def cmd_status(a, root):
         print("STATE: planning")
         for m in p[:12]:
             print(f"  open: {m}")
+        if len(p) > 12:
+            print(f"  ... and {len(p) - 12} more")
         if not p:
             show_plan(root, c)
         print("NEXT:", "fill in .bones/contract.json, then bones.py status" if p else plan_next(s, c))
@@ -2190,12 +2210,15 @@ def cmd_status(a, root):
         print("  do not touch yet:", ", ".join(later))
     if "sources" in rules_of(c) and not tasks_of(x):
         print(f"  every fact needs a source, noted while you work: {P(root, 'claims.json')} (references/contract.md)")
-    if tasks_of(x):
-        return show_tasks(root, s, c)
+    ts = tasks_of(x)
     last = s["last_check"]
-    if last.get("layer") == cur and not last["ok"] and last.get("counts") is False and all(y["ok"] for y in last["results"]) \
-            and not last["guards"] and s["repair"] != cur and all(any(matches(f, k["watch"]) for f in manifest(root))
-                                                                  for k in x["criteria"] if k.get("judge")):
+    wants_verdict = (last.get("layer") == cur and not last["ok"] and last.get("counts") is False
+                     and all(y["ok"] for y in last["results"]) and not last["guards"] and s["repair"] != cur
+                     and all(any(matches(f, k["watch"]) for f in manifest(root)) for k in x["criteria"] if k.get("judge")))
+    if ts and not (wants_verdict and not waiting_for(s, "lead")
+                   and all(s["tasks"].get(t["id"], {}).get("state") == "done" for t in ts)):
+        return show_tasks(root, s, c)
+    if wants_verdict:
         print("  all commands passed at the last check; what is missing is the verdict")
         print("NEXT:", via("verifier"))
         return
@@ -2369,7 +2392,7 @@ def brief_text(root, role, layer=None, task=None, only=None):
         p = contract_problems(c, s["request"]) or size_problems(root, c)
         if p:
             raise Stop(p, "complete the contract before asking for a review")
-        data = {"contract": digest(c), "the_users_own_words": s["request"], "content": c, "tokens_one_agent_may_need": user_limit()}
+        data = {"contract": digest(c), "the_users_own_words": s["request"], "content": c, "limit_of_tokens_per_agent": user_limit()}
         if os.path.isfile(P(root, "conflicts.json")):
             data["conflicts_found_with_what_exists"] = read_json(P(root, "conflicts.json"), "conflict check")
         cut = plan_facts(root, c)
@@ -2450,7 +2473,9 @@ def cmd_roles(a, root):
             raise Stop(["how much one agent may have to hold is the user's decision"],
                        "bones.py roles --context TOKENS --quote \"the user's own words\"; without him: cut the work")
         cfg["context"], cfg["context_quote"] = a.context, a.quote
-    if a.set or a.context is not None:
+    if a.skip is not None:
+        cfg["skip_topics"] = [x.strip() for x in a.skip if x.strip()]
+    if a.set or a.context is not None or a.skip is not None:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         write_json(path, cfg)
     missing, seen = [], {}
@@ -2478,9 +2503,11 @@ def cmd_roles(a, root):
                 missing.append(role)
     print(f"  one agent may need up to {user_limit():,} tokens (only the user changes that)")
     print(f"  (from {path})")
-    if missing:
+    if cfg.get("skip_topics"):
+        print(f"  left out of every new task unless the user asks: {', '.join(cfg['skip_topics'])}")
+    if missing and a.test:
         raise Stop([f"{role} is not ready" for role in missing], ASK_ROLES, user=True)
-    print("NEXT: bones.py status")
+    print("NEXT:", f"still to choose: {', '.join(missing)}. {ASK_ROLES}" if missing else "bones.py status")
 
 
 def find_json(out, key):
@@ -2530,7 +2557,17 @@ def cmd_ask(a, root):
         show_output(n, out)
         raise Stop([f"{name} did not answer ({'timed out' if code is None else f'exit code {code}'})"],
                    f"fix the command in {roles_file()}, or use bones.py brief {a.role}")
-    touched = changed(before, manifest(root))
+    after = manifest(root)
+    touched = changed(before, after)
+    record(root, "asked", role=a.role, name=name)
+    if a.role != "worker":  # a reviewer's own notes and trial files are no reason to lose the review
+        for f in [f for f in touched if f not in before and after[f] != UNREADABLE]:
+            put_file(root, os.path.join(root, f), P(root, "evidence", f"left-by-{a.role}", f))
+            os.remove(os.path.join(root, f))
+            with contextlib.suppress(OSError):
+                os.removedirs(os.path.dirname(os.path.join(root, f)))
+            touched.remove(f)
+            print(f"{name} left {f} behind; it is in {P(root, 'evidence', f'left-by-{a.role}', f)} now")
     if a.role == "worker":
         show_output(n, out)
         print(f"{name} changed {len(touched)} file(s): {', '.join(touched[:12]) or 'none'}")
@@ -2891,6 +2928,7 @@ def put_file(root, src, dst):
     """All or nothing, and with a new time: tools that compare times and sizes must notice the change."""
     old = os.path.getmtime(dst) if os.path.exists(dst) else 0
     os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.makedirs(W(root), exist_ok=True)
     tmp = W(root, f"part-{os.getpid()}-{threading.get_ident()}")
     shutil.copy2(src, tmp)
     t = time.time()
@@ -3269,7 +3307,7 @@ def finish_task(root, tid, kept=""):
             for k in sorted(others, key=lambda k: (k["id"] not in linked, not near & set(k.get("shares", [])))):
                 long = s["tasks"][k["id"]].get("took")
                 long = SLOW if long is None else long
-                if busy & set(k.get("uses", [])) or slow or long > SLOW or spent + long / TOGETHER > MERGE_BUDGET:
+                if busy & set(k.get("uses", [])) or long > SLOW or spent + long / TOGETHER > MERGE_BUDGET:
                     later += 1
                     continue
                 spent += long / TOGETHER
@@ -3877,6 +3915,7 @@ def main(argv=None):
     p = add("roles", cmd_roles, "show, set or test which model plays which role")
     p.add_argument("--set", nargs="+", action="append", metavar=("ROLE", "NAME [COMMAND]"))
     p.add_argument("--context", type=int, metavar="TOKENS", help="the most one agent may have to hold; the user decides")
+    p.add_argument("--skip", nargs="*", metavar="TOPIC", help="topics every new task leaves out unless the user asks; none: clear the list")
     p.add_argument("--quote", default="", help="context: the user's own words")
     p.add_argument("--test", action="store_true", help="send one short message to every command")
     p.add_argument("--timeout", type=int, default=180)

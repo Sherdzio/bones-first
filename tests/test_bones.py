@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -997,7 +998,7 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
         out = self.no("has not chosen who plays which role", "init", "--request", "make total() safe", "--goal", "g")
         self.assertIn("ask the USER", out)
         self.assertFalse(os.path.exists(os.path.join(self.d, ".bones")))
-        self.no("verifier is not ready", "roles", "--set", "critic", "thinker", "--set", "worker", "writer", "run me")
+        self.assertIn("still to choose: verifier", self.ok("roles", "--set", "critic", "thinker", "--set", "worker", "writer", "run me"))
         self.no("cannot read", "roles", "--set", "boss", "thinker")
         self.assertIn("writer: run me", self.ok("roles", "--set", "verifier", "thinker"))
         self.assertIn("critic = thinker, worker = writer, verifier = thinker", self.ok("init", "--request", "make total() safe", "--goal", "g"))
@@ -1012,6 +1013,32 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
         self.no("has no command of its own", "ask", "critic")
         self.roles(critic=self.model("big-thinker", self.CRITIC))
         self.assertIn("NEXT: bones.py ask critic", self.ok("status"))
+
+    def test_topics_the_user_never_wants(self):
+        self.ok("roles", "--skip", "fashion", "football")
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.assertEqual(json.loads(self.get(".bones/contract.json"))["skip_topics"], ["fashion", "football"])
+        self.assertNotIn("football", self.ok("roles", "--skip"))
+
+    def test_notes_of_a_reviewer_do_not_cost_the_review(self):
+        self.roles(critic={"name": "tidy", "command": self.reviewer("open('trial.py','w').write('1')")}, worker={"name": "ww"}, verifier={"name": "vv"})
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.contract())
+        self.conflicts()
+        out = self.ok("ask", "critic")
+        self.assertIn("left trial.py behind", out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "trial.py")))
+        self.ok("lock")
+
+    def reviewer(self, extra):
+        body = ("import json,re,sys\nt=sys.stdin.read()\n" + extra + "\nprint(json.dumps({'contract':re.search(r'\"contract\": \"([0-9a-f]{16})',t).group(1),"
+                "'examined':['scope against the goal','order of layers','tests can fail'],'findings':[],'against_request':'covers the request; the guide is small',"
+                "'order_risk':'a guide written before the function is settled would be rewritten'}))\n")
+        fd, path = tempfile.mkstemp(suffix=".py")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(body)
+        self.addCleanup(os.remove, path)
+        return f'{PY} "{path}"'
 
     def test_connection_test(self):
         good, bad = self.model("good", "print('ok')"), self.model("bad", "print('no login'); sys.exit(3)")
@@ -1045,7 +1072,7 @@ print(json.dumps({"layer": "L2", "contract": contract, "tried_to_break": ["looke
         self.assertIn("you are the worker: bones.py check is for the lead", out)
         self.assertIn("you are the worker: bones.py pause is for the lead", out)
         self.assertNotIn("check --dry is for", out)
-        self.assertEqual([e["type"] for e in bones.load_log(self.d)][-1], "lock")
+        self.assertEqual([e["type"] for e in bones.load_log(self.d)][-2:], ["lock", "asked"])
 
     def test_json_is_found_in_chatter(self):
         self.assertEqual(bones.find_json('{"a": 1} text {"findings": [{"x": "}"}]} {bad', "findings"),
@@ -1123,6 +1150,38 @@ class Tasks(Case):
         rep = self.get(".bones/REPORT.md")
         self.assertIn("| T3 ", rep)
         self.assertIn("a function for averages", rep)
+
+    def test_status_names_the_verdict_when_every_task_is_done(self):
+        """status said "bones.py check" again and again although only the verdict was missing."""
+        self.go(card("T1"), card("T2"))
+        c = json.loads(self.get(".bones/contract.json"))
+        c["layers"][1]["criteria"].append({"id": "L2.2", "text": "both parts say what they return",
+                                           "judge": "Does each part return a whole number?", "watch": ["parts/**"]})
+        self.put(".bones/contract.json", c)
+        self.ok("amend", "--reason", "the parts need a reader as well")
+        ps = [{"tasks": ["T1", "T2"], "hidden_link": "both use whole numbers, settled in app.py"}]
+        self.ok("critic", self.review(pairs=ps))
+        self.ok("lock")
+        self.ok("task", "start")
+        for t in ("T1", "T2"):
+            self.work(t)
+            self.ok("task", "done", t)
+        self.no("verdict missing", "check")
+        out = self.ok("status")
+        self.assertIn("what is missing is the verdict", out)
+        self.assertIn("brief verifier", out)
+        self.assertNotIn("bones.py check", out)
+
+    def test_slow_work_still_meets_the_quick_checks_of_others(self):
+        slow = self.py("import time; time.sleep(2.3)")
+        self.go(card("T1", check=self.py("assert 'zz' not in open('app.py').read()")), card("T2", shares=["app.py"], check=slow))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.work("T2")
+        with open(os.path.join(self.d, ".bones/work/T2/app.py"), "a") as fh:
+            fh.write("# zz\n")
+        self.no("works alone, fails together", "task", "done", "T2")
 
     def test_plans_that_collide(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
@@ -2905,12 +2964,21 @@ for _name in [n for n in dir(Tasks) if n.startswith("test_") and n not in vars(S
 class Alone(Case):
     """No subagents, no user: neither a dead end nor a false "done"."""
 
+    def test_nobody_is_sent_to_a_fresh_reviewer_who_does_not_exist(self):
+        self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
+        self.put(".bones/contract.json", self.contract())
+        self.conflicts()
+        self.no("30 characters", "alone", "--why", "no sub-agents")
+        out = self.ok("alone", "--why", "this program cannot start sub-agents and the user is away until Monday")
+        self.assertIn("do it yourself", out)
+        self.assertNotIn("fresh reviewer", self.ok("status"))
+
     def test_unreviewed_work_is_never_passed_silently(self):
         self.ok("init", "--request", "make total() safe", "--goal", "g", "--kind", "code")
         self.put(".bones/contract.json", self.contract())
         self.conflicts()
         self.no("must not be the worker", "critic", self.review(by="worker"))
-        self.no("say what you tried", "alone", "--why", "lazy")
+        self.no("what you tried", "alone", "--why", "lazy")
         self.ok("alone", "--why", "there is no tool for subagents here and the user does not answer")
         self.ok("critic", self.review(by="worker"))
         self.ok("lock")
@@ -3110,6 +3178,11 @@ class Package(unittest.TestCase):
     def test_briefs_exist_for_every_role(self):
         for r in ("critic", "worker", "verifier", "diagnose"):
             self.assertTrue(os.path.isfile(os.path.join(SK, "references", f"role-{r}.md")), r)
+
+    def test_the_complete_example_is_a_valid_plan(self):
+        with open(os.path.join(SK, "references", "contract.md"), encoding="utf-8") as fh:
+            c = json.loads(re.search(r"complete small example.*?```json\n(.*?)```", fh.read(), re.S).group(1))
+        self.assertEqual(bones.contract_problems(c, "a tool for my notes"), [])
 
     def test_skill_follows_the_open_format(self):
         with open(os.path.join(SK, "SKILL.md"), encoding="utf-8") as fh:

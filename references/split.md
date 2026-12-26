@@ -9,7 +9,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 ## How
 
-1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Everything a task would otherwise have to guess belongs there.
+1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Empty files the skeleton needs belong into `touch` of the skeleton as well, otherwise they count as early work of the later layer. Everything a task would otherwise have to guess belongs there.
 2. Cut the next layer where the fewest things cross the line: by result (export, search, chapter 3), not by job title (design, coding, testing).
 3. One card per task, in `tasks` of that layer:
 
@@ -68,7 +68,7 @@ bones.py wait                  returns when a worker asks something, hands in, o
 bones.py tasks                 who is ready, running, done
 ```
 
-Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only. `bones.py check` always runs all of them in the project, side by side: they must not write into the project.
+Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only; the quick ones of the others still run. `bones.py check` always runs all of them in the project, side by side: they must not write into the project.
 
 Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
 

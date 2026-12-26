@@ -13,7 +13,7 @@
 | `allow_self_review` | `true` only if the user agrees to go without an independent critic and verifier. The report says so |
 | `ignore` | Generated files that do not count as changes: `dist/**` |
 | `read_fully` | Files that must be read line by line; they count in full when the size of a task is estimated |
-| `skip_topics` | Topics to leave out unless the user asks |
+| `skip_topics` | Topics to leave out unless the user asks. `init` fills it from `bones.py roles --skip` |
 | `max_unverified_share` | How many claims may stay unverified, 0 to 1. Default 0.2, and all of them are listed in the report |
 | `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "...", "blocking": false}` |
 | `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria`, and `tasks` if the work is cut: [split.md](split.md) |
@@ -22,6 +22,33 @@
 | `max_parallel` | Tasks at the same time, default 32. Changing it after the lock needs a new review |
 
 The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
+
+## A complete small example
+
+Three commands for a tool, one agent each. `format.md` and `check.py` were written before the lock.
+
+```json
+{"sharpened": {"understood": "The user keeps notes in a text file and wants to add, list and count them from the shell without learning a tool.",
+               "professional": ["one format file, so that the three commands cannot drift apart", "say what happens with an empty list"],
+               "raw_material": ["format.md"],
+               "outside_check": "a line added by the first command appears in the output of the second",
+               "proposals": ["search in notes"]},
+ "goal": "add, list and count work on the same notes file and agree with each other",
+ "kind": "general", "size": "standard", "rules": [], "in_scope": ["format.md", "check.py", "src/**"], "out_of_scope": ["a graphical interface"],
+ "prepared": ["format.md", "check.py"], "questions": [{"q": "Which language?", "status": "assumed", "answer": "Python, it is already there"}],
+ "why_no_split": "L1 only: the format is one decision",
+ "layers": [
+  {"id": "L1", "scale": 1, "name": "Frame", "touch": [],
+   "criteria": [{"id": "L1.1", "text": "format.md settles field order, separator and the empty case",
+                 "judge": "Does format.md name the field order, the separator and what an empty file means?", "watch": ["format.md"]}]},
+  {"id": "L2", "scale": 3, "name": "Parts", "touch": ["src/**"],
+   "tasks": [
+    {"id": "T1", "goal": "add.py appends one note", "reads": ["format.md"], "writes": ["src/add.py"],
+     "gives": "python src/add.py FILE TEXT appends one line as in format.md", "assumes": ["the file may not exist yet"], "check": "python check.py add"},
+    {"id": "T2", "goal": "list.py prints all notes", "reads": ["format.md"], "writes": ["src/list.py"],
+     "gives": "python src/list.py FILE prints one note per line", "assumes": ["a missing file is an empty list"], "check": "python check.py list"}],
+   "criteria": [{"id": "L2.1", "text": "what add writes is what list prints", "check": "python check.py together"}]}]}
+```
 
 ## Criteria
 

@@ -4,7 +4,7 @@ description: Keeps an agent honest on any multi-step task - code, research, writ
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # bones-first
@@ -13,7 +13,7 @@ You do not decide what comes next. `scripts/bones.py` does. Your loop:
 
 1. Run `python SKILL_FOLDER/scripts/bones.py status`.
 2. Do what the line `NEXT:` says. Nothing else.
-3. Repeat until `STATE: done`, then report to the user.
+3. Repeat until `STATE: done` (or `finished, NOT independently reviewed`, if nobody else could look), then report to the user.
 
 Below, `bones.py` stands for that full command. Run it in the project folder. Use `python3` or `py` if `python` is missing.
 
@@ -37,7 +37,7 @@ Before the first task, `init` refuses until the user has chosen. Ask in one mess
 
 You are the lead, whatever model you are. Offer "you start all of them" as the simplest answer. Never choose for the user and never ask for a key. Save the answers with `bones.py roles --set ROLE NAME ["COMMAND"]`, then run `bones.py roles --test`. The choice is kept for later tasks; `init` prints it, so tell the user in one line and change it if they want. How a command must look: [references/models.md](references/models.md).
 
-A role with its own command: `bones.py ask critic|worker|verifier|diagnose` sends the brief and hands in the answer. A separate worker does the work; you plan, decide and read its changes.
+A role with its own command: `bones.py ask critic|worker|verifier|diagnose` sends the brief and hands in the answer. That takes as long as the model works: if your shell stops long commands, start it in the background. A separate worker does the work; you plan, decide and read its changes.
 
 ## 1. Plan: `.bones/contract.json`
 
@@ -113,7 +113,7 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 - Facts carry a source, conclusions are marked as conclusions, the rest is marked as unverified. Never invent a source.
 - "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones.py cover`.
 - "Go deeper" means new sources and a new angle (`round: 2` in the claims), not the same answer in longer form.
-- Leave `skip_topics` out unless the user asks. A concrete, severe danger still gets one sentence.
+- Topics the user never wants to hear about unless he asks: `bones.py roles --skip "TOPIC" ...` puts them into every new task. Do not choose any yourself. A concrete, severe danger still gets one sentence.
 
 ## Save tokens
 

@@ -1836,7 +1836,7 @@ class Tasks(Case):
         self.assertIn("others_changed_these_files", self.ok("brief", "task", "T2"))
         self.work("T2")
         self.put(".bones/work/T2/parts/core.py", remembered.replace("return 31\n", "return 3100\n"))
-        self.no("which your version undoes, for example: 'return 500'", "task", "done", "T2")
+        self.no("which your version undoes", "task", "done", "T2")
         self.put(".bones/work/T2/parts/core.py", remembered.replace("return 5\n", "return 500\n"))
         self.ok("task", "done", "T2")
         self.assertIn("return 500\n", self.get("parts/core.py"))
@@ -2052,6 +2052,101 @@ class Tasks(Case):
             self.no("T1 has changed parts/rates.py", "task", "done", "T2")
         finally:
             bones.prove = old
+
+    @unittest.skipIf(os.name == "nt", "no such sockets")
+    def test_a_socket_is_no_part_of_the_work(self):
+        import socket
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        x = socket.socket(socket.AF_UNIX)
+        self.addCleanup(x.close)
+        here = os.getcwd()
+        os.chdir(self.d)
+        try:
+            x.bind("dev.sock")
+        finally:
+            os.chdir(here)
+        for tid in ("T1", "T2"):
+            self.work(tid)
+            self.ok("task", "done", tid)
+        self.ok("task", "again", "T1", "--why", "a second look at it")
+        self.ok("task", "start", "T1")
+        self.ok("task", "done", "T1")
+        self.ok("check")
+
+    def test_unreadable_file_that_concerns_nobody(self):
+        self.go(card("T1"), card("T2"))
+        self.ok("task", "start")
+        self.work("T1")
+        self.ok("task", "done", "T1")
+        self.put("docs/held.txt", "x")
+        old = bones.quick_hash
+
+        def held(path):
+            if path.endswith("held.txt"):
+                raise PermissionError(13, "held")
+            return old(path)
+        bones.quick_hash = held
+        try:
+            self.work("T2")
+            self.ok("task", "done", "T2")
+        finally:
+            bones.quick_hash = old
+
+    def test_a_line_two_tasks_extend_in_turn(self):
+        self.put("parts/core.py", self.BIG + "NAMES = ['a']\n")
+        both = {"shares": ["parts/core.py"]}
+        self.go(card("T1", **both), card("T2", **both), card("T3", **both))
+        self.ok("task", "start")
+        for tid in ("T1", "T2", "T3"):
+            self.work(tid)
+        self.edit("T1", "NAMES = ['a']", "NAMES = ['a', 't1']")
+        self.edit("T2", "return 9\n", "return 900\n")
+        self.ok("task", "done", "T1")
+        self.ok("task", "sync", "T2")
+        self.edit("T2", "NAMES = ['a', 't1']", "NAMES = ['a', 't1', 't2']")
+        self.ok("task", "done", "T2")
+        self.assertIn("NAMES = ['a', 't1', 't2']", self.get("parts/core.py"))
+
+    def test_line_ends_changed_while_another_edits(self):
+        self.share()
+        for tid in ("T1", "T2"):
+            self.work(tid)
+        self.edit("T1", "return 5\n", "return 500\n")
+        full = os.path.join(self.d, ".bones/work/T2/parts/core.py")
+        with open(full, "rb") as fh:
+            data = fh.read().replace(b"\r\n", b"\n")
+        with open(full, "wb") as fh:
+            fh.write(data.replace(b"\n", b"\r\n") if os.linesep == "\n" else data)
+        self.ok("task", "done", "T1")
+        self.ok("task", "done", "T2")
+        with open(os.path.join(self.d, "parts/core.py"), "rb") as fh:
+            data = fh.read()
+        self.assertIn(b"return 500", data)
+        self.assertEqual(data.count(b"\r\n"), data.count(b"\n") if os.linesep == "\n" else 0)
+
+    def test_sources_of_a_task(self):
+        """A task may name a file it is writing itself; a task that is gone leaves no claims behind."""
+        self.go(card("T1", writes=["parts/t1.py", "parts/n.md"]), card("T2"), card("T3"), rules=["sources"])
+        self.ok("task", "start")
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        f = os.path.join(out, "c.json")
+
+        def claims(src):
+            with open(f, "w", encoding="utf-8") as fh:
+                json.dump({"claims": [{"claim": "there are two lines", "status": "sourced", "source": src}]}, fh)
+            return f
+        self.work("T1")
+        self.no("does not exist", "claims", "--from", "T1", "--add", claims("parts/n.md:2"))
+        self.work("T1", "one\ntwo\n", "parts/n.md")
+        self.no("a copy that will be gone", "claims", "--from", "T1", "--add", claims(".bones/work/T1/parts/n.md:2"))
+        self.ok("claims", "--from", "T1", "--add", claims("parts/n.md:2"))
+        self.ok("task", "done", "T1")
+        self.ok("claims", "--from", "T3", "--add", claims("app.py:1"))
+        self.assertIn("claims 2,", self.ok("claims"))
+        self.amend(lambda ts: ts.pop())
+        self.assertIn("claims 1,", self.ok("claims"))
 
     def test_neighbouring_rows_of_a_table(self):
         self.put("parts/table.md", "".join(f"| {i} | TODO |\n" for i in range(6)))

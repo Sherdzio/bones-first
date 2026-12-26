@@ -27,8 +27,8 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 | Field | Meaning |
 |---|---|
-| `needs` | Tasks that must be merged first. Only if this one really uses their result |
-| `why_waits` | Needed with `needs`: which result it uses. Also needed when a card in a later layer touches nothing that the layer before makes; the better answer is to move that card forward |
+| `needs` | Tasks that must be merged first. Only if this one really uses their result, not because both change the same file |
+| `why_waits` | Needed with `needs`: which result it uses. Also needed when a card in a later layer reads nothing that the layer before makes; the better answer is to move that card forward |
 | `reads` | Files it has to understand |
 | `writes` | Files only this task changes, including its own tests |
 | `shares` | Single files that several tasks change in different places: a big module, a route table. They are joined line by line; the same line changed twice is shown to the later one |
@@ -68,7 +68,7 @@ bones.py wait                  returns when a worker asks something, hands in, o
 bones.py tasks                 who is ready, running, done
 ```
 
-Each worker gets its own copy of the project and hands in with `task done`. Then the script runs its check there, merges, and runs all finished checks again in the project. If one fails, the merge is undone. When these repeated checks take longer than a minute, the rest waits for `bones.py check`, which always runs all of them.
+Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the finished checks in the project, as many as fit into ten seconds. If one fails, the merge is undone. Checks that take longer than five seconds are not repeated while others wait. `bones.py check` always runs all of them, side by side: they must not write into the project.
 
 Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
 

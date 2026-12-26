@@ -37,8 +37,9 @@ CONTEXT_LIMIT = 100_000  # tokens one agent should need at most: half of a commo
 READ_FACTOR = 2.5        # attempts, output and re-reading on top of the plain size of the files
 SEARCHED = 48_000        # bytes: a longer file is searched, not read in full, unless the contract lists it in read_fully
 MAX_PARALLEL = 8
-SLOW = 20                # seconds: a check that takes longer is not repeated where its result is already known
-MERGE_BUDGET = 60        # seconds for repeating the checks of other tasks at one merge; the layer check runs them all
+SLOW = 5                 # seconds: a check that takes longer is not repeated while others wait for the merge
+MERGE_BUDGET = 10        # seconds for repeating checks at one merge, while others wait; the layer check runs them all
+MANY = 8                 # with more tasks than this an assumption has to be answered only by those it is linked to
 MESSAGES = {"assumption": "I take this for granted", "change": "I changed something others may rely on",
             "question": "I cannot decide this alone", "blocked": "I cannot go on"}
 COMMON_NAMES = {"index", "main", "init", "__init__", "test", "tests", "readme", "utils", "types", "data", "file", "name"}
@@ -172,6 +173,26 @@ def matches_everything(p):
     return p.strip("./*?") == "" or all(glob_re(p).match(x) for x in ("zq/xq/wq.zzz", "vq/uq.yy"))
 
 
+HASHES = {}  # within one run of the script: what a file held when it looked exactly like this
+
+
+def quick_hash(path):
+    """Reading thousands of unchanged files again and again is most of the work of a merge. Windows does not tell reliably
+    when a file was changed, so there every file is read."""
+    if os.name == "nt":
+        return file_hash(path)
+    t = time.time()
+    st = os.stat(path)
+    look = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
+    old = HASHES.get(path)
+    if old and old[0] == look:
+        return old[1]
+    h = file_hash(path)
+    if t - max(st.st_mtime, st.st_ctime) > 2:  # a younger file could change again without looking different
+        HASHES[path] = (look, h)
+    return h
+
+
 def manifest(root, ignore=()):
     out = {}
     for base, dirs, files in os.walk(root):
@@ -182,7 +203,7 @@ def manifest(root, ignore=()):
             if f.endswith((".pyc", ".pyo")) or os.path.islink(full) or matches(rel, ignore):
                 continue
             with contextlib.suppress(OSError):
-                out[rel] = file_hash(full)
+                out[rel] = quick_hash(full)
     return out
 
 
@@ -486,7 +507,8 @@ def replay(log):
         elif t == "tell":
             s["msgs"].append({**d, "n": len(s["msgs"]) + 1, "replies": {}})
         elif t == "reply":
-            s["msgs"][d["n"] - 1]["replies"][d["from"]] = d["text"]
+            for n in d["n"] if isinstance(d["n"], list) else [d["n"]]:
+                s["msgs"][n - 1]["replies"][d["from"]] = d["text"]
         elif t == "note":
             s["notes"].append(d["text"])
         elif t == "pause":
@@ -1107,14 +1129,19 @@ def run_command(cmd, root, timeout, text_in=None, env=None, on_start=None):
 NOISE = re.compile(r"\b(error|fail(ed|ure)?|exception|traceback|assert\w*|fatal|panic|warning|b[lł][aą]d)\b", re.I)
 
 
+LAST_OUT = {}  # highest number of a stored output that this process has seen
+
+
 def keep_output(root, cmd, code, out):
     """Full output goes to a file, a few telling lines go to the model (Cloudflare's code-mode idea)."""
     os.makedirs(P(root, "out"), exist_ok=True)
-    n = 1 + max([int(f[:-4]) for f in os.listdir(P(root, "out")) if re.match(r"^\d+\.txt$", f)] or [0])
+    n = LAST_OUT.get(root) or max([int(f[:-4]) for f in os.listdir(P(root, "out")) if re.match(r"^\d+\.txt$", f)] or [0])
+    n += 1
     while True:
         try:
             with open(P(root, "out", f"{n}.txt"), "x", encoding="utf-8", newline="\n") as fh:
                 fh.write(f"$ {cmd}\n[exit {code}]\n{out}")
+            LAST_OUT[root] = n
             return n
         except FileExistsError:  # another task was faster
             n += 1
@@ -1244,6 +1271,24 @@ def save_mark(root, c, working_on=None):
     write_json(P(root, "mark.json"), man)
 
 
+def run_together(cards, root):
+    """Checks of finished tasks side by side. Only a pass counts: what fails here is run again alone, it may have been disturbed."""
+    many = min(max(4, os.cpu_count() or 1), 8, len(cards))
+    if many < 2:
+        return {}
+    locks = {u: threading.Lock() for k in cards for u in k.get("uses", [])}
+
+    def one(k):
+        with contextlib.ExitStack() as held:
+            for u in sorted(set(k.get("uses", []))):  # always in the same order, so that nobody waits in a circle
+                held.enter_context(locks[u])
+            return run_criterion(k, root)
+
+    with concurrent.futures.ThreadPoolExecutor(many) as pool:
+        got = dict(zip([k["id"] for k in cards], pool.map(one, cards)))  # noqa: B905 - same length
+    return {k: v for k, v in got.items() if v["ok"]}
+
+
 def evaluate(root, s, c, upto, final=False):
     """Run every command and look at every verdict of layers 1..upto."""
     ls = layers_of(c)
@@ -1257,9 +1302,11 @@ def evaluate(root, s, c, upto, final=False):
         for x in todo:
             if s["closed"].get(x["id"], {}).get("how") == "accepted by user":
                 continue
-            for k in [{**t, "text": t["goal"]} for t in tasks_of(x) if t["id"] not in replaced(tasks_of(x))] + x["criteria"]:
+            cards = [{**t, "text": t["goal"]} for t in tasks_of(x) if t["id"] not in replaced(tasks_of(x))]
+            early = run_together(cards, root)
+            for k in cards + x["criteria"]:
                 if k.get("check"):
-                    r = run_criterion(k, root)
+                    r = early.get(k["id"]) or run_criterion(k, root)
                     results.append(r)
                     lines.append(f"  {'ok  ' if r['ok'] else 'FAIL'} {k['id']}: {k['text']} ({r['why']})")
                     if not r["ok"]:
@@ -2750,12 +2797,16 @@ def news_for(root, s, c, tid, mine, at_the_merge=False):
                         out.append((f, m["task"]))
     if not fresh:
         return out
-    said = ""
+    said, base = "", read_json(W(root, f"{tid}.{s['tasks'][tid]['base']}.json"), "snapshot of the task")
     for f in mine:
-        full = os.path.join(W(root, tid), f)
+        full, old = os.path.join(W(root, tid), f), base.get(f) and origin(root, tid, f, base[f])
         if os.path.isfile(full) and os.path.getsize(full) < BIG_FILE:
+            was = set()
+            if old:
+                with open(old, encoding="utf-8", errors="ignore") as fh:
+                    was = set(fh)
             with open(full, encoding="utf-8", errors="ignore") as fh:
-                said += fh.read() + "\n"
+                said += "".join(x for x in fh if x not in was) + "\n"  # only what this task has written itself
     for f, who in sorted(fresh.items()):
         stem = os.path.splitext(os.path.basename(f))[0]
         named = len(stem) >= 4 and stem.lower() not in COMMON_NAMES and re.search(rf"\b{re.escape(stem)}\b", said)
@@ -2796,6 +2847,14 @@ def section(path, title):
     with open(path, encoding="utf-8") as fh:
         part = fh.read().split(f"## {title}", 1)
     return [x[2:] for x in part[1].split("\n## ")[0].split("\n") if x.startswith("- ")] if len(part) > 1 else []
+
+
+def prove(k, root, keep_in=None):
+    """A check that was stopped from outside says nothing about the work."""
+    r = run_criterion(k, root, keep_in)
+    if STOPPED.is_set():
+        raise Stop(["stopped from outside; nothing was counted"], "start it again, the copies are complete")
+    return r
 
 
 def finish_task(root, tid, kept=""):
@@ -2842,10 +2901,22 @@ def finish_task(root, tid, kept=""):
     news = news_for(root, s, c, tid, mine)
     if news:
         ask_sync(news)
+    taken = []
+    if any(m["n"] > x["since"] and m["task"] != tid for m in s["merges"]):  # nothing to look at: take it over, prove the whole here
+        taken = [y.split()[1].strip(":,") for y in sync_task(root, tid) if y.startswith("  joined ")]
+        s, c, lid, t, x, base = running_task(root, tid)
+        now = manifest(ws, ign)
+        chmod = [f for f in flipped(root, tid) if f in now]
+        mine = sorted({*changed(base, now), *chmod})
+        left = [f for f in mine if markers(tid, os.path.join(ws, f)) or f in x.get("conflicts", {})]
+        if left:
+            raise Stop([f"{f} was changed by another task at the same places meanwhile" for f in left],
+                       "settle it in your copy, then hand in again")
     was, before_check = x["base"], now
     t0 = time.time()
-    r = run_criterion(t, ws, root)
-    slow = time.time() - t0 > SLOW
+    r = prove(t, ws, root)
+    took = time.time() - t0
+    slow = took > SLOW
     if not r["ok"]:
         fail_task(root, tid, lid, [f"the check of {tid} fails in its own copy: {tail_of(r)}"])
     with merging(root):
@@ -2864,7 +2935,7 @@ def finish_task(root, tid, kept=""):
         if news:
             ask_sync(news)
         # true without this work? Then it proves nothing. A slow check is not tested for that, and the report says so
-        weak = False if before else None if slow else run_criterion(t, root)["ok"]
+        weak = False if before else None if slow else prove(t, root)["ok"]
         main = manifest(root, ign)
         clash, joined = [], {}
         for f in mine:
@@ -2907,15 +2978,31 @@ def finish_task(root, tid, kept=""):
             linked = {k for k, up in taskgraph.ancestors(ts).items() if tid in up}
             done = [k for k in ts if k["id"] == tid or s["tasks"].get(k["id"], {}).get("state") == "done"]
             others = [k for k in done if k["id"] != tid and k["id"] not in replaced([t]) and k["id"] not in s["retired"]]
-            for i, k in enumerate([t] + sorted(others, key=lambda k: k["id"] not in linked)):
-                if i and (busy & set(k.get("uses", [])) or k["id"] not in linked and time.time() - t0 > MERGE_BUDGET):
-                    later += 1
-                    continue
-                if not i and slow and alike:
-                    continue  # its copy was the same project: the result is known
-                r = run_criterion(k, root)
+            if slow:  # proven a moment ago in its copy, with everything merged until then
+                later += not alike
+            else:
+                r = prove(t, root)
                 if not r["ok"]:
-                    bad[k["id"]] = tail_of(r)
+                    bad[tid] = tail_of(r)
+            free = [k for k in others if not busy & set(k.get("uses", []))]
+            first = [k for k in free if k["id"] in linked]
+            near = set(t.get("shares", []))
+            rest = [] if slow else sorted((k for k in free if k["id"] not in linked), key=lambda k: not near & set(k.get("shares", [])))
+            while (first or rest) and not bad:
+                if not first and time.time() - t0 > MERGE_BUDGET:
+                    break
+                part = first or rest[:8]
+                first, rest = [], rest if first else rest[8:]
+                fine = run_together(part, root)
+                if STOPPED.is_set():
+                    raise Stop(["stopped from outside; nothing was counted"], "start it again, the copies are complete")
+                for k in part:
+                    if k["id"] not in fine:
+                        r = prove(k, root)
+                        if not r["ok"]:
+                            bad[k["id"]] = tail_of(r)
+                free = [k for k in free if k not in part]
+            later += len(free) + len(others) - len([k for k in others if not busy & set(k.get("uses", []))])
             if not bad:
                 inner, open_points, alone = P(ws, "REPORT.md"), [], None
                 if os.path.isfile(P(ws, "log.jsonl")):
@@ -2942,7 +3029,7 @@ def finish_task(root, tid, kept=""):
             close_journal(root, j)
         if bad:  # whose fault is it? Without the merge the same check has to pass
             card = {k["id"]: k for k in ts}
-            broken = [k for k in bad if k != tid and not run_criterion(card[k], root)["ok"]]
+            broken = [k for k in bad if k != tid and not prove(card[k], root)["ok"]]
     if bad and broken and len(broken) == len(bad):
         record(root, "tell", **{"from": tid, "type": "blocked", "to": ["lead"],
                                 "text": f"the check of {', '.join(broken)} fails in the project even without my work"})
@@ -2959,7 +3046,7 @@ def finish_task(root, tid, kept=""):
     s, c = load_tasks(root)
     ready = ready_tasks(s, c)[0]
     return [f"{tid} is done and merged: {len(mine)} file(s)."
-            + (f" Joined line by line with the work of others: {', '.join(sorted(joined))}." if joined else "")
+            + (f" Joined line by line with the work of others: {', '.join(sorted({*joined, *taken}))}." if joined or taken else "")
             + (f" {later} other check(s) wait for bones.py check." if later else "")
             + (f" Warning for the lead: the check of {tid} passed before this work too, so it proves little." if weak else "")] + \
         ([f"Now ready: {' '.join(ready)}"] if ready else [])
@@ -3153,7 +3240,8 @@ def task_brief(root, tid):
     causes = [d["cause"] for d in s["analyses"].get(lid, [])]
     agreed = [{"from": m["from"], "type": m["type"], "text": m["text"], "your_answer": m["replies"][tid]}
               for m in s["msgs"] if tid in m["replies"]]
-    for k, v in (("messages_to_answer", msgs), ("messages_already_answered", agreed), ("answers_to_you", answers), ("proven_causes_of_earlier_failures", causes),
+    news = [{"from": m["from"], "text": m["text"]} for m in s["msgs"] if tid in m.get("fyi", [])]
+    for k, v in (("messages_to_answer", msgs), ("others_take_for_granted", news), ("messages_already_answered", agreed), ("answers_to_you", answers), ("proven_causes_of_earlier_failures", causes),
                  ("what_failed_last", x.get("why")), ("left_by_the_agent_before_you", x.get("handovers"))):
         if v:
             data[k] = v
@@ -3174,6 +3262,7 @@ def cmd_tell(a, root):
         raise Stop([f"unknown sender {a.sender}"], "bones.py tell ID TYPE \"...\"")
     if len(a.text.strip()) < 15:
         raise Stop(["say it exactly: what was, what is now, or what you need"], "bones.py tell ID TYPE \"...\"")
+    fyi = []
     going = [k for k in ids if k != a.sender and s["tasks"].get(k, {}).get("state") != "done"]
     if a.to:
         to = [x.strip() for x in a.to.split(",") if x.strip()]
@@ -3186,6 +3275,12 @@ def cmd_tell(a, root):
             print(f"{', '.join(late)} is already done; the lead decides whether it opens again.")
     elif a.type in ("question", "blocked"):
         to = ["lead"]
+    elif a.type == "assumption" and a.sender != "lead" and len(going) > MANY:
+        near = {x for p in taskgraph.pairs(ts) for x in (p[0]["id"], p[1]["id"]) if a.sender in (p[0]["id"], p[1]["id"])
+                and set(p[0].get("shares", [])) & set(p[1].get("shares", []))}
+        up = taskgraph.ancestors(ts)
+        to = [k for k in going if k in near or a.sender in up[k]] + ["lead"]
+        fyi = [k for k in going if k not in to]
     elif a.type == "change" and a.sender != "lead":
         up = taskgraph.ancestors(ts)
         to = [k for k in going if a.sender in up[k]] or going
@@ -3198,8 +3293,9 @@ def cmd_tell(a, root):
     if not to:
         print("Nobody is concerned any more; nothing was sent.")
         return
-    record(root, "tell", **{"from": a.sender, "type": a.type, "text": a.text, "to": to})
-    print(f"Sent to {', '.join(to)}. Each has to answer before handing in.")
+    record(root, "tell", **{"from": a.sender, "type": a.type, "text": a.text, "to": to, "fyi": fyi})
+    print(f"Sent to {', '.join(to)}. Each has to answer before handing in."
+          + (f" {len(fyi)} others can read it." if fyi else ""))
 
 
 def seen_answers(root, who, now=None):
@@ -3226,6 +3322,9 @@ def cmd_inbox(a, root):
         time.sleep(1)
     for m in ms:
         print(f"{m['n']}. {m['type']} from {m['from']}: {m['text']}")
+    for m in s["msgs"]:
+        if a.who in m.get("fyi", []):
+            print(f"for information, {m['type']} from {m['from']}: {m['text']}")
     for n, who, x in answers:
         print(f"answer from {who} to your message {n}: {x}")
     seen_answers(root, a.who, [f"{n}:{w}" for n, w, _ in answers])
@@ -3245,8 +3344,7 @@ def cmd_reply(a, root):
             raise Stop([f"message {n} was not sent to {a.who}"], f"bones.py inbox {a.who}")
     if len(a.text.strip()) < 10:
         raise Stop(["say what it means for your work"], "bones.py reply N ID \"...\"")
-    for n in ns:
-        record(root, "reply", **{"n": n, "from": a.who, "text": a.text})
+    record(root, "reply", **{"n": ns if len(ns) > 1 else ns[0], "from": a.who, "text": a.text})
     print("Answered.")
 
 
@@ -3332,6 +3430,8 @@ def run_graph(a, root, lid):
                 return "  " + " ".join(finish_task(root, tid)[:1])
             except Stop as e:
                 tell(f"  {tid}: {e.problems[0].splitlines()[0][:200]}")
+                if STOPPED.is_set():
+                    return f"  {tid}: stopped; its copy stays"
                 s = state(root)
                 if s["tasks"][tid]["fails"] >= MAX_ROUNDS or s["diagnose"] == lid and s["tasks"][tid]["fails"]:
                     return f"  {tid}: stopped, the cause has to be searched"
@@ -3350,7 +3450,7 @@ def run_graph(a, root, lid):
                 for tid in ready_tasks(s, c)[0]:
                     try:
                         start_task(root, tid)
-                        left.append(tid)
+                        busy[pool.submit(work, tid)] = tid
                     except Stop as e:
                         tell(f"  {tid}: {'; '.join(e.problems)}")
                         given_up.add(tid)

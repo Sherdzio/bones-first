@@ -28,7 +28,7 @@ When you are ready:
 BONES task done TASK
 ```
 
-It runs your check, merges your work and tests it together with the others. If it is refused, do what `NEXT:` says. After three failures stop and report: the cause is probably outside your task.
+It runs your check, merges your work and tests it together with the others. If it is refused, do what `NEXT:` says. After a sync, places that you and another task both changed stand in your copy between `<<<<<<< yours` and `>>>>>>> in the project now`: write there what serves both, and delete the markers. After three failures stop and report: the cause is probably outside your task.
 
 If your context is getting full (about 60%): `BONES task handover TASK --note "what is done, what is missing, what I learned"`, then end.
 

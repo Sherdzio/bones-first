@@ -2,6 +2,8 @@
 
 Pure functions, no files, no state. Used by bones.py.
 """
+import functools
+import re
 
 
 def _tokens(pattern):
@@ -46,8 +48,19 @@ def _common(a, b):
     return a == b
 
 
+def _fixed(p):
+    """What every match of a pattern begins with."""
+    p = p.replace("\\", "/")
+    p = p[2:] if p.startswith("./") else p
+    return re.split(r"[*?]", p, maxsplit=1)[0]
+
+
+@functools.lru_cache(maxsize=200_000)
 def overlap(p, q):
     """Is there any path that both patterns match?"""
+    x, y = _fixed(p), _fixed(q)
+    if not x.startswith(y[:len(x)]):
+        return False
     a, b = _tokens(p), _tokens(q)
     todo, seen = [(0, 0)], set()
     while todo:
@@ -67,24 +80,35 @@ def shared(ps, qs):
     return next(((p, q) for p in ps for q in qs if overlap(p.lower(), q.lower())), None)  # some disks ignore case
 
 
+def in_order(tasks):
+    """The ids so that each comes after everything it needs. Raises ValueError with the cycle."""
+    needs = {t["id"]: [n for n in t.get("needs", [])] for t in tasks}
+    out, state = [], {}  # 1: on the way, 2: done
+    for first in needs:
+        way = [(first, iter(needs[first]))] if first not in state else []
+        while way:
+            k, rest = way[-1]
+            state[k] = 1
+            for n in rest:
+                if state.get(n) == 1:
+                    path = [x for x, _ in way]
+                    raise ValueError(" -> ".join([*path[path.index(n):], n]))
+                if n not in state:
+                    way.append((n, iter(needs.get(n, []))))
+                    break
+            else:
+                state[k] = 2
+                out.append(k)
+                way.pop()
+    return out
+
+
 def ancestors(tasks):
     """id -> everything it has to wait for, directly or not. Raises ValueError with the cycle."""
-    needs = {t["id"]: list(t.get("needs", [])) for t in tasks}
-    out = {}
-
-    def visit(k, path):
-        if k in path:
-            raise ValueError(" -> ".join([*path[path.index(k):], k]))
-        if k not in out:
-            got = set()
-            for n in needs.get(k, []):
-                got |= {n} | visit(n, [*path, k])
-            out[k] = got
-        return out[k]
-
-    for k in needs:
-        visit(k, [])
-    return out
+    needs, out = {t["id"]: t.get("needs", []) for t in tasks}, {}
+    for k in in_order(tasks):
+        out[k] = set().union(*({n} | out[n] for n in needs.get(k, [])))
+    return {k: out[k] for k in needs}
 
 
 def pairs(tasks):
@@ -123,16 +147,15 @@ def waves(tasks):
 
 
 def longest_chain(tasks):
-    by = {t["id"]: t for t in tasks}
-    ancestors(tasks)
-    best = {}
-
-    def chain(k):
-        if k not in best:
-            best[k] = max((chain(n) for n in by[k].get("needs", [])), key=len, default=[]) + [k]
-        return best[k]
-
-    return max((chain(k) for k in by), key=len, default=[])
+    by, size, before = {t["id"]: t for t in tasks}, {}, {}
+    for k in in_order(tasks):
+        before[k] = max(by[k].get("needs", []) if k in by else [], key=size.get, default=None)
+        size[k] = 1 + size.get(before[k], 0)
+    k, out = max(by, key=size.get, default=None), []
+    while k is not None:
+        out.append(k)
+        k = before[k]
+    return out[::-1]
 
 
 def needless(tasks):

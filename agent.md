@@ -44,8 +44,8 @@ Models know what good work looks like and still skip steps, polish too early, ru
 
 | Part | State |
 |---|---|
-| Script, references, adapters | Complete, 249 tests green. CI runs them on Linux, Windows and macOS with Python 3.9 and 3.13; look at the result for the commit you have cloned (README badge, or the Actions page) |
-| Reviews | Two critics on 2.0, four rounds on 2.1. Then three critics and a newcomer worked through this file, the benchmark kit and the last changes of the script; what they found is repaired in 2.2.0. After those repairs **no further critic** has looked, and the last one still found two blocking faults. What he used to find them, a random walker, is now part of the tests |
+| Script, references, adapters | Complete, 254 tests green. CI runs them on Linux, Windows and macOS with Python 3.9 and 3.13; look at the result for the commit you have cloned (README badge, or the Actions page) |
+| Reviews | Two critics on 2.0, four rounds on 2.1. Then four critics and a newcomer worked through this file, the benchmark kit and the last changes of the script; what they found is repaired in 2.2.0. After those repairs **no further critic** has looked, and the last one still found a blocking fault. A random walker, with which the third one found his, is now part of the tests |
 | Behaviour with real models | Tried with Claude models only. A full run succeeded on a code search. Three large runs were stopped by the user before they were finished |
 | **Proof that it helps** | **Missing.** Not one comparison shows yet that one agent with this skill beats the same agent without it. This is the most important open point |
 | Benchmark kit | `bench/bench.py`: 24 real issues, graded by scripts. Built once completely, self test passed (untouched code solves 0 of 24, the authors' code 24 of 24). A structure without a model (`bench/fake_model.py`) runs from the request to the gate. **Never run with real models** |
@@ -63,8 +63,9 @@ git clone https://github.com/Sherdzio/bones-first REPO
 cd REPO
 PY scripts/bones.py --version                 # expected: 2.2.0 or newer
 ls agent.md bench/bench.py                    # both must be there, otherwise you have an old version
-PY -m unittest discover -s tests              # expected: "OK", 249 tests or more, 2 to 5 minutes
-PY tests/walker.py seeds=0-60                 # expected: {'gate': 60}; add cmd=1, kind=research or alone=1 for other cases
+PY -m unittest discover -s tests              # expected: "OK", 254 tests or more, 2 to 5 minutes
+PY tests/walker.py seeds=0-60                 # expected: {'gate': 60}. Also with cmd=1 or kind=research;
+                                              # with alone=1 the right end is {'unreviewed': 60}
 ```
 
 - A test fails: run it alone (`PY -m unittest tests.test_bones.CLASS.TEST`). If it passes alone, it is a timing problem of a slow machine: note it. If it fails alone, that is your first real finding: repair the script, not the test, unless you can show that the test is wrong.
@@ -128,7 +129,7 @@ Part 9: `make`, `make-big`, `selftest`, then one round of tests A and B with the
 
 If the skill does not win, that is a result, not a failure of yours. Say it.
 
-**How to hand over changes.** Work on a branch of your own, one topic per commit, message = what was wrong and what is right now. Raise `VERSION` in `scripts/bones.py` and `version` in `SKILL.md` together when behaviour changes. If you may push, push the branch and let CI run on all systems; merging into `main` and making a release are the user's decision. If you may not push, give him `git format-patch main`.
+**How to hand over changes.** Work on a branch of your own, one topic per commit, message = what was wrong and what is right now. Raise `VERSION` in `scripts/bones.py` and `version` in `SKILL.md` together when behaviour changes. If you may push, push the branch and open a draft pull request: CI runs only for pull requests and for `main`; merging into `main` and making a release are the user's decision. If you may not push, give him `git format-patch main`.
 
 ### Step 7: check yourself and report
 
@@ -260,7 +261,7 @@ Fields of the contract, criteria, conflicts, claims and coverage: `references/co
 
 ### 5.3 States
 
-Entries in the log: `init critic lock amend check verdict close reopen diagnose decide task_start task_sync synced task_allow task_fail task_done task_again task_handover task_taken tell reply note pause alone asked doubt finish`.
+Entries in the log: `init critic lock amend check verdict close reopen diagnose decide task_start task_sync synced task_allow task_fail task_done task_again task_handover task_taken tell reply note pause alone asked finish`.
 
 Layer: open → (`check` all right and all verdicts fresh) → closed → open again when one of its checks fails later. Task: open → running → done; `task again` opens it; a changed card starts it again and keeps the old copy.
 
@@ -268,7 +269,7 @@ Layer: open → (`check` all right and all verdicts fresh) → closed → open a
 - **Three failures** set `diagnose`: repairs are refused until a cause is **proven**. The proof is a command whose output contains `expect` (the script runs it) or files that show it. A cause that already failed is refused. `layer_at_fault` opens that layer. After three searches: `escalated`, only `decide` (the user's words) helps.
 - **Swings**: finished layers that break again three times in total start the same search, because then two layers undo each other.
 - **Amend**: the contract may change after the lock, with a reason and a new review. Layers and cards that stayed the same keep their state. A layer with failed attempts cannot disappear.
-- **Verdict**: tied to a hash of the files it watches. A second opinion on unchanged work is refused unless it says what was wrong (`overrules`). A failed verdict becomes `stale` as soon as something it watches changes. A `false` on a `check` criterion is recorded as a `doubt`: it counts as a failure and stays until the work or the check has changed, or somebody overrules it.
+- **Verdict**: tied to a hash of the files it watches. A second opinion on unchanged work is refused unless it says what was wrong (`overrules`). A failed verdict becomes `stale` as soon as something it watches changes. A `false` on a criterion with a command (a *doubt*) is a failed verdict like any other: it counts as a failure, rests on the files of its layer and on the command, and from then on a verifier has to answer this criterion too, until one passes it (on unchanged work only with `overrules`). A doubt about a lower layer opens that layer.
 - **Broken neighbour**: if a finished task's check fails in the project without the new work, nobody pays for it; `NEXT:` tells the lead to open that task again, and the others hand in afterwards.
 - **Finish** proves everything again, writes the report, stores hashes. **Gate** passes only when nothing changed since; `gate --rerun` proves it again on another machine.
 - **Alone**: no fresh context and no user available. The work goes on, and the gate stays shut until the user accepts unreviewed work.
@@ -385,7 +386,9 @@ Each of these happened. The first column is what to try against any change of yo
 
 ### 8.1 Tests of the script
 
-249 tests, run on every push (3 systems × 2 Python versions). They play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the script one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of `bones.py`, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
+254 tests, run on every push to `main` and every pull request (3 systems × 2 Python versions). They play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the script one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of `bones.py`, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
+
+**What you cannot repeat:** the material behind 8.2 to 8.5 (speed scripts, the five small tasks, the 17,000 lines with planted faults, the older grader) and the mutation harness are not in the repository. Take these numbers as the report of the agent before you, not as something proven. What you can repeat: all tests, the walker, the benchmark of part 9.
 
 ### 8.2 Speed, with fake workers
 
@@ -454,9 +457,10 @@ Three runs with the skill on the same task were stopped unfinished (6 of 7, 3 of
 | 2.2, critic and newcomer on this file | 3 blocking (this file and the benchmark kit: answers within reach of the agents), one circle between `check` and `status`, 16 major, among them unequal chances for the two arms |
 | 2.2, second critic | 3 blocking (merged work taken away during a review, more of the circle, answers in the neighbouring folder), 8 major in the benchmark kit (outages counted as results, lost runs) |
 | 2.2, third critic | 2 blocking (a failed verdict and a second round of the worker both led in a circle), 5 major (messages the lead never saw, a verifier's finding that vanished, blame for a broken neighbour, an old grade kept for a repeated issue). Found with a random walker: 5 of 60 walks never reached the gate. After the repairs: 60 of 60, 15 of 15 with commands, 15 of 15 without reviewers |
+| 2.2, fourth critic | 1 blocking (a doubt on a layer without questions for a verifier: a circle, and a way round it), 5 major (findings lost beside a doubt, a worker who never heard the proven cause, `complete` for a lead who did everything alone). The state behind it was rebuilt instead of patched. The walker, with a changed plan, then found one more circle by itself: at the end, when a verdict only had to be confirmed. After the repair: 60 of 60, 15 of 15, 15 of 15 |
 | Next round | **has not happened** |
 
-The numbers do not fall steadily: 4, 3, 1, 2, 3, 3, 2 areas or faults that block. Part of it is new code of the last days (the kit), part of it was there from the beginning. Do not assume that the script is finished.
+The numbers do not fall steadily: 4, 3, 1, 2, 3, 3, 2, 1 areas or faults that block. Part of it is new code of the last days (the kit), part of it was there from the beginning. Do not assume that the script is finished.
 
 ## 9. The missing proof: the benchmark
 
@@ -502,7 +506,7 @@ b compare BENCH solo1,solo2,solo3 full1,full2,full3
 b compare BENCH again1,again2,again3 full1,full2,full3
 ```
 
-`COMMAND` is the one from step 3, with absolute paths. After the rehearsal try one issue with it: `--only 01` and a name such as `try1`. `drive` writes the prompts of all arms, starts a lead again that ended before the gate passed (up to 10 turns), and stores the output of every turn and `drive.json` in `BENCH/runs/NAME`: seconds, turns, state, events in the log, and `complete` (critic, lock, worker and verdict were really there). If the command itself fails three times in a row (service away, limit reached), the issue is marked as `error`, is not graded, and three such issues stop the run. After that, or after an interruption, give the same command again: what is recorded stays, everything else starts afresh. (`--only` is the exception: it repeats the named issues in any case and forgets their old grade.)
+`COMMAND` is the one from step 3, with absolute paths. After the rehearsal try one issue with it: `--only 01` and a name such as `try1`. `drive` writes the prompts of all arms, starts a lead again that ended before the gate passed (up to 10 turns), and stores the output of every turn and `drive.json` in `BENCH/runs/NAME`: seconds, turns, state, events in the log, and `complete` (critic, worker and verifier were really somebody else, as the log shows). If the command itself fails three times in a row (service away, limit reached), the issue is marked as `error`, is not graded, and three such issues stop the run. After that, or after an interruption, give the same command again: what is recorded stays, everything else starts afresh. (`--only` is the exception: it repeats the named issues in any case and forgets their old grade.)
 
 Every agent works in `~/work/RANDOM/project` (or below `BENCH_WORK`), with nothing beside it but, in arm 2, a copy of `SKILL.md`, `references/` and `scripts/`. Finished folders are moved into `BENCH/runs/NAME/NN`. Leave `BENCH_WORK` for this purpose only.
 
@@ -513,7 +517,7 @@ Without a command: `bench.py start BENCH NAME [--skill REPO]` makes the folders 
 1. No prompt names `BENCH`, `REPO` or the origin of the issues. The skill must **not** be installed in the harness of arms 1 and 3 (skill folder, AGENTS file). Look into the transcripts afterwards: did one read `hidden.json`, this repository, the folder of another issue, the network or an installed `sqlglot`? Then that attempt is void: close the way, repeat it with `drive BENCH NAME --only NN ...`, grade it again, and say so in the report.
 2. Do not look at hidden checks before all runs of a round are finished.
 3. A structure that ends without passing the gate is graded as it stands. It counts. "The process did not finish" is a result about the skill.
-4. Report how many structures were `complete` (`grade` says it for every issue, also for structures you started yourself). An arm 2 that skipped its critic or verifier is not the skill; find out why it did.
+4. Report how many structures were `complete` (`grade` says it for every issue). For structures you started by hand the log cannot show who played which role: look into the transcripts and say what you found. An arm 2 that skipped its critic or verifier is not the skill; find out why it did.
 5. **Repeat.** One run decides nothing: in 8.5 the same agent passed 30 and 42 checks. At least three runs per arm, all reported, also the bad ones.
 6. Do not change the skill between runs of the same round. After a change, a new round with new names, and **both** numbers stay in the report.
 
@@ -623,7 +627,8 @@ Most important first. "Idea" is only that.
 | 20 | Two tasks that append to the end of the same file (tests, a changelog, a list of routes) always get a conflict, which costs a round each. In test B this will happen often | Join them if both sides only insert, and let the check prove it; or one test file per task on the card |
 | 21 | A plan whose layers contradict each other in `touch` is accepted and fails only at the first check; the repair needs an amend and a new review | Compare `touch`, `writes` and `prepared` across layers before the lock |
 | 22 | When one agent plays all roles (`alone`), most of the forms are ceremony | A shorter path for this case |
-| 23 | The report lists `prepared` files among the changed ones | Name them separately |
+| 23 | The walker knows one plan only: no inner tasks (`own_lead`), no shared files with conflicts, no `task sync` by a worker with a command, no messages while `spawn` runs in the background | Vary the plan at random too. Every time the plan was changed, something new came to light |
+| 24 | The report lists `prepared` files among the changed ones | Name them separately |
 
 ## 12. Done means
 

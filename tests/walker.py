@@ -45,6 +45,8 @@ def play(brief, cwd, st):
         again = {} if bad or not m.get("failed_before") else {"overrules": "the earlier reader misread the text here"}
         vs = [{"criterion": k["id"], "pass": not bad or blind, "observed": "says it is bad here and there" if bad else "looked at all and it reads well",
                "evidence": ["REQ.md"], **again} for k in layer["criteria"] if k.get("judge")]
+        if bad and layer["id"] == "all" and rnd.random() < 0.5:  # a layer that has only commands
+            vs.append({"criterion": "L3.1", "pass": False, "observed": "the command cannot see that the text is empty of sense"})
         for k in layer["criteria"]:
             if k.get("check") and (blind or any(f["criterion"] == k["id"] for f in m.get("failed_before", []))):
                 vs.append({"criterion": k["id"], "pass": not blind, "observed": "the command cannot see that the text is empty of sense", **again})
@@ -109,8 +111,8 @@ class W:
          'sharpened':{'understood':'a small set of text files which together say good things','professional':['say what empty means','check all together'],'raw_material':['REQ.md'],'outside_check':'a stranger reads the files aloud and nods','proposals':[]},
          'why_no_split':'L1 and L3: one decision each, nothing can be cut there',
          'layers':[{'id':'L1','scale':1,'name':'Frame','touch':['frame.txt'],'criteria':[cr('L1.1','frame.txt'),ju('L1.2','frame.txt'),{'id':'L1.3','text':'missing file is noticed','must_fail':True,'expect':'FileNotFoundError','check':f'{PY} -c "open(\'nofile.txt\')"'}]},
-          {'id':'L2','scale':3,'name':'Parts','tasks':[t(1),t(2),t(3,needs=['T1'],why_waits='uses the text which T1 writes into p1.txt',reads=['p1.txt'])],'criteria':[cr('L2.1','p1.txt'),ju('L2.2','p*.txt'),{'id':'L2.3','text':'all together','check':f'{PY} -c "[open(\'p%d.txt\' % i).read() for i in (1,2,3)]"'}]},
-          {'id':'L3','scale':4,'name':'Details','touch':['det.txt'],'criteria':[cr('L3.1','det.txt'),ju('L3.2','det.txt')]}]}
+          {'id':'L2','scale':3,'name':'Parts','tasks':[t(1),t(2),t(3,needs=['T1'],why_waits='uses the text which T1 writes into p1.txt',reads=['p1.txt'])],'criteria':[cr('L2.1','p1.txt'),{**ju('L2.2','p*.txt'),'watch':['*.txt'],'recheck':'at_finish'},{'id':'L2.3','text':'all together','check':f'{PY} -c "[open(\'p%d.txt\' % i).read() for i in (1,2,3)]"'}]},
+          {'id':'L3','scale':4,'name':'Details','touch':['det.txt'],'criteria':[cr('L3.1','det.txt')]}]}
         if v: c['goal']+=f' version {v}'
         return c
     def refuse(s,why,a,t):

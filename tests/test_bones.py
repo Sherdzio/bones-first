@@ -467,6 +467,70 @@ class FoundByTheCritic(Case):
         self.put("docs/guide.md", "An empty list gives 0.\n")
         self.no("matches no file", "verdict", self.verdict())
 
+    def doubtful(self):
+        c = self.contract()
+        c["layers"][1]["criteria"].append({"id": "L2.2", "text": "the guide has a file", "check": self.py("open('docs/guide.md')")})
+        self.start(layers=c["layers"])
+        self.good = {"criterion": "L2.1", "pass": True, "observed": "first paragraph covers empty input", "evidence": [".bones/evidence/look.txt"]}
+
+    def test_a_doubt_on_a_layer_of_commands(self):
+        """L1 has no question for a verifier. What he sees there all the same is neither a circle nor forgotten."""
+        self.doubtful()
+        self.ok("check")
+        self.put("docs/guide.md", "empty input gives 0\n")
+        self.no("does not see", "verdict", self.verdict(verdicts=[self.good, {"criterion": "L1.1", "pass": False, "observed": "it adds texts as well as numbers"}]))
+        self.assertIn("[>] L1", self.ok("status"))
+        self.assertIn("adds texts", self.ok("status"))
+        self.assertIn("L1.1", self.ok("brief", "verifier"))
+        self.no("L1.1: verdict failed", "check")
+        self.put("other.txt", "nothing to do with it")
+        self.assertIn("(verdict failed)", self.b("check")[1])
+        os.remove(os.path.join(self.d, "other.txt"))
+        self.put("app.py", "def total(xs):\n    return sum(int(x) for x in xs)\n")
+        self.no("L1.1: verdict stale", "check")
+        self.ok("verdict", self.verdict("L1", verdicts=[{"criterion": "L1.1", "pass": True, "observed": "texts are refused now, tried three of them"}]))
+        self.ok("check")
+
+    def test_doubt_and_verdict_in_one_answer(self):
+        self.doubtful()
+        self.ok("check")
+        self.put("docs/guide.md", "empty input gives 0\n")
+        no = {**self.good, "pass": False, "observed": "it does not say what empty means"}
+        self.b("verdict", self.verdict(verdicts=[no, {"criterion": "L2.2", "pass": False, "observed": "the guide is in mirror writing"}]))
+        for word in ("mirror writing", "what empty means"):
+            self.assertIn(word, self.ok("status"))
+            self.assertIn(word, self.ok("brief", "worker"))
+        self.assertEqual(bones.load(self.d)[0]["rounds"]["L2"], 1)
+        self.no("what empty means", "verdict", self.verdict(verdicts=[no]))  # somebody else who sees the same may say so
+
+    def test_a_skipped_command_is_no_doubt(self):
+        self.doubtful()
+        self.ok("check")
+        self.put("docs/guide.md", "empty input gives 0\n")
+        self.ok("verdict", self.verdict(verdicts=[self.good, {"criterion": "L2.2", "pass": None, "observed": "run by the script"}]))
+        self.ok("check")
+
+    def test_the_worker_hears_why_the_layer_is_open_again(self):
+        self.start()
+        self.ok("check")
+        self.ok("reopen", "L1", "--why", "the unit is missing everywhere")
+        self.assertIn("the unit is missing", self.ok("brief", "worker"))
+
+    def test_the_end_asks_for_what_is_to_be_confirmed(self):
+        c = self.contract()
+        c["layers"][1]["criteria"][0]["recheck"] = "at_finish"
+        c["layers"].append({"id": "L3", "scale": 5, "name": "Polish", "touch": ["docs/more.md"], "criteria": [
+            {"id": "L3.1", "text": "there is more", "check": self.py("open('docs/more.md')")}]})
+        c["why_no_split"] += "; L3 is one line"
+        self.start(layers=c["layers"], why_no_split=c["why_no_split"])
+        self.ok("check")
+        self.put("docs/guide.md", "empty input gives 0\n")
+        self.ok("verdict", self.verdict())
+        self.ok("check")
+        self.put("docs/more.md", "more\n")
+        self.ok("check")
+        self.assertIn("confirmed at the end: L2.1", self.ok("status"))
+
     def test_a_fault_no_command_sees_is_kept(self):
         c = self.contract()
         c["layers"][1]["criteria"].append({"id": "L2.2", "text": "the guide has a file", "check": self.py("open('docs/guide.md')")})
@@ -477,9 +541,11 @@ class FoundByTheCritic(Case):
         self.no("does not see", "verdict", self.verdict(verdicts=[good, {"criterion": "L2.2", "pass": False, "observed": "the guide is in mirror writing"}]))
         self.assertIn("mirror writing", self.ok("status"))
         self.assertIn("mirror writing", self.ok("brief", "worker"))
-        self.no("nothing has changed since", "verdict", self.verdict(verdicts=[good]))
-        self.put("docs/guide.md", "empty input gives 0, readable\n")
         self.ok("verdict", self.verdict(verdicts=[good]))
+        self.no("L2.2: verdict failed", "check")
+        self.put("docs/guide.md", "empty input gives 0, readable\n")
+        self.no("L2.2: verdict stale", "check")
+        self.ok("verdict", self.verdict(verdicts=[good, {"criterion": "L2.2", "pass": True, "observed": "readable from left to right now"}]))
         self.ok("check")
 
     def test_status_after_a_repaired_command(self):
@@ -885,7 +951,7 @@ class Research(Case):
         self.no("a fault that its command does not see: the example in the guide crashes", "verdict", self.put(".bones/v2.json", d) or os.path.join(self.d, ".bones/v2.json"))
         d["verdicts"][-1]["pass"] = True
         self.put(".bones/v2.json", d)
-        self.no("nothing has changed since", "verdict", os.path.join(self.d, ".bones/v2.json"))
+        self.no("nothing it watches has changed since", "verdict", os.path.join(self.d, ".bones/v2.json"))
         d["verdicts"][-1]["overrules"] = "the example was read in the wrong shell"
         self.put(".bones/v2.json", d)
         self.ok("verdict", os.path.join(self.d, ".bones/v2.json"))

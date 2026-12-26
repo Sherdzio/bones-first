@@ -166,6 +166,7 @@ def units_of(repo, k):
 
 
 GRADES = threading.Lock()
+ROLES_SEEN = {True: '', False: ', A ROLE WAS MISSING', None: ', roles not visible in the log'}
 DEAD = "the library cannot be imported"
 RULES = """rest of the library does it. Everything that works today has to keep working, unless a report asks for a different result. Add tests.
 Do not use the network, pip, or another copy of the library on this machine.
@@ -415,7 +416,7 @@ def end_all(p, mark):
 
 
 def events_of(d):
-    """What the log of a structure says, and whether every role was really there."""
+    """What the log of a structure says, and whether every role was really somebody else: True, False, or None if the log cannot tell."""
     log, es = os.path.join(d, ".bones", "log.jsonl"), []
     if os.path.exists(log):
         with open(log, encoding="utf-8", errors="replace") as fh:
@@ -423,11 +424,13 @@ def events_of(d):
                 with contextlib.suppress(ValueError):
                     es.append(json.loads(y))
     e = {k: sum(x["type"] == k for x in es) for k in EVENTS}
-    if e["critic"] and e["verdict"] and not e["task_done"] and not any(x["type"] == "asked" for x in es):
-        e["workers_asked"] = None  # sub-agents started by hand leave no trace: look into the transcript
-        return e, bool(e["lock"])
-    e["workers_asked"] = sum(x["type"] == "asked" and x["data"]["role"] == "worker" for x in es)
-    return e, bool(e["critic"] and e["lock"] and e["verdict"] and (e["task_done"] or e["workers_asked"]))
+    asked = {x["data"]["role"] for x in es if x["type"] == "asked"}
+    e["asked"] = sorted(asked)
+    if not (e["critic"] and e["lock"] and e["verdict"]) or any(x["type"] == "alone" for x in es):
+        return e, False
+    if os.path.exists(os.path.join(d, "..", "roles.json")) or asked:  # every role had a command, so whoever was started is in the log
+        return e, {"critic", "verifier"} <= asked and bool("worker" in asked or e["task_done"])
+    return e, None  # sub-agents started by hand leave no trace: look into the transcript
 
 
 def drive(root, name, args):
@@ -561,6 +564,8 @@ def grade_one(root, name, n):
     more = {}
     if os.path.isdir(os.path.join(code, ".bones")):
         more["events"], more["complete"] = events_of(code)
+        with contextlib.suppress(OSError, ValueError, KeyError), open(os.path.join(root, "runs", name, "drive.json"), encoding="utf-8") as fh:
+            more["complete"] = json.load(fh)[n]["complete"]  # it was judged while the roles were still known
     if "of" in h:  # the big task: how many of its issues are solved
         more = {**more, "issues_solved": sorted({x for x in h["of"] if all(g for g, y in zip(got, h["of"]) if y == x)}), "issues": len(set(h["of"])), "all_issues": sorted(set(h["of"]))}
         print(f"big: {len(more['issues_solved'])}/{more['issues']} issues solved: {' '.join(more['issues_solved'])}")
@@ -584,7 +589,7 @@ def grade(root, name, only):
             x = f.result()
             res[x["issue"]] = x
             print(f"{x['issue']} {'SOLVED' if x['solved'] else 'open  '} {x['passed']:2}/{x['of']:2} hidden, {len(x['old_tests_broken'])} old broken"
-                  f"{'' if x['changed'] else ', NOTHING CHANGED'}{'' if x.get('complete', True) else ', a role was missing'}: {x['title']}", flush=True)
+                  f"{'' if x['changed'] else ', NOTHING CHANGED'}{ROLES_SEEN[x.get('complete', True)]}: {x['title']}", flush=True)
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(res, fh, indent=1)
     missing = [n for n in every if n not in res]

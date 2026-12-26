@@ -9,7 +9,7 @@
 | `rules` | Extra proof for any kind: `conflicts`, `must_fail`, `sources` |
 | `in_scope` | File patterns that may change: `src/**`, `*.md`, `docs/` |
 | `out_of_scope` | What is deliberately not done, in words |
-| `prepared` | Files written before the lock because the checks need them: `tools/**`. Never inside `.bones/`: the copies of the workers do not have that folder |
+| `prepared` | Files written before the lock and frozen by it: what the checks need (`tools/**`), and a format all parts rest on. Never inside `.bones/`: the copies of the workers do not have that folder |
 | `allow_self_review` | `true` only if the user agrees to go without an independent critic and verifier. The report says so |
 | `ignore` | Generated files that do not count as changes: `dist/**` |
 | `read_fully` | Files that must be read line by line; they count in full when the size of a task is estimated |
@@ -19,7 +19,7 @@
 | `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria`, and `tasks` if the work is cut: [split.md](split.md) |
 | `why_no_split` | Needed when a layer after the first has no tasks: which one, and why one agent has to do all of it |
 | `context_limit` | Tokens one agent may need. Only lower than what the user allows (100000, or his own number: `bones.py roles --context N --quote "his words"`), never higher |
-| `max_parallel` | Tasks at the same time, default 8 |
+| `max_parallel` | Tasks at the same time, default 32. Changing it after the lock needs a new review |
 
 The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
 
@@ -35,7 +35,7 @@ The result has to exist as files. For work outside the computer, that is a plan,
 - `must_fail` passes only if the command fails **and** prints `expect`. That proves the check can catch the problem.
 - In a pipe (`a \| b`) only the last command counts, so it needs `expect`. (Except `\| diff` and `\| cmp`.) Endings such as `\|\| true` are refused.
 - Ask a `judge` question that two strangers would answer the same way. "Is anything unsuitable?" invites taste; "Does it name date, room and price?" does not.
-- `judge` is answered by the verifier. When **anything** in a file in `watch` changes, the verdict is out of date. A folder needs a slash: `docs/`. With `"recheck": "at_finish"` it is confirmed once at the end instead of at once. Use that when later layers work on the same file.
+- `judge` is answered by the verifier. When **anything** in a file in `watch` changes, the verdict is out of date. A folder needs a slash: `docs/`. With `"recheck": "at_finish"` it is confirmed once at the end instead of after every change; the first verdict is still due before its layer closes. Use that when later layers work on the same file. In early layers prefer a `check`.
 
 Contracts run commands on your computer. Read a contract from someone else before you lock it.
 

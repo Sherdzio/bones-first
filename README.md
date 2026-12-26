@@ -85,11 +85,11 @@ Lead, worker, critic, verifier, and a gate that is not a model. No chain of job 
 You write the vision. The lead cuts the work into tasks with a goal, the files they read and change, what they give to others and what they take for granted. The script calculates which ones can run together, the critic looks for hidden links, and then the workers start side by side:
 
 ```
-L2: 20 tasks, up to 10 at the same time, in 2 wave(s): T1 T2 T3 ... T10 | U1 U2 U3 ... U10
-  longest chain: T1 -> U1 (more agents cannot make it shorter)
+  L2: 20 tasks, up to 10 at the same time, in 2 wave(s): T1 T2 T3 ... T10 | U1 U2 U3 ... U10
+    longest chain: T1 -> U1 (more agents cannot make it shorter)
 ```
 
-A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering those meant for him. [How to cut](references/split.md), [design](docs/design-2.0.md)
+A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering those meant for him. [How to cut](references/split.md), [design and reasons](agent.md)
 
 ## Your models, your choice
 
@@ -105,12 +105,12 @@ Before the first task the agent asks you who plays which role: which model, from
 - It cannot see who really wrote a review. It compares names and versions and demands evidence. Someone determined to cheat can. `gate --rerun` in CI is the answer to that.
 - It costs time and tokens. Use `--size small` for small things and nothing at all for one-liners.
 - Contracts run commands on your computer. Read a contract from someone else before you lock it.
-- **For work that fits into one agent we have shown no benefit.** Claude Sonnet 5.6 alone solved our five small and medium tasks almost perfectly; the full process was not run on them. Searching 17,000 lines for 34 hidden defects, one agent found 31, the full process 33, but with a stronger lead (Opus) that had built the task. One run each, so this is an observation, not a proof. The clearest effect came from the independent critic: two reviews of this very script found 32 serious defects while all its tests were green. [All numbers](docs/experiment-2.0.md)
+- **That it gives better results than one good agent alone is not shown yet.** On small tasks one agent was as good; larger comparisons were too few or not finished. The clearest effect so far came from the independent critics: they found about 80 faults in this very script while all its tests were green. Numbers, plan and open points: [agent.md](agent.md). Measure it yourself: [bench](bench/bench.py).
 - It enforces what can be checked. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
 
 ## Files
 
-[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md).
+[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) compares it with a single agent on 24 real issues.
 
 ```bash
 python -m unittest discover -s tests   # the tests play a dishonest agent and must be refused

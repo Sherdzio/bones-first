@@ -77,7 +77,7 @@ Read the results, not the way there. As lead you answer questions, decide what c
 | Happens | Do |
 |---|---|
 | A worker asks | `bones.py reply N lead "..."`. If the answer concerns others: `bones.py tell lead assumption "..."` |
-| A running task needs a file outside its card | `bones.py task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
+| A running task needs a file outside its card | Nothing, if the file is in `in_scope` and on no other card: it is taken along and reported. Otherwise `bones.py task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
 | A finished task needs a repair | `bones.py task again ID --why "..."` |
 | A fact or its source is wrong | `bones.py claims --from T1 --add FILE` replaces the list of that task, also when it is done |

@@ -62,15 +62,16 @@ Every criterion has exactly one kind of proof:
 - `judge`: a question for the verifier, plus `watch`, the files it depends on.
 
 Words such as "good" or "works properly" are refused. Write what one would see or measure.
-Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it.
+Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it. A format or a decision that all parts rest on is best written now too, into `prepared`: then the critic sees it.
 Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
 
-**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent; the critic looks for hidden links. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent; the critic looks for hidden links. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Up to 32 run at once; `max_parallel` changes that, but only before the lock. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
 
-## 2. Critic, conflicts, lock
+## 2. Conflicts, critic, lock
 
+- With kind `code` (not on small tasks): look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan. If there is a conflict, tell the user before you build.
+- Try each `check` command once. "The file is not there yet" is fine; a command that can never run is not.
 - `bones.py brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones.py critic FILE`.
-- With kind `code` (not on small tasks): look for conflicts with what already exists **before** you start and write `.bones/conflicts.json`. If there is a conflict, tell the user before you build.
 - `bones.py lock` freezes the contract. A later change needs `amend --reason` and a new review. Keep the id of a layer that has failed before.
 
 ## 3. Work, one layer at a time

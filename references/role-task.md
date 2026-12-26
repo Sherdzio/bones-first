@@ -4,7 +4,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
-- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? Ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
+- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
 - If `left_by_the_agent_before_you` is there, go on from that. Do not start again.

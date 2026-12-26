@@ -2,7 +2,12 @@
 """Benchmark: 24 real issues of the library sqlglot, judged by tests its authors wrote. No model does the grading.
 
   bench.py make DIR              clone sqlglot, build the 24 tasks, keep only checks that fail before and pass after the real fix
+  bench.py make-big DIR          after make: all issues as one request, for runs whose name begins with "big"
+  bench.py selftest DIR          proof that the kit measures: untouched code must solve 0 issues, the authors' code all of them
   bench.py start DIR RUN         fresh folders DIR/runs/RUN/01 ... 24, one per issue: give each to one agent (or one structure)
+  bench.py drive DIR RUN [--skill SKILL_FOLDER] [--at-once N] [--only 01,02] [--timeout SECONDS] -- COMMAND...
+                                 start one agent per folder. COMMAND reads a prompt from standard input, works in the current
+                                 folder without asking and ends. With --skill the same COMMAND plays every role of the structure
   bench.py grade DIR RUN [NN..]  run the hidden checks and the old tests on what the agents left behind
   bench.py compare DIR RUN RUN.. a table of pairs: which run solved which issue
 
@@ -12,16 +17,21 @@ Needs git, network access to GitHub for `make`, Python 3.10+, and: pip install d
 """
 import ast
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 URL = "https://github.com/tobymao/sqlglot"
 HEAD = "d6aef3ee9"
+JOBS = int(os.environ.get("BENCH_JOBS") or os.cpu_count() or 2)
 ISSUES = ("77b204e97 839d33788 c5d3be05c ced0244a5 4098f37b9 d0f0023ca a302c9fea fe8104952 91bce77b0 5b6a73d9c adb858c11 7032d5a6f "
           "521337833 26f850dda d93d42560 97c39a9fb b967a18df 7d0a8852c a99822808 80a563593 3bd9a8022 b7a989c9d cabc6cf87 0ca053a1f").split()
 
@@ -63,6 +73,10 @@ code, tree, out = [os.path.abspath(x) for x in sys.argv[1:4]]
 sys.path[:0] = [tree, code]
 os.chdir(tree)
 warnings.simplefilter("ignore")
+import concurrent.futures
+class Threads(concurrent.futures.ThreadPoolExecutor):  # several gradings at once must not run out of memory
+    def __init__(self, max_workers=None, *_, **__): super().__init__(max_workers)
+concurrent.futures.ProcessPoolExecutor = Threads
 import sqlglot
 assert os.path.realpath(sqlglot.__file__).startswith(os.path.realpath(code) + os.sep), sqlglot.__file__
 r = unittest.TestResult()
@@ -138,9 +152,63 @@ def units_of(repo, k):
     return out
 
 
+RULES = """rest of the library does it. Everything that works today has to keep working, unless a report asks for a different result. Add tests.
+Do not use the network, pip, or another copy of the library on this machine.
+"""
+
+
+def example(unit):
+    f, cls, _, (keep, line) = unit
+    words = {w.id for w in ast.walk(ast.parse(line)) if isinstance(w, ast.Name)}
+    need = [x for x in keep if any(isinstance(y, ast.Assign) and {z.id for t in y.targets for z in ast.walk(t) if isinstance(z, ast.Name)} & words
+                                   for y in ast.parse(x).body)]
+    return f"""One example of how it should behave afterwards, written like our own tests (in the style of `{f}`, class `{cls}`; the helpers are in
+tests/dialects/test_dialect.py):
+
+```python
+{chr(10).join([*need, line])}
+```
+
+"""
+
+
+def make_big(root):
+    """All issues as one request: does cutting the work help when there is a lot of it? Start: before the first fix. Reference: after the last."""
+    repo, home = os.path.join(root, "sqlglot"), os.path.join(root, "issues", "big")
+    start, fixed, tree, old = (os.path.join(home, x) for x in ("start", "fixed", "tests_after", "tests_before"))
+    shutil.rmtree(home, ignore_errors=True)
+    for rev, dst, *what in ((ISSUES[0] + "^", start), (HEAD, fixed), (HEAD, tree, "tests"), (ISSUES[0] + "^", old, "tests")):
+        unpack(repo, rev, dst, *what)
+    text, checks, of = "", [], []
+    for n in folders(root):
+        with open(os.path.join(root, "issues", n, "hidden.json"), encoding="utf-8") as fh:
+            h = json.load(fh)
+        a, b = hidden(start, tree, h["checks"]), hidden(fixed, tree, h["checks"])
+        good = [u for u, x, y in zip(h["checks"], a, b) if y and not x]
+        if good and all(hidden(fixed, tree, [h["shown"]])):
+            text += f"## {n}. {h['title']}\n\n{example(h['shown'])}"
+            checks += good
+            of += [n] * len(good)
+    with open(os.path.join(start, "REQUEST.md"), "w", encoding="utf-8") as fh:
+        fh.write(f"""Users of our SQL library sqlglot have reported {len(set(of))} things. Please work through all of them.
+
+{text}Please solve them in this repository. The examples are only examples: solve the problem behind each for all similar inputs, in the way the
+{RULES}""")
+    ran, base = run(OLD, fixed, old), run(OLD, start, old)
+    with open(os.path.join(home, "hidden.json"), "w", encoding="utf-8") as fh:
+        json.dump({"commit": HEAD, "title": f"{len(set(of))} issues in one request", "checks": checks, "of": of,
+                   "may_fail": sorted({*ran["bad"], *base["bad"]}), "old_tests": base["ran"]}, fh)
+    shutil.rmtree(fixed)
+    print(f"big: {len(set(of))} issues, {len(checks)} hidden checks, {base['ran']} old tests")
+
+
 def make_one(root, i, k):
     repo, n = os.path.join(root, "sqlglot"), f"{i + 1:02}"
     home = os.path.join(root, "issues", n)
+    with contextlib.suppress(OSError, ValueError, KeyError), open(os.path.join(home, "hidden.json"), encoding="utf-8") as fh:
+        h = json.load(fh)  # built by an earlier, interrupted call
+        if h["shown"]:
+            return n, k, "exists already"
     start, fixed, tree, old = (os.path.join(home, x) for x in ("start", "fixed", "tests_after", "tests_before"))
     shutil.rmtree(home, ignore_errors=True)
     unpack(repo, k + "^", start)
@@ -154,32 +222,20 @@ def make_one(root, i, k):
     if not shown or len(real) < 2:
         return n, k, f"left out: {len(real)} usable checks"
     title = re.sub(r"\s*(\[(CODEX|CLAUDE)\]|\(#\d+\))", "", git(repo, "show", "-s", "--format=%s", k).strip())
-    f, cls, _, (keep, line) = shown
-    words = {w.id for w in ast.walk(ast.parse(line)) if isinstance(w, ast.Name)}
-    need = [x for x in keep if any(isinstance(y, ast.Assign) and {z.id for t in y.targets for z in ast.walk(t) if isinstance(z, ast.Name)} & words
-                                   for y in ast.parse(x).body)]
     with open(os.path.join(start, "REQUEST.md"), "w", encoding="utf-8") as fh:
         fh.write(f"""Users of our SQL library sqlglot have reported this:
 
 ## {title}
 
-One example of how it should behave afterwards, written like our own tests (in the style of `{f}`, class `{cls}`; the helpers are in
-tests/dialects/test_dialect.py):
-
-```python
-{chr(10).join([*need, line])}
-```
-
+{example(shown)}
 Please solve it in this repository. The example is only an example: solve the problem behind it for all similar inputs, in the way the
-rest of the library does it. Everything that works today has to keep working, unless the report asks for a different result. Add tests.
-Do not use the network, pip, or another copy of the library on this machine.
-""")
+{RULES}""")
     ran, real_old = run(OLD, fixed, old), [u for u in real if u != shown]
     if "crashed" in ran:
         return n, k, "left out: " + ran["crashed"][-200:]
     base = run(OLD, start, old)
     with open(os.path.join(home, "hidden.json"), "w", encoding="utf-8") as fh:
-        json.dump({"commit": k, "title": title, "checks": real_old, "may_fail": sorted({*ran["bad"], *base["bad"]}), "old_tests": base["ran"]}, fh)
+        json.dump({"commit": k, "title": title, "checks": real_old, "shown": shown, "may_fail": sorted({*ran["bad"], *base["bad"]}), "old_tests": base["ran"]}, fh)
     shutil.rmtree(fixed)
     return n, k, f"{len(real_old)} hidden checks, {base['ran']} old tests: {title}"
 
@@ -190,17 +246,18 @@ def make(root):
     if not os.path.isdir(repo):
         subprocess.run(["git", "clone", "-q", "--shallow-since=2026-11-20", URL, repo], check=True)
     git(repo, "cat-file", "-e", HEAD)
-    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 0)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
         for x in pool.map(lambda a: make_one(root, *a), enumerate(ISSUES)):
             print(*x, flush=True)
 
 
-def folders(root):
-    return sorted(n for n in os.listdir(os.path.join(root, "issues")) if os.path.isfile(os.path.join(root, "issues", n, "hidden.json")))
+def folders(root, big=False):
+    """The issues; `big` is a benchmark of its own, for runs whose name begins with big."""
+    return sorted(n for n in os.listdir(os.path.join(root, "issues")) if (n == "big") == big and os.path.isfile(os.path.join(root, "issues", n, "hidden.json")))
 
 
 def start(root, name):
-    for n in folders(root):
+    for n in folders(root, name.startswith("big")):
         dst = os.path.join(root, "runs", name, n)
         if os.path.exists(dst):
             raise SystemExit(f"{dst} exists: choose another name for the run")
@@ -210,6 +267,103 @@ def start(root, name):
         print(dst)
 
 
+def selftest(root):
+    """Grade the untouched start and the authors' own solution. Anything else than 0 and all means: the kit is broken here."""
+    good = True
+    for big in (False, True):
+        ns, pre = folders(root, big), "big" if big else ""
+        if not ns:
+            continue
+        for name in (pre + "_untouched", pre + "_authors"):
+            shutil.rmtree(os.path.join(root, "runs", name), ignore_errors=True)
+            start(root, name)
+        for n in ns:
+            with open(os.path.join(root, "issues", n, "hidden.json"), encoding="utf-8") as fh:
+                k = json.load(fh)["commit"]
+            dst = os.path.join(root, "runs", pre + "_authors", n)
+            shutil.rmtree(os.path.join(dst, "sqlglot"))
+            unpack(os.path.join(root, "sqlglot"), k, dst, "sqlglot")
+        none, all_ = (sum(x["solved"] for x in grade(root, name, []).values()) for name in (pre + "_untouched", pre + "_authors"))
+        good = good and none == 0 and all_ == len(ns)
+        print(f"{'big task' if big else 'issues'}: untouched {none}/{len(ns)} solved, authors {all_}/{len(ns)} solved")
+    print("SELFTEST", "PASSED" if good else "FAILED")
+    sys.exit(0 if good else 1)
+
+
+ALONE = "Do the task in REQUEST.md in this folder, completely. Nobody can answer questions. End when it is done."
+STRUCTURE = """You are the lead of a task in this folder. Read {skill}/SKILL.md completely and work exactly by it. The script is
+`{py} {skill}/scripts/bones.py`. The request is the text of REQUEST.md: init with --kind code --size standard --request-file REQUEST.md.
+Who plays which role is already chosen by the user: critic, worker and verifier each have a command of their own, so use `ask` and `spawn`.
+Every role is to be used. Nobody can answer questions: decide and write it down as assumed. Go on until `gate` passes."""
+GO_ON = """You are the lead of the bones-first task in this folder; the one before you has ended early. Read {skill}/SKILL.md, run
+`{py} {skill}/scripts/bones.py status` and go on from there until `gate` passes. Nobody can answer questions."""
+
+
+def drive(root, name, args):
+    """One agent, or one lead with its critic, workers and verifier, in every folder of a run. Times and turns go into drive.json."""
+    if "--" not in args:
+        raise SystemExit("the command is missing: ... -- COMMAND...")
+    i = args.index("--")
+    opt, cmd = dict(zip(args[:i:2], args[1:i:2])), args[i + 1:]
+    unknown = set(opt) - {"--skill", "--at-once", "--only", "--timeout"}
+    if unknown or not cmd:
+        raise SystemExit(f"unknown: {unknown}" if unknown else "the command is missing")
+    skill, limit = opt.get("--skill") and os.path.abspath(opt["--skill"]).replace(os.sep, "/"), int(opt.get("--timeout", 7200))
+    home = os.path.join(root, "runs", name)
+    if not os.path.isdir(home):
+        start(root, name)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if skill:
+        env["BONES_ROLES"] = os.path.join(home, "roles.json")
+        with open(env["BONES_ROLES"], "w", encoding="utf-8") as fh:
+            line = subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
+            json.dump({r: {"name": f"model ({r})", "command": line} for r in ("critic", "worker", "verifier")}, fh)
+    path, res = os.path.join(home, "drive.json"), {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            res = json.load(fh)
+
+    def one(n):
+        d, t0, turns, state = os.path.join(home, n), time.time(), 0, "ended"
+        for prompt in [STRUCTURE] + [GO_ON] * 9 if skill else [ALONE]:
+            turns += 1
+            left = limit - (time.time() - t0)
+            with open(os.path.join(home, f"{n}.turn{turns}.txt"), "wb") as out:
+                p = subprocess.Popen(cmd, cwd=d, env=env, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                try:
+                    p.communicate(prompt.format(skill=skill, py=sys.executable).encode(), timeout=max(1, left))
+                except subprocess.TimeoutExpired:
+                    if os.name == "nt":  # with everything it has started
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+                    else:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+                    state = "timeout"
+                    break
+                code = p.returncode
+            state = f"exit code {code}"
+            if skill and subprocess.run([sys.executable, f"{skill}/scripts/bones.py", "gate"], cwd=d, env=env, capture_output=True).returncode == 0:
+                state = "gate passed"
+                break
+        x = {"issue": n, "seconds": round(time.time() - t0), "turns": turns, "state": state}
+        log = os.path.join(d, ".bones", "log.jsonl")
+        if skill:
+            kinds = []
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as fh:
+                    kinds = [json.loads(y)["type"] for y in fh if y.strip()]
+            x["events"] = {k: kinds.count(k) for k in ("critic", "lock", "task_done", "task_fail", "check", "verdict", "diagnose", "finish")}
+        return x
+
+    todo = opt["--only"].split(",") if "--only" in opt else [n for n in folders(root, name.startswith("big")) if n not in res]
+    with concurrent.futures.ThreadPoolExecutor(int(opt.get("--at-once", 4))) as pool:
+        for x in pool.map(one, todo):
+            res[x["issue"]] = x
+            print(x, flush=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=1)
+
+
 def grade_one(root, name, n):
     home, code = os.path.join(root, "issues", n), os.path.join(root, "runs", name, n)
     with open(os.path.join(home, "hidden.json"), encoding="utf-8") as fh:
@@ -217,8 +371,12 @@ def grade_one(root, name, n):
     got = hidden(code, os.path.join(home, "tests_after"), h["checks"])
     old = run(OLD, code, os.path.join(home, "tests_before"))
     broken = [x for x in old.get("bad", []) if x not in h["may_fail"]] if "crashed" not in old else ["the library cannot be imported"]
-    return {"issue": n, "title": h["title"], "passed": sum(got), "of": len(got), "old_tests_broken": broken, "solved": all(got) and not broken,
-            "changed": bool(git(code, "status", "--porcelain").strip() or git(code, "rev-list", "--count", "HEAD").strip() != "1")}
+    more = {}
+    if "of" in h:  # the big task: how many of its issues are solved
+        more = {"issues_solved": sorted({x for x in h["of"] if all(g for g, y in zip(got, h["of"]) if y == x)}), "issues": len(set(h["of"]))}
+        print(f"big: {len(more['issues_solved'])}/{more['issues']} issues solved: {' '.join(more['issues_solved'])}")
+    return {**more, "issue": n, "title": h["title"], "passed": sum(got), "of": len(got), "old_tests_broken": broken, "solved": all(got) and not broken,
+            "changed": bool(git(code, "status", "--porcelain", "--", ".", ":!.bones").strip() or git(code, "rev-list", "--count", "HEAD").strip() != "1")}
 
 
 def grade(root, name, only):
@@ -227,8 +385,8 @@ def grade(root, name, only):
     if os.path.exists(path):
         with open(path) as fh:
             res = json.load(fh)
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        for x in pool.map(lambda n: grade_one(root, name, n), only or folders(root)):
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+        for x in pool.map(lambda n: grade_one(root, name, n), only or folders(root, name.startswith("big"))):
             res[x["issue"]] = x
             print(f"{x['issue']} {'SOLVED' if x['solved'] else 'open  '} {x['passed']:2}/{x['of']:2} hidden, {len(x['old_tests_broken'])} old broken"
                   f"{'' if x['changed'] else ', NOTHING CHANGED'}: {x['title']}", flush=True)
@@ -236,6 +394,7 @@ def grade(root, name, only):
         json.dump(res, fh, indent=1)
     print(f"{name}: solved {sum(x['solved'] for x in res.values())}/{len(res)}, hidden checks {sum(x['passed'] for x in res.values())}/"
           f"{sum(x['of'] for x in res.values())}, old tests broken {sum(len(x['old_tests_broken']) for x in res.values())}")
+    return res
 
 
 def compare(root, *names):
@@ -244,7 +403,7 @@ def compare(root, *names):
         with open(os.path.join(root, "runs", x, "result.json")) as fh:
             all_[x] = json.load(fh)
     print("| Issue | " + " | ".join(names) + " |\n|---|" + "---|" * len(names))
-    for n in folders(root):
+    for n in folders(root, names[0].startswith("big")):
         print(f"| {n} | " + " | ".join("not run" if n not in all_[x] else ("solved" if all_[x][n]["solved"] else "open")
                                         + f" {all_[x][n]['passed']}/{all_[x][n]['of']}" for x in names) + " |")
     a, b = names[:2] if len(names) > 1 else (names[0], names[0])
@@ -260,13 +419,19 @@ def compare(root, *names):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if len(a) < 2 or a[0] not in ("make", "start", "grade", "compare"):
+    if len(a) < (2 if a[:1] in (["make"], ["make-big"], ["selftest"]) else 3) or a[0] not in ("make", "make-big", "selftest", "start", "drive", "grade", "compare"):
         raise SystemExit(__doc__)
     root = os.path.abspath(a[1])
     if a[0] == "make":
         make(root)
+    elif a[0] == "make-big":
+        make_big(root)
+    elif a[0] == "selftest":
+        selftest(root)
     elif a[0] == "start":
         start(root, a[2])
+    elif a[0] == "drive":
+        drive(root, a[2], a[3:])
     elif a[0] == "grade":
         grade(root, a[2], a[3:])
     else:

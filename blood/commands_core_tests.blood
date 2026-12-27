@@ -1,0 +1,1453 @@
+namespace bones_first.commands_core_tests
+
+priv const CS_JSON: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command prints ok","check":"python -c \"print('ok')\""}]}]}"#
+
+priv const CF_JSON: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the failing command reports a problem","check":"python -c \"import sys; print('nope'); sys.exit(3)\""}]}]}"#
+
+priv const CJ_JSON: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"J1","text":"the guide reads clearly","judge":"Does the guide read clearly?","watch":["docs/guide.md"]}]}]}"#
+
+priv const CV_JSON: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"J1","text":"the guide reads clearly","judge":"Does the guide read clearly?","watch":["docs/guide.md"]},{"id":"C2","text":"the command prints ok","check":"python -c \"print('ok')\""}]}]}"#
+
+priv fn parse_j(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ??
+        {
+            std.json.Value.Null
+        }
+}
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root.clone(), rel.clone())
+    match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+        .Ok(parent) => if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn write_json_file(root: str, rel: str, v: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_text(root, rel, bones_first.brief.pretty_json(v))?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn vec_strings(items: [str]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(.Str(x.clone()))
+    }
+    .List { items: b }
+}
+
+priv fn vec_values(items: [std.json.Value]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+priv fn fget(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+priv fn fstr_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => match bones_first.contract.as_str(x) {
+            .Some(s) => s,
+            .None => fallback.clone(),
+        },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn rec(root: str, kind: str, data: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, data)?
+}
+
+priv fn rec_json(root: str, kind: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, parse_j(text))?
+}
+
+priv fn setup(root: str, c: std.json.Value, lock: bool, close: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Fs.make_dir_all(bones_first.io.P(root.clone(), []))?
+    put_text(root.clone(), "app.py", "value = 1\n")?
+    put_text(root.clone(), "docs/guide.md", "# Guide\n")?
+    bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.json"]), c.clone())?
+    let base = pairs_obj(bones_first.io.manifest(root.clone(), []))
+    bones_first.io.write_json(bones_first.io.P(root.clone(), ["baseline.json"]), base.clone())?
+    let init = std.json.object()
+    init.push("worker", .Str("Claude".clone()))
+    init.push("version", .Str("1".clone()))
+    init.push("baseline", .Str(bones_first.io.digest(base.clone())))
+    init.push("request", .Str("Please build the report page and keep the guide accurate for every case we listed".clone()))
+    rec(root.clone(), "init", init.finish())?
+    if lock {
+        bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), c.clone())?
+        let order: Vec<std.json.Value> = []
+        let defs = std.json.object()
+        let tasks_o = std.json.object()
+        let where = std.json.object()
+        for layer in bones_first.state.layers_of(c.clone()) {
+            let lid = fstr_or(layer.clone(), "id", "")
+            order.push(.Str(lid.clone()))
+            defs.push(lid.clone(), .Str(bones_first.commands_core.layer_digest(layer.clone())))
+            for t in bones_first.state.tasks_of(layer) {
+                let tid = fstr_or(t.clone(), "id", "")
+                tasks_o.push(tid.clone(), .Str(bones_first.tasks.card_digest(t)))
+                where.push(tid, .Str(lid.clone()))
+            }
+        }
+        bones_first.io.write_json(bones_first.io.P(root.clone(), ["mark.json"]), base)?
+        let lock_o = std.json.object()
+        lock_o.push("contract", .Str(bones_first.io.digest(c.clone())))
+        lock_o.push("order", vec_values(order.clone()))
+        lock_o.push("defs", defs.finish())
+        lock_o.push("tasks", tasks_o.finish())
+        lock_o.push("same", vec_strings([]))
+        lock_o.push("same_layers", vec_strings([]))
+        lock_o.push("where", where.finish())
+        lock_o.push("prepared", std.json.object().finish())
+        rec(root.clone(), "lock", lock_o.finish())?
+        if close && order.len() > 0 {
+            let close_o = std.json.object()
+            match order[0].clone() {
+                .Str(s) => close_o.push("layer", .Str(s)),
+                _ => close_o.push("layer", .Str("L1".clone())),
+            }
+            rec(root.clone(), "close", close_o.finish())?
+        }
+    }
+}
+
+priv fn same_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn assert_lines(res: bones_first.commands_core.CommandResult, expected: [str]) {
+    assert same_list(res.lines.clone(), expected)
+}
+
+priv fn assert_error(res: bones_first.commands_core.CommandResult, problems: [str], next: str, user: bool) {
+    match res.error {
+        .Some(e) => {
+            assert same_list(e.problems.clone(), problems)
+            assert e.next == next
+            assert e.user == user
+        },
+        .None => assert false,
+    }
+}
+
+priv fn assert_error_part(res: bones_first.commands_core.CommandResult, part: str, next: str, user: bool) {
+    match res.error {
+        .Some(e) => {
+            assert !e.problems.is_empty()
+            assert std.text.contains(e.problems[0].clone(), part.clone())
+            assert e.next == next
+            assert e.user == user
+        },
+        .None => assert false,
+    }
+}
+
+priv fn contains_line(lines: [str], needle: str) -> bool {
+    for l in lines {
+        if l == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_part(lines: [str], part: str) -> bool {
+    for l in lines {
+        if std.text.contains(l.clone(), part.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+// --------------------------------------------------------------------- init
+
+test "init small standard request file and role errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-init")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.unset("BONES_ROLES")
+        let opts = bones_first.cli.InitOptions {
+            goal: .Some("Build a tiny thing for testing init".clone()),
+            request: .Some("Please create a small file with a greeting".clone()),
+            request_file: .None,
+            kind: "general".clone(),
+            size: "small".clone(),
+            worker: "Ada".clone(),
+        }
+        let res = bones_first.commands_core.cmd_init(.Some(root.clone()), opts)
+        assert res.error is .None
+        assert !res.then_status
+        let cpath = bones_first.io.P(root.clone(), ["contract.json"])
+        assert_lines(res, [
+            "Created ${cpath}".clone(),
+            "Replace every TODO. Drop layers you do not need, keep the order from big picture to detail.".clone(),
+            "NEXT: fill in .bones/contract.json, then bones.py status".clone(),
+        ])
+        let c = bones_first.io.read_json(cpath, "contract")?
+        assert fstr_or(c.clone(), "goal", "") == "Build a tiny thing for testing init"
+        assert fstr_or(c.clone(), "kind", "") == "general"
+        assert fstr_or(c.clone(), "size", "") == "small"
+        let layers = bones_first.contract.list_items(fget(c.clone(), "layers")) ?? []
+        assert layers.len() == 1
+        assert fstr_or(layers[0].clone(), "name", "") == "Result"
+        let crits = bones_first.contract.list_items(fget(layers[0].clone(), "criteria")) ?? []
+        assert crits.len() == 1
+        assert fstr_or(crits[0].clone(), "text", "") == "TODO: what is true when this is done"
+        let base = bones_first.io.read_json(bones_first.io.P(root.clone(), ["baseline.json"]), "baseline")?
+        assert bones_first.io.digest(base) == "44136fa355b3678a"
+        let log = bones_first.io.load_log(root.clone())?
+        assert log.len() == 1
+        let d = fget(log[0].clone(), "data")
+        assert fstr_or(d.clone(), "worker", "") == "Ada"
+        assert fstr_or(d.clone(), "version", "") == "2.2.1"
+        assert fstr_or(d.clone(), "baseline", "") == "44136fa355b3678a"
+        assert fstr_or(d.clone(), "request", "") == "Please create a small file with a greeting"
+
+        // a second init refuses before touching anything
+        let opts2 = bones_first.cli.InitOptions {
+            goal: .Some("Build another tiny thing".clone()),
+            request: .Some("Please create a small file with a greeting".clone()),
+            request_file: .None,
+            kind: "general".clone(),
+            size: "small".clone(),
+            worker: "Ada".clone(),
+        }
+        let res2 = bones_first.commands_core.cmd_init(.Some(root.clone()), opts2)
+        assert_lines(res2, [])
+        assert_error(res2, ["a task is already open here".clone()], "bones.py status, or bones.py archive to put it away", false)
+
+        // standard init needs the chosen roles and keeps the request word for word
+        let t2 = std.test.TempDir.with_prefix("cmd-core-init-std")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        let roles = join_path(root2.clone(), "roles.json")
+        put_text(root2.clone(), "roles.json", "{\"critic\":{\"name\":\"Carl\"},\"worker\":{\"name\":\"Wendy\"},\"verifier\":{\"name\":\"Vera\"},\"skip_topics\":[\"legacy stuff\"]}")?
+        std.sys.Env.Test.set("BONES_ROLES", roles.clone())
+        let opts3 = bones_first.cli.InitOptions {
+            goal: .None,
+            request: .Some("Please create the standard project exactly as asked here".clone()),
+            request_file: .None,
+            kind: "code".clone(),
+            size: "standard".clone(),
+            worker: "Wendy".clone(),
+        }
+        let res3 = bones_first.commands_core.cmd_init(.Some(root2.clone()), opts3)
+        assert res3.error is .None
+        let cpath2 = bones_first.io.P(root2.clone(), ["contract.json"])
+        assert_lines(res3, [
+            "Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones.py roles --set ROLE NAME [COMMAND]".clone(),
+            "Created ${cpath2}".clone(),
+            "The request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.".clone(),
+            "Replace every TODO. Drop layers you do not need, keep the order from big picture to detail.".clone(),
+            "NEXT: fill in .bones/contract.json, then bones.py status".clone(),
+        ])
+        let c2 = bones_first.io.read_json(cpath2, "contract")?
+        let names: Vec<str> = []
+        for l in bones_first.contract.list_items(fget(c2.clone(), "layers")) ?? [] {
+            names.push(fstr_or(l.clone(), "name", ""))
+        }
+        assert same_list(names, ["Frame".clone(), "Skeleton".clone(), "Parts".clone(), "Details".clone(), "Polish".clone()])
+        let skip = bones_first.contract.list_items(fget(c2.clone(), "skip_topics")) ?? []
+        assert skip.len() == 1 && bones_first.contract.as_str(skip[0].clone()) == .Some("legacy stuff")
+        let first_layer = (bones_first.contract.list_items(fget(c2.clone(), "layers")) ?? [])[0].clone()
+        assert fstr_or(first_layer, "name", "") == "Frame"
+
+        // request from a UTF-8 BOM file
+        let proj2 = join_path(root2.clone(), "proj2")
+        std.sys.Fs.make_dir_all(proj2.clone())?
+        put_text(root2.clone(), "req.txt", "\u{feff}Please do the standard request from file")?
+        let opts4 = bones_first.cli.InitOptions {
+            goal: .None,
+            request: .None,
+            request_file: .Some(join_path(root2.clone(), "req.txt")),
+            kind: "general".clone(),
+            size: "standard".clone(),
+            worker: "Wendy".clone(),
+        }
+        let res4 = bones_first.commands_core.cmd_init(.Some(proj2.clone()), opts4)
+        assert res4.error is .None
+        let log4 = bones_first.io.load_log(proj2)?
+        assert fstr_or(fget(log4[0].clone(), "data"), "request", "") == "Please do the standard request from file"
+
+        // missing roles produces the combined user-facing refusal
+        let proj3 = join_path(root2.clone(), "proj3")
+        std.sys.Fs.make_dir_all(proj3.clone())?
+        let missing_roles = join_path(root2.clone(), "nope.json")
+        std.sys.Env.Test.set("BONES_ROLES", missing_roles.clone())
+        let opts5 = bones_first.cli.InitOptions {
+            goal: .None,
+            request: .Some("Please do the standard request from file".clone()),
+            request_file: .None,
+            kind: "general".clone(),
+            size: "standard".clone(),
+            worker: "Wendy".clone(),
+        }
+        let res5 = bones_first.commands_core.cmd_init(.Some(proj3), opts5)
+        assert_lines(res5, [])
+        let want_missing = "roles file is missing: ${missing_roles}"
+        assert_error(res5, [
+            "the user has not chosen who plays which role yet".clone(),
+            want_missing,
+        ], "ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - by you as a fresh subagent, or by a command of its own? Then bones.py roles --set ROLE NAME [COMMAND] for each, bones.py roles --test, and init again. Details: references/models.md", true)
+
+        // standard init with a missing request prints the roles line, then refuses
+        let t3 = std.test.TempDir.with_prefix("cmd-core-init-missing")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        let roles3 = join_path(root3.clone(), "roles.json")
+        put_text(root3.clone(), "roles.json", "{\"critic\":{\"name\":\"Carl\"},\"worker\":{\"name\":\"Wendy\"},\"verifier\":{\"name\":\"Vera\"}}")?
+        std.sys.Env.Test.set("BONES_ROLES", roles3)
+        let opts6 = bones_first.cli.InitOptions {
+            goal: .None,
+            request: .None,
+            request_file: .None,
+            kind: "general".clone(),
+            size: "standard".clone(),
+            worker: "Wendy".clone(),
+        }
+        let res6 = bones_first.commands_core.cmd_init(.Some(root3), opts6)
+        assert_lines(res6, ["Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones.py roles --set ROLE NAME [COMMAND]".clone()])
+        assert_error(res6, ["the user's request is missing".clone()], "bones.py init --request \"the user's own words, complete and unchanged\" (or --request-file FILE)", false)
+    }
+}
+
+// --------------------------------------------------------------------- critic
+
+priv fn review_file(root: str, name: str, dg: str, findings: [std.json.Value]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = std.json.object()
+    r.push("contract", .Str(dg.clone()))
+    r.push("by", .Str("Reviewer".clone()))
+    r.push("examined", vec_strings([
+        "the goal could be read as only one page".clone(),
+        "the layer order may waste detail work".clone(),
+        "the check only echoes ok and proves little".clone(),
+    ]))
+    r.push("order_risk", .Str("If the frame is wrong every later detail layer has to be rewritten from scratch".clone()))
+    r.push("findings", vec_values(findings))
+    let path = join_path(root.clone(), name.clone())
+    write_json_file(root, name, r.finish())?
+    path
+}
+
+test "critic bad review serious finding disappeared and accepted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-critic")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), false, false)?
+        let dg = bones_first.io.digest(c.clone())
+        assert dg == "8a2b934943a1e831"
+        put_text(root.clone(), "bad.json", "{}")?
+        let bad = join_path(root.clone(), "bad.json")
+        let res = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: bad })
+        assert_lines(res, [])
+        assert_error(res, [
+            "review is about another version of the contract (now 8a2b934943a1e831)".clone(),
+            "by: the reviewer must not be the worker".clone(),
+            "examined: list at least three different assumptions and how each was tested".clone(),
+            "order_risk: say in a whole sentence which later work would be wasted if an early layer is wrong".clone(),
+            "findings: a list (empty is allowed: do not invent problems)".clone(),
+        ], "fix the review file and submit it again", false)
+
+        let finding = parse_j("{\"severity\":\"major\",\"claim\":\"The check only echoes ok and proves little\",\"evidence\":\"C1 just runs echo ok\",\"status\":\"open\"}")
+        let serious = review_file(root.clone(), "serious.json", dg.clone(), [finding.clone()])?
+        let res2 = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: serious })
+        assert_lines(res2, ["  major: The check only echoes ok and proves little".clone()])
+        assert_error(res2, ["1 serious finding(s) are open (review round 1)".clone()], "change the contract and get it reviewed again", false)
+        let log = bones_first.io.load_log(root.clone())?
+        let crit_data = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(crit_data.clone(), "contract", "") == dg
+        assert fstr_or(crit_data.clone(), "by", "") == "Reviewer"
+        assert bones_first.contract.as_int(fget(crit_data.clone(), "open")) == .Some(1)
+        assert fstr_or(crit_data.clone(), "order_risk", "") == "If the frame is wrong every later detail layer has to be rewritten from scratch"
+        let findings = bones_first.contract.list_items(fget(crit_data, "findings")) ?? []
+        assert findings.len() == 1
+        assert fstr_or(findings[0].clone(), "severity", "") == "major"
+
+        // the same finding cannot silently disappear while the contract stays unchanged
+        let accepted = review_file(root.clone(), "ok.json", dg.clone(), [])?
+        let res3 = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: accepted })
+        assert_lines(res3, [])
+        assert_error(res3, ["this finding disappeared or became minor although the contract is unchanged: The check only echoes ok and proves little".clone()], "change the contract, or keep the finding as rejected with a reason", false)
+
+        // fresh contract accepts an empty findings list
+        let t2 = std.test.TempDir.with_prefix("cmd-core-critic-ok")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        let accepted2 = review_file(root2.clone(), "ok.json", dg.clone(), [])?
+        let res4 = bones_first.commands_core.cmd_critic(root2.clone(), bones_first.cli.FileOptions { file: accepted2 })
+        assert_lines(res4, ["Review accepted.".clone(), "NEXT: bones.py lock".clone()])
+        assert res4.error is .None
+        let log2 = bones_first.io.load_log(root2.clone())?
+        let crit_data2 = fget(log2[log2.len() - 1].clone(), "data")
+        assert bones_first.contract.as_int(fget(crit_data2.clone(), "open")) == .Some(0)
+        assert (bones_first.contract.list_items(fget(crit_data2, "findings")) ?? []).len() == 0
+    }
+}
+
+// --------------------------------------------------------------------- lock and amend
+
+test "lock happy path errors and early changes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-lock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), false, false)?
+        let res = bones_first.commands_core.cmd_lock(root.clone())
+        assert res.error is .None
+        assert res.then_status
+        assert_lines(res, ["Contract locked.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let ld = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(ld.clone(), "contract", "") == "8a2b934943a1e831"
+        assert bones_first.contract.list_items(fget(ld.clone(), "order")) != .None
+        let defs = fget(ld.clone(), "defs")
+        assert fstr_or(defs, "L1", "") == "bb3750167bb688ef"
+        let locked = bones_first.io.read_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), "locked contract")?
+        assert bones_first.io.digest(locked) == "8a2b934943a1e831"
+        let mark = bones_first.io.read_json(bones_first.io.P(root.clone(), ["mark.json"]), "mark")?
+        assert fstr_or(mark.clone(), "app.py", "") == "585c93666fcb046b"
+        assert fstr_or(mark.clone(), "docs/guide.md", "") == "bc553ffe57e54449"
+        let res2 = bones_first.commands_core.cmd_lock(root.clone())
+        assert_lines(res2, [])
+        assert_error(res2, ["already locked".clone()], "bones.py status", false)
+        assert !res2.then_status
+
+        // a file changed before the lock is refused unless prepared
+        let t2 = std.test.TempDir.with_prefix("cmd-core-lock-early")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        put_text(root2.clone(), "app.py", "value = 2\n")?
+        let res3 = bones_first.commands_core.cmd_lock(root2.clone())
+        assert_lines(res3, [])
+        assert_error(res3, ["app.py was changed before the lock".clone()], "the work starts after the lock: undo it, or list files made for the checks in prepared", false)
+
+        // standard contract requires a passed review
+        let t3 = std.test.TempDir.with_prefix("cmd-core-lock-review")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        let std_c = parse_j("{\"goal\":\"The report page shows the greeting clearly\",\"kind\":\"general\",\"size\":\"standard\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[\"billing\"],\"ignore\":[\".bones/**\"],\"read_fully\":[],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"sharpened\":{\"understood\":\"an internal page that always shows the greeting clearly\",\"professional\":[\"valid markup\",\"clear wording\"],\"raw_material\":[\"app.py\",\"docs/guide.md\"],\"outside_check\":\"opening the page in a browser shows the greeting\",\"proposals\":[]},\"why_no_split\":\"one page and guide, one agent does both\",\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"C1\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]},{\"id\":\"L2\",\"scale\":4,\"name\":\"Details\",\"touch\":[\"docs/**\"],\"criteria\":[{\"id\":\"C2\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
+        setup(root3.clone(), std_c, false, false)?
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root3.clone(), "no_roles.json"))
+        let res4 = bones_first.commands_core.cmd_lock(root3.clone())
+        assert_lines(res4, [])
+        assert_error(res4, ["this version of the contract has no passed review".clone()], "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE", false)
+        std.sys.Env.Test.unset("BONES_ROLES")
+    }
+}
+
+test "amend unchanged short and recorded" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-amend")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), true, false)?
+        let res = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "The contract has to change because the scope was wrong".clone() })
+        assert_lines(res, [])
+        assert_error(res, ["contract.json and the prepared files are unchanged".clone()], "edit them first, then amend", false)
+        let c2 = parse_j("{\"goal\":\"The report page shows the updated greeting clearly\",\"kind\":\"general\",\"size\":\"small\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[],\"ignore\":[\".bones/**\"],\"read_fully\":[],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"C1\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
+        bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.json"]), c2.clone())?
+        let res2 = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "short".clone() })
+        assert_lines(res2, [])
+        assert_error(res2, ["say why the contract has to change".clone()], "bones.py amend --reason \"...\"", false)
+        let res3 = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "The goal now names the updated greeting shown on the page".clone() })
+        assert res3.error is .None
+        assert_lines(res3, [
+            "Amendment recorded; it will be shown in the report.".clone(),
+            "NEXT: bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE".clone(),
+        ])
+        let log = bones_first.io.load_log(root.clone())?
+        let d = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(d.clone(), "reason", "") == "The goal now names the updated greeting shown on the page"
+        assert fstr_or(d.clone(), "was", "") == "8a2b934943a1e831"
+        assert fstr_or(d, "now", "") == "4a8cb0e681faa714"
+        let st = bones_first.state.state(root.clone())?
+        assert st.locked is .None
+        assert st.amends.len() == 1
+    }
+}
+
+// --------------------------------------------------------------------- check
+
+test "check success failure and dry fail" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-check-ok")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), true, false)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res = bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false })
+        assert res.error is .None
+        assert res.then_status
+        assert std.sys.Stdio.Capture.stdout_text()? == "Check of L1 (Frame) and everything below it\n  ok   C1: the command prints ok (exit code 0)\n"
+        assert_lines(res, ["L1 closed.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        assert log.len() == 4
+        let check_data = fget(log[2].clone(), "data")
+        assert fstr_or(check_data.clone(), "layer", "") == "L1"
+        assert fget(check_data.clone(), "ok") == .Bool { value: true }
+        let results = bones_first.contract.list_items(fget(check_data.clone(), "results")) ?? []
+        assert results.len() == 1
+        let r0 = results[0].clone()
+        assert fstr_or(r0.clone(), "criterion", "") == "C1"
+        assert fget(r0.clone(), "ok") == .Bool { value: true }
+        assert fstr_or(r0.clone(), "why", "") == "exit code 0"
+        assert bones_first.contract.as_int(fget(r0.clone(), "out")) == .Some(1)
+        assert fstr_or(r0, "tail", "") == "ok"
+        let close_data = fget(log[3].clone(), "data")
+        assert fstr_or(close_data, "layer", "") == "L1"
+        let st = bones_first.state.state(root.clone())?
+        assert st.closed.contains_str("L1")
+
+        // failing check records results and prints the criterion tail
+        let t2 = std.test.TempDir.with_prefix("cmd-core-check-fail")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CF_JSON), true, false)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res2 = bones_first.commands_core.cmd_check(root2.clone(), bones_first.cli.CheckOptions { dry: false })
+        assert std.sys.Stdio.Capture.stdout_text()? == "Check of L1 (Frame) and everything below it\n  FAIL C1: the failing command reports a problem (exit code 3)\n"
+        assert_lines(res2, [
+            "  C1 printed (full: bones.py out 1):".clone(),
+            "  | nope".clone(),
+        ])
+        assert_error(res2, ["L1 is not finished".clone()], "fix it and check again (2 attempt(s) left before a wider search; check --dry is free)", false)
+        assert !res2.then_status
+        let log2 = bones_first.io.load_log(root2.clone())?
+        let cd2 = fget(log2[log2.len() - 1].clone(), "data")
+        assert fstr_or(cd2.clone(), "layer", "") == "L1"
+        assert fget(cd2.clone(), "ok") == .Bool { value: false }
+        assert fget(cd2.clone(), "counts") == .Bool { value: true }
+        let r2s = bones_first.contract.list_items(fget(cd2, "results")) ?? []
+        assert fstr_or(r2s[0].clone(), "why", "") == "exit code 3"
+        assert fstr_or(r2s[0].clone(), "tail", "") == "nope"
+
+        // dry run prints but records nothing
+        let t3 = std.test.TempDir.with_prefix("cmd-core-check-dry")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), parse_j(CF_JSON), true, false)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res3 = bones_first.commands_core.cmd_check(root3.clone(), bones_first.cli.CheckOptions { dry: true })
+        assert std.sys.Stdio.Capture.stdout_text()? == "Rehearsal of L1 (Frame) and everything below it\n  FAIL C1: the failing command reports a problem (exit code 3)\n"
+        assert_lines(res3, ["Rehearsal only: nothing was recorded.".clone()])
+        assert_error(res3, ["1 problem(s)".clone()], "fix them, then bones.py check", false)
+        assert !res3.then_status
+        assert (bones_first.io.load_log(root3.clone())?).len() == 2
+
+    }
+}
+
+test "check dry judge and missing verdict" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        // dry run with only a judge: nothing recorded, next points at the verifier
+        let t4 = std.test.TempDir.with_prefix("cmd-core-check-dryj")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), parse_j(CJ_JSON), true, false)?
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root4.clone(), "no_roles.json"))
+        std.sys.Stdio.Capture.clear_stdout()
+        let res4 = bones_first.commands_core.cmd_check(root4.clone(), bones_first.cli.CheckOptions { dry: true })
+        assert std.sys.Stdio.Capture.stdout_text()? == "Rehearsal of L1 (Frame) and everything below it\n  no commands to run\n  WAIT J1: the guide reads clearly (verdict missing)\n"
+        assert_lines(res4, [
+            "Rehearsal only: nothing was recorded.".clone(),
+            "NEXT: bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE".clone(),
+        ])
+        assert res4.error is .None
+        assert !res4.then_status
+        std.sys.Env.Test.unset("BONES_ROLES")
+
+        // a missing verdict is recorded as counts=false with failed=[]
+        let t5 = std.test.TempDir.with_prefix("cmd-core-check-need")?
+        defer std.test.TempDir.close_quiet(move t5)
+        let root5: str = t5.path()
+        setup(root5.clone(), parse_j(CJ_JSON), true, false)?
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root5.clone(), "no_roles.json"))
+        std.sys.Stdio.Capture.clear_stdout()
+        let res5 = bones_first.commands_core.cmd_check(root5.clone(), bones_first.cli.CheckOptions { dry: false })
+        assert std.sys.Stdio.Capture.stdout_text()? == "Check of L1 (Frame) and everything below it\n  no commands to run\n  WAIT J1: the guide reads clearly (verdict missing)\n"
+        assert_lines(res5, [])
+        assert_error(res5, ["J1: verdict missing".clone()], "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE", false)
+        let log5 = bones_first.io.load_log(root5.clone())?
+        let cd5 = fget(log5[log5.len() - 1].clone(), "data")
+        assert fstr_or(cd5.clone(), "layer", "") == "L1"
+        assert fget(cd5.clone(), "ok") == .Bool { value: false }
+        assert fget(cd5.clone(), "counts") == .Bool { value: false }
+        let failed5 = bones_first.contract.list_items(fget(cd5, "failed")) ?? []
+        assert failed5.len() == 0
+        std.sys.Env.Test.unset("BONES_ROLES")
+    }
+}
+
+// --------------------------------------------------------------------- verdicts
+
+priv fn verdict_json(root: str, name: str, layer: str, dg: str, verdicts: [std.json.Value]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    o.push("layer", .Str(layer.clone()))
+    o.push("contract", .Str(dg.clone()))
+    o.push("by", .Str("Verifier".clone()))
+    o.push("tried_to_break", vec_strings([
+        "tried a different guide wording".clone(),
+        "removed the sentence and reran".clone(),
+    ]))
+    o.push("verdicts", vec_values(verdicts))
+    write_json_file(root.clone(), name.clone(), o.finish())?
+    join_path(root, name)
+}
+
+priv fn verdict_entry(cid: str, pass: bool, observed: str, evidence: [str]) -> std.json.Value {
+    let v = std.json.object()
+    v.push("criterion", .Str(cid.clone()))
+    v.push("pass", .Bool { value: pass })
+    v.push("observed", .Str(observed.clone()))
+    v.push("evidence", vec_strings(evidence))
+    v.finish()
+}
+
+test "verdict pass fail doubt all layers and validation" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-verdict")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let cv = parse_j(CV_JSON)
+        setup(root.clone(), cv.clone(), true, false)?
+        let dg = bones_first.io.digest(cv.clone())
+        assert dg == "50835e1b8d808ef2"
+        let pass_entry = verdict_entry("J1", true, "The guide clearly states the greeting and examples", ["docs/guide.md".clone()])
+        let fpass = verdict_json(root.clone(), "vpass.json", "L1", dg.clone(), [pass_entry.clone()])?
+        let res = bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: fpass })
+        assert res.error is .None
+        assert_lines(res, ["Verdict accepted for L1.".clone(), "NEXT: bones.py check".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let vd = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(vd.clone(), "layer", "") == "L1"
+        assert fstr_or(vd.clone(), "by", "") == "Verifier"
+        let vs = bones_first.contract.list_items(fget(vd.clone(), "verdicts")) ?? []
+        assert vs.len() == 1
+        let v0 = vs[0].clone()
+        assert fstr_or(v0.clone(), "criterion", "") == "J1"
+        assert fget(v0.clone(), "pass") == .Bool { value: true }
+        assert fstr_or(v0.clone(), "observed", "") == "The guide clearly states the greeting and examples"
+        assert fstr_or(fget(v0.clone(), "evidence"), "docs/guide.md", "") == "bc553ffe57e54449"
+        assert fstr_or(v0.clone(), "watch", "") == "bc6317938df3b6c1"
+        assert fget(v0.clone(), "overrules") is .Null
+        assert !bones_first.contract.has_field(v0, "doubt")
+        let tried = bones_first.contract.list_items(fget(vd, "tried_to_break")) ?? []
+        assert tried.len() == 2
+
+        // failed verdict records and points to repair
+        let t2 = std.test.TempDir.with_prefix("cmd-core-verdict-fail")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), cv.clone(), true, false)?
+        let fail_entry = verdict_entry("J1", false, "The guide does not state the greeting clearly", ["docs/guide.md".clone()])
+        let ffail = verdict_json(root2.clone(), "vfail.json", "L1", dg.clone(), [fail_entry])?
+        let res2 = bones_first.commands_core.cmd_verdict(root2.clone(), bones_first.cli.FileOptions { file: ffail })
+        assert_lines(res2, [])
+        assert_error(res2, ["J1: The guide does not state the greeting clearly".clone()], "repair L1, then ask for a new verdict", false)
+        let log2 = bones_first.io.load_log(root2.clone())?
+        let vd2 = fget(log2[log2.len() - 1].clone(), "data")
+        let vs2 = bones_first.contract.list_items(fget(vd2, "verdicts")) ?? []
+        assert fget(vs2[0].clone(), "pass") == .Bool { value: false }
+        assert fstr_or(vs2[0].clone(), "watch", "") == "bc6317938df3b6c1"
+
+        // doubt on a command criterion
+        let t3 = std.test.TempDir.with_prefix("cmd-core-verdict-doubt")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), cv.clone(), true, false)?
+        let doubt_entry = verdict_entry("C2", false, "The command misses the broken guide layout", ["docs/guide.md".clone()])
+        let fdoubt = verdict_json(root3.clone(), "vdoubt.json", "L1", dg.clone(), [doubt_entry])?
+        let res3 = bones_first.commands_core.cmd_verdict(root3.clone(), bones_first.cli.FileOptions { file: fdoubt })
+        assert_lines(res3, [])
+        assert_error(res3, ["C2: a fault that its command does not see: The command misses the broken guide layout".clone()], "repair L1 (or amend the check so that it catches this too), then ask for a new verdict", false)
+        let log3 = bones_first.io.load_log(root3.clone())?
+        let vd3 = fget(log3[log3.len() - 1].clone(), "data")
+        let vs3 = bones_first.contract.list_items(fget(vd3, "verdicts")) ?? []
+        let vd0 = vs3[0].clone()
+        assert fget(vd0.clone(), "doubt") == .Bool { value: true }
+        assert fstr_or(vd0.clone(), "watch", "") == "c082fe245638d62b"
+        let st3 = bones_first.state.state(root3.clone())?
+        assert st3.doubts.contains_str("C2")
+
+        // unknown layer and validation errors
+        let t4 = std.test.TempDir.with_prefix("cmd-core-verdict-bad")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), cv.clone(), true, false)?
+        let fbad = verdict_json(root4.clone(), "vbad.json", "L9", dg.clone(), [])?
+        let res4 = bones_first.commands_core.cmd_verdict(root4.clone(), bones_first.cli.FileOptions { file: fbad })
+        assert_lines(res4, [])
+        assert_error(res4, ["unknown layer 'L9'".clone()], "use one of ['L1']", false)
+        // short tried_to_break with no verdicts
+        let short_o = std.json.object()
+        short_o.push("layer", .Str("L1".clone()))
+        short_o.push("contract", .Str(dg.clone()))
+        short_o.push("by", .Str("Verifier".clone()))
+        short_o.push("tried_to_break", vec_strings(["one way".clone()]))
+        short_o.push("verdicts", vec_strings([]))
+        write_json_file(root4.clone(), "vshort.json", short_o.finish())?
+        let res5 = bones_first.commands_core.cmd_verdict(root4.clone(), bones_first.cli.FileOptions { file: join_path(root4.clone(), "vshort.json") })
+        assert_lines(res5, [])
+        assert_error(res5, [
+            "tried_to_break: list at least two different ways you tried to prove it wrong".clone(),
+            "verdicts: a list with one entry per judged criterion".clone(),
+        ], "fix the verdict file", false)
+
+        // "all" at the end files verdicts layer by layer
+        let t6 = std.test.TempDir.with_prefix("cmd-core-verdict-all")?
+        defer std.test.TempDir.close_quiet(move t6)
+        let root6: str = t6.path()
+        setup(root6.clone(), cv.clone(), true, false)?
+        rec(root6.clone(), "check", parse_j("{\"layer\":\"L1\",\"ok\":true,\"results\":[],\"guards\":[]}"))?
+        rec(root6.clone(), "close", parse_j("{\"layer\":\"L1\"}"))?
+        let fall = verdict_json(root6.clone(), "vall.json", "all", dg.clone(), [pass_entry.clone()])?
+        let res6 = bones_first.commands_core.cmd_verdict(root6.clone(), bones_first.cli.FileOptions { file: fall })
+        assert res6.error is .None
+        assert_lines(res6, ["Verdict accepted for L1.".clone(), "NEXT: bones.py finish".clone()])
+        let log6 = bones_first.io.load_log(root6.clone())?
+        let vd6 = fget(log6[log6.len() - 1].clone(), "data")
+        assert fstr_or(vd6.clone(), "layer", "") == "L1"
+
+        // failed earlier verdict blocks an unchanged pass unless overruled
+        let t7 = std.test.TempDir.with_prefix("cmd-core-verdict-overrule")?
+        defer std.test.TempDir.close_quiet(move t7)
+        let root7: str = t7.path()
+        setup(root7.clone(), cv.clone(), true, false)?
+        let ffail7 = verdict_json(root7.clone(), "vfail.json", "L1", dg.clone(), [verdict_entry("J1", false, "The guide does not state the greeting clearly", ["docs/guide.md".clone()])])?
+        let r7a = bones_first.commands_core.cmd_verdict(root7.clone(), bones_first.cli.FileOptions { file: ffail7 })
+        assert r7a.error is .Some(_)
+        let fpass7 = verdict_json(root7.clone(), "vpass.json", "L1", dg.clone(), [pass_entry.clone()])?
+        let res7 = bones_first.commands_core.cmd_verdict(root7.clone(), bones_first.cli.FileOptions { file: fpass7 })
+        assert_lines(res7, [])
+        assert_error(res7, ["J1: it failed before and nothing it watches has changed since. Repair it - or, if the earlier verdict was wrong, add overrules: what it got wrong (this goes into the report)".clone()], "fix the verdict file and submit it again", false)
+        let over_entry = std.json.object()
+        over_entry.push("criterion", .Str("J1".clone()))
+        over_entry.push("pass", .Bool { value: true })
+        over_entry.push("observed", .Str("The guide clearly states the greeting and examples".clone()))
+        over_entry.push("evidence", vec_strings(["docs/guide.md".clone()]))
+        over_entry.push("overrules", .Str("The earlier verdict was wrong because the guide was actually updated".clone()))
+        let fover = verdict_json(root7.clone(), "vover.json", "L1", dg.clone(), [over_entry.finish()])?
+        let res8 = bones_first.commands_core.cmd_verdict(root7.clone(), bones_first.cli.FileOptions { file: fover })
+        assert_lines(res8, ["Verdict accepted for L1.".clone(), "NEXT: bones.py check".clone()])
+        let log7 = bones_first.io.load_log(root7.clone())?
+        let vd7 = fget(log7[log7.len() - 1].clone(), "data")
+        let vs7 = bones_first.contract.list_items(fget(vd7, "verdicts")) ?? []
+        assert fstr_or(vs7[0].clone(), "overrules", "") == "The earlier verdict was wrong because the guide was actually updated"
+    }
+}
+
+// --------------------------------------------------------------------- diagnose
+
+priv fn diagnosis_obj(dg: str, proof: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("layer", .Str("L1".clone()))
+    o.push("contract", .Str(dg.clone()))
+    o.push("critic", .Str("Critic Carol".clone()))
+    o.push("worker_view", .Str("The renderer builds the paragraph in the wrong order every time".clone()))
+    o.push("critic_view", .Str("It calls the formatting helper before sorting the rows".clone()))
+    o.push("why_repairs_failed", .Str("The earlier patches only changed the heading, not the row order".clone()))
+    o.push("cause", .Str("The rows are joined before they are sorted by timestamp".clone()))
+    o.push("repair_plan", .Str("Sort the rows first, then join and format them for display".clone()))
+    let looks: Vec<std.json.Value> = [
+        parse_j("{\"where\":\"docs/guide.md\",\"learned\":\"The guide lists rows in timestamp order as expected\"}"),
+        parse_j("{\"where\":\"app.py\",\"learned\":\"The renderer appends each row before sorting anything\"}"),
+        parse_j("{\"where\":\"docs/other.md\",\"learned\":\"Another document repeats the same ordering assumption\"}"),
+    ]
+    o.push("looked_at", vec_values(looks))
+    let ruled: Vec<std.json.Value> = [
+        parse_j("{\"idea\":\"The input file is empty at that moment\",\"because\":\"The file contains the rows even when the page is blank\"}"),
+    ]
+    o.push("ruled_out", vec_values(ruled))
+    o.push("layer_at_fault", .Str("L1".clone()))
+    o.push("proof", proof)
+    o.finish()
+}
+
+test "diagnose bad proof failure and accepted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-diag")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), true, false)?
+        for _ in 0..3 {
+            rec(root.clone(), "check", parse_j("{\"layer\":\"L1\",\"ok\":false,\"counts\":true,\"results\":[],\"guards\":[]}"))?
+        }
+        let st0 = bones_first.state.state(root.clone())?
+        match st0.diagnose {
+            .Some(lid) => assert lid == "L1",
+            .None => assert false,
+        }
+        let dg = bones_first.io.digest(c.clone())
+        put_text(root.clone(), "diagbad.json", "{}")?
+        let res = bones_first.commands_core.cmd_diagnose(root.clone(), bones_first.cli.FileOptions { file: join_path(root.clone(), "diagbad.json") })
+        assert_lines(res, [])
+        assert_error(res, [
+            "diagnosis must be about layer L1 and contract 8a2b934943a1e831".clone(),
+            "critic: name who searched together with the worker; it must not be the worker".clone(),
+            "worker_view: what the worker thinks went wrong".clone(),
+            "critic_view: what the critic says against or beyond that".clone(),
+            "why_repairs_failed: why the earlier attempts could not work".clone(),
+            "cause: the cause, not the symptom".clone(),
+            "repair_plan: what will be done differently".clone(),
+            "looked_at: at least three different places outside the failing spot, each with where and learned".clone(),
+            "ruled_out: at least one other explanation, with idea and because".clone(),
+            "layer_at_fault: L1 or a layer below it - where the cause really sits".clone(),
+            "proof: a command with expect, or files that show the cause".clone(),
+        ], "complete the diagnosis and submit it again", false)
+
+        let bad_proof = parse_j("{\"command\":\"python -c \\\"print('proof-ok')\\\"\",\"expect\":\"absent\"}")
+        write_json_file(root.clone(), "diagproof.json", diagnosis_obj(dg.clone(), bad_proof))?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res2 = bones_first.commands_core.cmd_diagnose(root.clone(), bones_first.cli.FileOptions { file: join_path(root.clone(), "diagproof.json") })
+        assert std.sys.Stdio.Capture.stdout_text()? == "  | proof-ok\n"
+        assert_lines(res2, [])
+        assert_error(res2, ["the proof does not hold: output does not contain 'absent'".clone()], "a cause without proof is a guess: keep searching", false)
+        assert (bones_first.io.load_log(root.clone())?).len() == 5
+
+        let good_proof = parse_j("{\"files\":[\"docs/guide.md\"]}")
+        write_json_file(root.clone(), "diagok.json", diagnosis_obj(dg.clone(), good_proof))?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res3 = bones_first.commands_core.cmd_diagnose(root.clone(), bones_first.cli.FileOptions { file: join_path(root.clone(), "diagok.json") })
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert res3.error is .None
+        assert res3.then_status
+        assert_lines(res3, ["Cause accepted (search 1/3). 3 repairs are open for L1.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        assert log.len() == 6
+        let rec_d = fget(log[5].clone(), "data")
+        assert fstr_or(rec_d.clone(), "layer", "") == "L1"
+        assert fstr_or(rec_d.clone(), "layer_at_fault", "") == "L1"
+        assert fstr_or(rec_d.clone(), "critic", "") == "Critic Carol"
+        assert fstr_or(rec_d.clone(), "cause", "") == "The rows are joined before they are sorted by timestamp"
+        assert fstr_or(rec_d.clone(), "repair_plan", "") == "Sort the rows first, then join and format them for display"
+        assert (bones_first.contract.list_items(fget(rec_d.clone(), "looked_at")) ?? []).len() == 3
+        assert fstr_or(fget(rec_d, "proof"), "files", "") == ""
+
+        // no layer needs a wider search now
+        let t2 = std.test.TempDir.with_prefix("cmd-core-diag-none")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), c.clone(), true, false)?
+        put_text(root2.clone(), "d.json", "{}")?
+        let res4 = bones_first.commands_core.cmd_diagnose(root2.clone(), bones_first.cli.FileOptions { file: join_path(root2.clone(), "d.json") })
+        assert_lines(res4, [])
+        assert_error(res4, ["no layer needs a wider search now".clone()], "bones.py status", false)
+        assert !res4.then_status
+    }
+}
+
+// --------------------------------------------------------------------- run / out
+
+test "run and out golden cases" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-run")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), true, false)?
+        let res = bones_first.commands_core.cmd_run(root.clone(), bones_first.cli.RunOptions {
+            timeout: 900,
+            command: ["echo".clone(), "hello world".clone()],
+        })
+        assert res.error is .None
+        assert res.exit_code == 0
+        assert_lines(res, [
+            "exit 0, 1 lines, output 1".clone(),
+            "  | \"hello world\"".clone(),
+        ])
+        let out1 = read_file(bones_first.io.P(root.clone(), ["out", "1.txt"]))?
+        assert std.text.contains(out1.clone(), "$ echo \"hello world\"\n[exit 0]\n")
+        assert std.text.contains(out1, "\"hello world\"")
+
+        let res2 = bones_first.commands_core.cmd_run(root.clone(), bones_first.cli.RunOptions {
+            timeout: 900,
+            command: ["python".clone(), "-c".clone(), "import sys; print(\"bad\"); sys.exit(4)".clone()],
+        })
+        assert res2.error is .None
+        assert res2.exit_code == 4
+        assert_lines(res2, [
+            "exit 4, 1 lines, output 2".clone(),
+            "  | bad".clone(),
+        ])
+
+        let res3 = bones_first.commands_core.cmd_run(root.clone(), bones_first.cli.RunOptions { timeout: 900, command: [] })
+        assert_lines(res3, [])
+        assert_error(res3, ["no command given".clone()], "bones.py run COMMAND", false)
+
+        put_text(root.clone(), ".bones/out/5.txt", "alpha\nBeta row 7\nbeta second\nlast\n")?
+        let r4 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .None, lines: .Some("2-3".clone()) })
+        assert r4.error is .None
+        assert_lines(r4, ["2: Beta row 7".clone(), "3: beta second".clone()])
+        let r5 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .Some("beta".clone()), lines: .None })
+        assert_lines(r5, ["2: Beta row 7".clone(), "3: beta second".clone()])
+        let r6 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .Some("[".clone()), lines: .None })
+        assert_lines(r6, [])
+        assert_error(r6, ["--grep is not a valid pattern: unterminated character set at position 0".clone()], "bones.py out N --grep WORD", false)
+        let r7 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .Some("^Beta.*7$".clone()), lines: .None })
+        assert r7.error is .None
+        assert_lines(r7, ["2: Beta row 7".clone()])
+        let r8 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .None, lines: .Some("2".clone()) })
+        assert_error(r8, ["--lines must look like 1-40".clone()], "bones.py out N --lines 1-40", false)
+        let r9 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 99, grep: .None, lines: .None })
+        assert_error(r9, ["no output 99".clone()], "bones.py run COMMAND", false)
+        let r10 = bones_first.commands_core.cmd_out(root.clone(), bones_first.cli.OutOptions { n: 5, grep: .None, lines: .None })
+        assert_lines(r10, [
+            "1: alpha".clone(),
+            "2: Beta row 7".clone(),
+            "3: beta second".clone(),
+            "4: last".clone(),
+            "5: ".clone(),
+        ])
+    }
+}
+
+// --------------------------------------------------------------------- reopen / decide / note / pause
+
+test "reopen decide note and pause" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-reopen")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root.clone(), "no_roles.json"))
+        setup(root.clone(), parse_j(CJ_JSON), true, true)?
+        let res = bones_first.commands_core.cmd_reopen(root.clone(), bones_first.cli.ReopenOptions {
+            layer: "L1".clone(),
+            why: "The guide example is wrong now".clone(),
+        })
+        assert res.error is .None
+        assert res.then_status
+        assert_lines(res, ["L1 and every layer above it are open again.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let d = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(d.clone(), "layer", "") == "L1"
+        assert fstr_or(d.clone(), "why", "") == "The guide example is wrong now"
+        assert fget(d, "counts") == .Bool { value: false }
+        let st = bones_first.state.state(root.clone())?
+        assert !st.closed.contains_str("L1")
+        let res2 = bones_first.commands_core.cmd_reopen(root.clone(), bones_first.cli.ReopenOptions { layer: "L9".clone(), why: "The guide example is wrong now".clone() })
+        assert_lines(res2, [])
+        assert_error(res2, ["unknown layer L9".clone()], "use one of ['L1']", false)
+
+        // reopen short reason on a closed layer
+        let t2 = std.test.TempDir.with_prefix("cmd-core-reopen-short")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CJ_JSON), true, true)?
+        let res3 = bones_first.commands_core.cmd_reopen(root2.clone(), bones_first.cli.ReopenOptions { layer: "L1".clone(), why: "short".clone() })
+        assert_error(res3, ["say what is wrong with it".clone()], "bones.py reopen LAYER --why \"...\"", false)
+        let res4 = bones_first.commands_core.cmd_reopen(root2.clone(), bones_first.cli.ReopenOptions { layer: "L1".clone(), why: "The guide example is wrong now".clone() })
+        assert res4.error is .None
+        let res5 = bones_first.commands_core.cmd_reopen(root2.clone(), bones_first.cli.ReopenOptions { layer: "L1".clone(), why: "The guide example is wrong now".clone() })
+        assert_error(res5, ["L1 is not closed".clone()], "bones.py status", false)
+
+        // decide: nothing escalated, stop allowed, short quote refused
+        let t3 = std.test.TempDir.with_prefix("cmd-core-decide")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), parse_j(CS_JSON), false, false)?
+        let d1 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "retry".clone(), quote: "Please try again later".clone() })
+        assert_lines(d1, [])
+        assert_error(d1, ["there is nothing to decide: no layer is escalated".clone()], "bones.py status", false)
+        let d2 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "Stop this task for now".clone() })
+        assert d2.error is .None
+        assert d2.then_status
+        assert_lines(d2, [])
+        let log3 = bones_first.io.load_log(root3.clone())?
+        let dd = fget(log3[log3.len() - 1].clone(), "data")
+        assert fstr_or(dd.clone(), "choice", "") == "stop"
+        assert fstr_or(dd.clone(), "quote", "") == "Stop this task for now"
+        assert fget(dd.clone(), "layer") is .Null
+        assert fget(dd, "unreviewed") == .Bool { value: false }
+        let d3 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "no".clone() })
+        assert_error(d3, ["quote the user's words".clone()], "bones.py decide --choice ... --quote \"...\"", false)
+
+        // critic loop stalls before the lock: only retry or stop
+        let t4 = std.test.TempDir.with_prefix("cmd-core-stall")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), parse_j(CS_JSON), false, false)?
+        let dg = bones_first.io.digest(parse_j(CS_JSON))
+        let cdata = "{\"contract\":\"${dg}\",\"by\":\"Reviewer\",\"open\":1,\"findings\":[{\"severity\":\"major\",\"claim\":\"The check only echoes ok and proves little\",\"evidence\":\"C1 just runs echo ok\",\"status\":\"open\"}],\"order_risk\":\"If the frame is wrong every later detail layer has to be rewritten from scratch\"}"
+        for _ in 0..9 {
+            rec_json(root4.clone(), "critic", cdata.clone())?
+            let _ = dg
+        }
+        let d4 = bones_first.commands_core.cmd_decide(root4.clone(), bones_first.cli.DecideOptions { choice: "accept".clone(), quote: "I accept the plan anyway".clone() })
+        assert_error(d4, ["before the lock only retry or stop makes sense".clone()], "bones.py decide --choice retry|stop --quote \"their words\"", true)
+        let d5 = bones_first.commands_core.cmd_decide(root4.clone(), bones_first.cli.DecideOptions { choice: "retry".clone(), quote: "Please try the review again".clone() })
+        assert d5.error is .None
+        assert d5.then_status
+        let st4 = bones_first.state.state(root4.clone())?
+        assert st4.critic_rounds == 0
+
+        // accept unreviewed finished work writes the report and records unreviewed=true
+        let t5 = std.test.TempDir.with_prefix("cmd-core-accept")?
+        defer std.test.TempDir.close_quiet(move t5)
+        let root5: str = t5.path()
+        setup(root5.clone(), parse_j(CS_JSON), true, true)?
+        rec(root5.clone(), "finish", parse_j("{\"files\":\"f\",\"claims\":\"c\",\"info\":{},\"work\":{}}"))?
+        rec(root5.clone(), "alone", parse_j("{\"why\":\"No fresh context and the user cannot help right now with this\"}"))?
+        let d6 = bones_first.commands_core.cmd_decide(root5.clone(), bones_first.cli.DecideOptions { choice: "accept".clone(), quote: "I accept the unreviewed result".clone() })
+        assert d6.error is .None
+        assert d6.then_status
+        assert_lines(d6, [])
+        let log5 = bones_first.io.load_log(root5.clone())?
+        let dd5 = fget(log5[log5.len() - 1].clone(), "data")
+        assert fstr_or(dd5.clone(), "choice", "") == "accept"
+        assert fget(dd5.clone(), "unreviewed") == .Bool { value: true }
+        assert fstr_or(dd5.clone(), "layer", "\u{1}") == "\u{1}"
+        assert fget(dd5, "layer") is .Null
+        let st5 = bones_first.state.state(root5.clone())?
+        assert st5.unreviewed_ok == .Some("I accept the unreviewed result")
+        assert std.sys.Fs.exists(bones_first.io.P(root5.clone(), ["REPORT.md"]))?
+        std.sys.Env.Test.unset("BONES_ROLES")
+    }
+}
+
+test "note and pause golden" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-note")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), false, false)?
+        let nres = bones_first.commands_core.cmd_note(root.clone(), bones_first.cli.NoteOptions { text: "The old footer mentions a retired product".clone() })
+        assert nres.error is .None
+        assert_lines(nres, ["Noted for the report. Do not fix it now: it is not part of this task.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let nd = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(nd, "text", "") == "The old footer mentions a retired product"
+        let pres = bones_first.commands_core.cmd_pause(root.clone(), bones_first.cli.PauseOptions { waiting_for: "Waiting for the user decision on scope".clone() })
+        assert pres.error is .None
+        assert_lines(pres, ["Paused. The next recorded step (check, verdict, amend...) ends the pause.".clone()])
+        let log2 = bones_first.io.load_log(root.clone())?
+        let pd = fget(log2[log2.len() - 1].clone(), "data")
+        assert fstr_or(pd, "waiting_for", "") == "Waiting for the user decision on scope"
+        let pres2 = bones_first.commands_core.cmd_pause(root.clone(), bones_first.cli.PauseOptions { waiting_for: "short".clone() })
+        assert_error(pres2, ["say what you are waiting for".clone()], "bones.py pause --waiting-for \"...\"", false)
+    }
+}
+
+// --------------------------------------------------------------------- claims / cover
+
+test "claims add report and cover" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-claims")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), false, false)?
+        let claims_obj = parse_j("{\"claims\":[{\"claim\":\"The report page shows every listed case clearly\",\"status\":\"sourced\",\"source\":\"docs/guide.md:1\"},{\"claim\":\"The unused option can be removed safely\",\"status\":\"inference\",\"basis\":\"The old guide never mentions it\"},{\"claim\":\"Some older browsers may show a gap\",\"status\":\"unverified\"}]}")
+        write_json_file(root.clone(), "myclaims.json", claims_obj)?
+        let f = join_path(root.clone(), "myclaims.json")
+        let res = bones_first.commands_core.cmd_claims(root.clone(), bones_first.cli.ClaimsOptions { who: "lead".clone(), add: .Some(f.clone()) })
+        assert res.error is .None
+        assert_lines(res, ["3 claim(s) of lead taken.".clone()])
+        let saved = bones_first.io.read_json(bones_first.io.P(root.clone(), ["claims", "lead.json"]), "claims")?
+        let items = bones_first.contract.list_items(fget(saved.clone(), "claims")) ?? []
+        assert items.len() == 3
+        assert fstr_or(items[0].clone(), "status", "") == "sourced"
+        assert fstr_or(items[1].clone(), "basis", "") == "The old guide never mentions it"
+        let rep = bones_first.commands_core.cmd_claims(root.clone(), bones_first.cli.ClaimsOptions { who: "lead".clone(), add: .None })
+        assert_lines(rep, ["claims 3, unsupported 0, unverified 1".clone()])
+        assert_error(rep, ["33% of claims are unverified (limit 20%): find sources or cut them".clone()], "repair the source or the claim: the lead's own in .bones/claims.json, those of a task with bones.py claims --from T1 --add FILE", false)
+        let badwho = bones_first.commands_core.cmd_claims(root.clone(), bones_first.cli.ClaimsOptions { who: "T9".clone(), add: .Some(f.clone()) })
+        assert_error(badwho, ["unknown task T9".clone()], "bones.py claims --from T1 --add FILE", false)
+        let missing = join_path(root.clone(), "missing.json")
+        let miss = bones_first.commands_core.cmd_claims(root.clone(), bones_first.cli.ClaimsOptions { who: "lead".clone(), add: .Some(missing.clone()) })
+        assert_error(miss, ["claims is missing: ${missing}".clone()], "create ${missing}", false)
+        write_json_file(root.clone(), "emptyclaims.json", parse_j("{\"claims\":[]}"))?
+        let empty = bones_first.commands_core.cmd_claims(root.clone(), bones_first.cli.ClaimsOptions { who: "lead".clone(), add: .Some(join_path(root.clone(), "emptyclaims.json")) })
+        assert empty.error is .None
+        assert_lines(empty, ["0 claim(s) of lead taken.".clone()])
+
+        // report ok with sourced claims
+        let t2 = std.test.TempDir.with_prefix("cmd-core-claims-ok")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        write_json_file(root2.clone(), ".bones/claims.json", parse_j("{\"claims\":[{\"claim\":\"The report page shows every listed case clearly\",\"status\":\"sourced\",\"source\":\"docs/guide.md:1\"},{\"claim\":\"The unused option can be removed safely\",\"status\":\"sourced\",\"source\":\"app.py:1\"}]}"))?
+        let ok = bones_first.commands_core.cmd_claims(root2.clone(), bones_first.cli.ClaimsOptions { who: "lead".clone(), add: .None })
+        assert ok.error is .None
+        assert_lines(ok, ["claims 2, unsupported 0, unverified 0".clone(), "Claims ok.".clone()])
+
+        // cover hashes, missing log, completed coverage, no read_fully
+        let t3 = std.test.TempDir.with_prefix("cmd-core-cover")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        let cc = parse_j("{\"goal\":\"The report page shows the greeting clearly\",\"kind\":\"general\",\"size\":\"small\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[],\"ignore\":[\".bones/**\"],\"read_fully\":[\"docs/guide.md\"],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"C1\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
+        setup(root3.clone(), cc, false, false)?
+        let ch = bones_first.commands_core.cmd_cover(root3.clone(), bones_first.cli.CoverOptions { hashes: true })
+        assert ch.error is .None
+        assert_lines(ch, ["docs/guide.md bc553ffe57e54449".clone()])
+        let cn = bones_first.commands_core.cmd_cover(root3.clone(), bones_first.cli.CoverOptions { hashes: false })
+        let covp = bones_first.io.P(root3.clone(), ["coverage.json"])
+        assert_error(cn, ["reading log is missing: ${covp}".clone()], "create ${covp}", false)
+        write_json_file(root3.clone(), ".bones/coverage.json", parse_j("{\"docs/guide.md\":{\"hash\":\"bc553ffe57e54449\",\"parts\":[{\"lines\":\"1\",\"note\":\"The guide heading opens the document clearly\"}]}}"))?
+        let co = bones_first.commands_core.cmd_cover(root3.clone(), bones_first.cli.CoverOptions { hashes: false })
+        assert co.error is .None
+        assert_lines(co, ["Every line is covered.".clone()])
+        let t4 = std.test.TempDir.with_prefix("cmd-core-cover-none")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), parse_j(CS_JSON), false, false)?
+        let cnone = bones_first.commands_core.cmd_cover(root4.clone(), bones_first.cli.CoverOptions { hashes: false })
+        assert_error(cnone, ["the contract lists no files in read_fully".clone()], "add them if the task is to read something in full", false)
+    }
+}
+
+// --------------------------------------------------------------------- finish
+
+test "finish success open again and broken" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-finish")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), true, true)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res = bones_first.commands_core.cmd_finish(root.clone())
+        assert res.error is .None
+        assert !res.then_status
+        let rep_path = bones_first.io.P(root.clone(), ["REPORT.md"])
+        assert std.sys.Stdio.Capture.stdout_text()? == "Final check of every layer\n  ok   C1: the command prints ok (exit code 0)\n"
+        assert_lines(res, ["DONE. Report: ${rep_path}".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let fd = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(fd.clone(), "files", "") == "a5118d829248c7a3"
+        assert fstr_or(fd.clone(), "claims", "") == "4f53cda18c2baa0c"
+        assert fget(fd.clone(), "info") == parse_j("{}")
+        let work = fget(fd, "work")
+        assert std.json.Value.is_object(work.clone())
+        assert (bones_first.contract.object_keys(work) ?? []).len() == 0
+        let report = read_file(rep_path)?
+        assert std.text.contains(report.clone(), "# The report page shows the greeting clearly")
+        assert std.text.contains(report, "Status: finished")
+
+        let t2 = std.test.TempDir.with_prefix("cmd-core-finish-open")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), c.clone(), true, false)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res2 = bones_first.commands_core.cmd_finish(root2.clone())
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert_lines(res2, [])
+        assert_error(res2, ["L1 is still open".clone()], "bones.py check", false)
+
+        let t3 = std.test.TempDir.with_prefix("cmd-core-finish-again")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), c.clone(), true, true)?
+        rec(root3.clone(), "finish", parse_j("{\"files\":\"f\",\"claims\":\"c\",\"info\":{},\"work\":{}}"))?
+        let res3 = bones_first.commands_core.cmd_finish(root3.clone())
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert_error(res3, ["already finished".clone()], "bones.py gate", false)
+
+        let t4 = std.test.TempDir.with_prefix("cmd-core-finish-broken")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), parse_j(CF_JSON), true, true)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res4 = bones_first.commands_core.cmd_finish(root4.clone())
+        assert std.sys.Stdio.Capture.stdout_text()? == "Final check of every layer\n  FAIL C1: the failing command reports a problem (exit code 3)\n"
+        assert_lines(res4, [])
+        assert_error(res4, ["C1: exit code 3".clone()], "repair L1; it and every layer above it are open again", false)
+        let log4 = bones_first.io.load_log(root4.clone())?
+        let rd = fget(log4[log4.len() - 1].clone(), "data")
+        assert fget(log4[log4.len() - 1].clone(), "type") == .Str { value: "reopen".clone() }
+        assert fstr_or(rd.clone(), "layer", "") == "L1"
+        assert fstr_or(rd.clone(), "why", "") == "C1: exit code 3 (at finish)"
+        assert fget(rd, "counts") == .Bool { value: true }
+    }
+}
+
+// --------------------------------------------------------------------- alone
+
+test "alone success already recorded and command refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-alone")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), false, false)?
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root.clone(), "no_roles.json"))
+        let res = bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "short".clone() })
+        assert_lines(res, [])
+        assert_error(res, ["say in at least 30 characters what you tried to get a fresh context, and why the user cannot help".clone()], "bones.py alone --why \"...\"", false)
+        let res2 = bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "No fresh context is available and the user cannot help with reviews now".clone() })
+        assert res2.error is .None
+        assert res2.then_status
+        assert_lines(res2, ["Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.".clone()])
+        let log = bones_first.io.load_log(root.clone())?
+        let ad = fget(log[log.len() - 1].clone(), "data")
+        assert fstr_or(ad, "why", "") == "No fresh context is available and the user cannot help with reviews now"
+        let st = bones_first.state.state(root.clone())?
+        assert st.alone == .Some("No fresh context is available and the user cannot help with reviews now")
+        let res3 = bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "No fresh context is available and the user cannot help with reviews now".clone() })
+        assert_error(res3, ["already recorded".clone()], "bones.py status", false)
+
+        let t2 = std.test.TempDir.with_prefix("cmd-core-alone-cmd")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        let roles = join_path(root2.clone(), "roles.json")
+        put_text(root2.clone(), "roles.json", "{\"critic\":{\"name\":\"Carl\",\"command\":\"echo hi\"}}")?
+        std.sys.Env.Test.set("BONES_ROLES", roles)
+        let res4 = bones_first.commands_core.cmd_alone(root2.clone(), bones_first.cli.AloneOptions { why: "No fresh context is available and the user cannot help with reviews now".clone() })
+        assert_error(res4, ["critic has a command of its own".clone()], "bones.py ask critic", false)
+        std.sys.Env.Test.unset("BONES_ROLES")
+    }
+}
+
+// --------------------------------------------------------------------- gate
+
+test "gate pass changes unreviewed and rerun" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j(CS_JSON)
+        setup(root.clone(), c.clone(), true, true)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let fin = bones_first.commands_core.cmd_finish(root.clone())
+        assert fin.error is .None
+        std.sys.Stdio.Capture.clear_stdout()
+        let g1 = bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert g1.error is .None
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert_lines(g1, ["GATE PASSED".clone()])
+        put_text(root.clone(), "app.py", "value = 2\n")?
+        let g2 = bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert_lines(g2, [])
+        assert_error(g2, ["files changed after the task was finished".clone()], "bones.py reopen LAYER --why \"...\"", false)
+        put_text(root.clone(), "app.py", "value = 1\n")?
+        write_json_file(root.clone(), ".bones/claims.json", parse_j("{\"claims\":[{\"claim\":\"The report page shows every listed case clearly\",\"status\":\"sourced\",\"source\":\"docs/guide.md:1\"}]}"))?
+        let g3 = bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert_error(g3, ["claims changed after the task was finished".clone()], "bones.py reopen LAYER --why \"...\"", false)
+
+        // unreviewed work blocks gate until the user accepts it
+        let t2 = std.test.TempDir.with_prefix("cmd-core-gate-unrev")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), c.clone(), true, true)?
+        rec(root2.clone(), "alone", parse_j("{\"why\":\"No fresh context is available and the user cannot help with reviews now\"}"))?
+        // finish over unreviewed work: report is written, gate still explains the limitation
+        let fin2 = bones_first.commands_core.cmd_finish(root2.clone())
+        assert fin2.error is .None
+        let g4 = bones_first.commands_core.cmd_gate(root2.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert_error(g4, ["finished, but nobody except the worker has looked at it".clone()], bones_first.commands_core.UNREVIEWED.clone(), true)
+        let dec = bones_first.commands_core.cmd_decide(root2.clone(), bones_first.cli.DecideOptions { choice: "accept".clone(), quote: "I accept the unreviewed result".clone() })
+        assert dec.error is .None
+        let g5 = bones_first.commands_core.cmd_gate(root2.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert g5.error is .None
+        assert_lines(g5, ["GATE PASSED".clone()])
+
+        // rerun checks the finished work and reports changes to work files
+        let t3 = std.test.TempDir.with_prefix("cmd-core-gate-rerun")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), c.clone(), true, true)?
+        put_text(root3.clone(), "app.py", "value = 2\n")?
+        let fin3 = bones_first.commands_core.cmd_finish(root3.clone())
+        assert fin3.error is .None
+        std.sys.Stdio.Capture.clear_stdout()
+        let g6 = bones_first.commands_core.cmd_gate(root3.clone(), bones_first.cli.GateOptions { rerun: true })
+        assert g6.error is .None
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   C1: the command prints ok (exit code 0)\n"
+        assert_lines(g6, ["GATE PASSED".clone()])
+        put_text(root3.clone(), "app.py", "value = 3\n")?
+        std.sys.Stdio.Capture.clear_stdout()
+        let g7 = bones_first.commands_core.cmd_gate(root3.clone(), bones_first.cli.GateOptions { rerun: true })
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   C1: the command prints ok (exit code 0)\n"
+        assert_lines(g7, [])
+        assert_error(g7, ["app.py was changed after the task was finished".clone()], "the finished state cannot be reproduced", false)
+
+        // not finished states
+        let t4 = std.test.TempDir.with_prefix("cmd-core-gate-notfin")?
+        defer std.test.TempDir.close_quiet(move t4)
+        let root4: str = t4.path()
+        setup(root4.clone(), c.clone(), true, false)?
+        let g8 = bones_first.commands_core.cmd_gate(root4.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert_error(g8, ["not finished (layer L1)".clone()], "bones.py status", false)
+        let t5 = std.test.TempDir.with_prefix("cmd-core-gate-nofin")?
+        defer std.test.TempDir.close_quiet(move t5)
+        let root5: str = t5.path()
+        setup(root5.clone(), c.clone(), true, true)?
+        let g9 = bones_first.commands_core.cmd_gate(root5.clone(), bones_first.cli.GateOptions { rerun: false })
+        assert_error(g9, ["not finished (finish is missing)".clone()], "bones.py status", false)
+    }
+}
+
+// --------------------------------------------------------------------- hook-stop / archive
+
+priv fn hook_memo_n(root: str) -> i64 needs { std.sys.Fs } fails { bones_first.io.Error } {
+    let v = bones_first.io.read_json(bones_first.io.P(root.clone(), ["hook.json"]), "hook memo")?
+    match bones_first.contract.field(v, "n") {
+        .Some(nv) => bones_first.contract.as_int(nv) ?? -1,
+        .None => -1,
+    }
+}
+
+test "hook stop writes memo and respects paused planning env" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-hook")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.unset("BONES")
+        setup(root.clone(), parse_j(CS_JSON), true, false)?
+        let h1 = bones_first.commands_core.cmd_hook_stop(root.clone())
+        assert h1.error is .None
+        assert h1.exit_code == 2
+        assert_lines(h1, [])
+        assert same_list(h1.stderr_lines.clone(), ["bones-first: the task is not finished. Run `bones.py status` and do the NEXT step. If you need the user, run `bones.py pause --waiting-for \"...\"` and ask.".clone()])
+        assert hook_memo_n(root.clone())? == 2
+        let h2 = bones_first.commands_core.cmd_hook_stop(root.clone())
+        assert h2.exit_code == 0
+        assert h2.stderr_lines.len() == 0
+        rec_json(root.clone(), "note", "{\"text\":\"A new event happened on the project\"}")?
+        let h3 = bones_first.commands_core.cmd_hook_stop(root.clone())
+        assert h3.exit_code == 2 && h3.stderr_lines.len() == 1
+        assert hook_memo_n(root.clone())? == 3
+        rec(root.clone(), "pause", parse_j("{\"waiting_for\":\"Waiting for the user decision on scope\"}"))?
+        let h4 = bones_first.commands_core.cmd_hook_stop(root.clone())
+        assert h4.exit_code == 0 && h4.lines.len() == 0 && h4.stderr_lines.len() == 0
+
+        let t2 = std.test.TempDir.with_prefix("cmd-core-hook-plan")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        let h5 = bones_first.commands_core.cmd_hook_stop(root2.clone())
+        assert h5.exit_code == 0 && h5.stderr_lines.len() == 0
+
+        let t3 = std.test.TempDir.with_prefix("cmd-core-hook-env")?
+        defer std.test.TempDir.close_quiet(move t3)
+        let root3: str = t3.path()
+        setup(root3.clone(), parse_j(CS_JSON), true, false)?
+        std.sys.Env.Test.set("BONES", "1".clone())
+        let h6 = bones_first.commands_core.cmd_hook_stop(root3.clone())
+        assert h6.exit_code == 0 && h6.stderr_lines.len() == 0
+        std.sys.Env.Test.unset("BONES")
+        let h7 = bones_first.commands_core.cmd_hook_stop("".clone())
+        assert h7.exit_code == 0 && h7.stderr_lines.len() == 0
+    }
+}
+
+test "archive unfinished stopped and moves files" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-archive")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root.clone(), parse_j(CS_JSON), false, false)?
+        let a1 = bones_first.commands_core.cmd_archive(root.clone(), bones_first.cli.ArchiveOptions { unfinished: false })
+        assert_lines(a1, [])
+        assert_error(a1, ["the task is not finished".clone()], "finish it, or bones.py archive --unfinished", false)
+        let a2 = bones_first.commands_core.cmd_archive(root.clone(), bones_first.cli.ArchiveOptions { unfinished: true })
+        assert a2.error is .None
+        assert a2.lines.len() == 1
+        let line = a2.lines[0].clone()
+        assert std.text.starts_with(line.clone(), "Moved to ")
+        let dst = line[9..line.len()].clone()
+        assert std.sys.Fs.exists(dst.clone())?
+        assert std.text.starts_with(dst.clone(), "${bones_first.io.P(root.clone(), ["archive"])}")
+        assert !std.sys.Fs.exists(bones_first.io.P(root.clone(), ["contract.json"]))?
+        assert !std.sys.Fs.exists(bones_first.io.P(root.clone(), ["log.jsonl"]))?
+        assert std.sys.Fs.exists(bones_first.io.P(root.clone(), ["archive"]))?
+        assert std.sys.Fs.exists(join_path(dst.clone(), "contract.json".clone()))?
+        assert std.sys.Fs.exists(join_path(dst.clone(), "baseline.json".clone()))?
+        assert std.sys.Fs.exists(join_path(dst.clone(), "log.jsonl".clone()))?
+
+        let t2 = std.test.TempDir.with_prefix("cmd-core-archive-stop")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2.clone(), parse_j(CS_JSON), false, false)?
+        let dec = bones_first.commands_core.cmd_decide(root2.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "Stop this task for now".clone() })
+        assert dec.error is .None
+        let a3 = bones_first.commands_core.cmd_archive(root2.clone(), bones_first.cli.ArchiveOptions { unfinished: false })
+        assert a3.error is .None
+        assert a3.lines.len() == 1 && std.text.starts_with(a3.lines[0].clone(), "Moved to ")
+    }
+}
+
+test "lock prints a recheck hint for overlapping later layers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-core-hint")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c = parse_j("{\"goal\":\"The report page shows the greeting clearly\",\"kind\":\"general\",\"size\":\"standard\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[\"billing\"],\"ignore\":[\".bones/**\"],\"read_fully\":[],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"sharpened\":{\"understood\":\"an internal page that always shows the greeting clearly\",\"professional\":[\"valid markup\",\"clear wording\"],\"raw_material\":[\"app.py\",\"docs/guide.md\"],\"outside_check\":\"opening the page in a browser shows the greeting\",\"proposals\":[]},\"why_no_split\":\"one page and guide, one agent does both\",\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"J1\",\"text\":\"the guide reads clearly\",\"judge\":\"Does the guide read clearly?\",\"watch\":[\"docs/**\"]}]},{\"id\":\"L2\",\"scale\":4,\"name\":\"Details\",\"touch\":[\"docs/**\"],\"criteria\":[{\"id\":\"C2\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
+        assert bones_first.io.digest(c.clone()) == "d94858194591204e"
+        setup(root.clone(), c.clone(), false, false)?
+        let dg = bones_first.io.digest(c.clone())
+        let cr = std.json.object()
+        cr.push("contract", .Str(dg))
+        cr.push("by", .Str("Reviewer".clone()))
+        cr.push("open", std.json.Value.from_u64(0))
+        cr.push("findings", vec_strings([]))
+        cr.push("order_risk", .Str("If the frame is wrong every later detail layer has to be rewritten with effort".clone()))
+        rec(root.clone(), "critic", cr.finish())?
+        let res = bones_first.commands_core.cmd_lock(root.clone())
+        assert res.error is .None
+        assert res.then_status
+        assert_lines(res, [
+            "Contract locked.".clone(),
+            "  hint: later layers also change what J1 watches; each edit will ask for a new verdict. Consider \"recheck\": \"at_finish\"".clone(),
+        ])
+    }
+}
+
+test "pure command predicates and digests" {
+    let c = parse_j(CS_JSON)
+    let w = bones_first.state.State { worker: .Some("Worker".clone()) }
+    assert bones_first.commands_core.not_independent(w.clone(), c.clone(), .Str(" worker ".clone()))
+    assert !bones_first.commands_core.not_independent(w.clone(), c.clone(), .Str("Reviewer".clone()))
+    let always = bones_first.state.State { worker: .Some("Worker".clone()), alone: .Some("no fresh context".clone()) }
+    assert !bones_first.commands_core.not_independent(always.clone(), c.clone(), .Str("Worker".clone()))
+    assert !bones_first.commands_core.not_independent(always, c.clone(), .Str("Reviewer".clone()))
+    assert bones_first.commands_core.not_independent(w.clone(), c.clone(), .Str("".clone()))
+    let layers = bones_first.state.layers_of(c.clone())
+    assert bones_first.commands_core.layer_digest(layers[0].clone()) == "bb3750167bb688ef"
+    assert bones_first.commands_core.distinct(parse_j("[\"one long assumption\",\"another long assumption\",\"third different assumption\"]"), 3)
+    assert !bones_first.commands_core.distinct(parse_j("[\"short\",\"short\",\"short\"]"), 1)
+    let s = bones_first.state.State { alone: .Some("I worked alone on this".clone()) }
+    s.tasks.insert("T1", bones_first.state.TaskState { alone: .Some(.Str("task also alone".clone())) })
+    let ur = bones_first.commands_core.unreviewed(s)
+    assert ur.len() == 2
+    assert ur[0] == "I worked alone on this"
+    assert ur[1] == "T1: task also alone"
+}

@@ -6,7 +6,7 @@ Three attempts failed. The cause is probably not where everyone was looking, so 
 
 1. Write down the symptom exactly as the checks printed it.
 2. Leave the failing spot. Look at three or more places around it: the layer below, the inputs, the assumption in the contract, the check itself, the tools, what changed last.
-3. Collect at least two explanations. Find an experiment that would come out differently for each. Rule them out one by one.
+3. Collect at least two explanations: the surviving cause and at least one alternative. Find an experiment that would come out differently for each. Rule the alternative(s) out in `ruled_out`.
 4. If the work jumps back and forth between layers, compare their criteria: do two of them demand opposite things? Then the contract is the cause.
 5. Prove the cause that is left with a command whose output shows it, or with files that show it. The script runs your command. `bones.py check --dry` and `bones.py run` are free for experiments.
 6. Ask in which layer the cause **sits**. It is often below the one that fails. Name it in `layer_at_fault`; the work goes back there.

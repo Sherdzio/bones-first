@@ -1,0 +1,4077 @@
+﻿/// Task copies, line-by-line merges, merge journal and task state transitions from bones.py.
+namespace bones_first.tasks
+
+pub const BIG_FILE: u64 = 20 * 1024 * 1024
+pub const SLOW: f64 = 2.0
+pub const MERGE_BUDGET: f64 = 3.0
+pub const MAX_PARALLEL: u64 = 32
+pub const MAX_ROUNDS: u64 = 3
+pub const OTHER_SIDE: str = "in the project now"
+
+priv fn st_err(msg: str, next: str) -> bones_first.state.StateError {
+    bones_first.state.StateError { problems: [msg.clone()], next: next.clone(), user: false }
+}
+
+priv fn st_errs(problems: Vec<str>, next: str, user: bool) -> bones_first.state.StateError {
+    bones_first.state.StateError { problems: problems.clone(), next: next.clone(), user: user }
+}
+
+priv fn err_from_io(e: bones_first.io.Error, next: str) -> bones_first.state.StateError {
+    bones_first.state.StateError { problems: [e.message.clone()], next: next.clone(), user: false }
+}
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn parent_path(path: str) -> Option<str> {
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+/// `.bones/work/...` under a project root.
+pub fn W(root: str, parts: [str]) -> str {
+    let all: Vec<str> = []
+    all.push("work")
+    for p in parts {
+        all.push(p.clone())
+    }
+    bones_first.io.P(root, all)
+}
+
+pub fn journal(root: str) -> str {
+    bones_first.io.P(root, ["merge.json"])
+}
+
+// --------------------------------------------------------------------- JSON helpers
+
+priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    bones_first.contract.field(v, key)
+}
+
+priv fn fget(v: std.json.Value, key: str) -> std.json.Value {
+    match fopt(v, key) {
+        .Some(x) => x,
+        .None => .Null,
+    }
+}
+
+priv fn fstr(v: std.json.Value, key: str) -> Option<str> {
+    match fopt(v, key) {
+        .Some(x) => bones_first.contract.as_str(x),
+        .None => .None,
+    }
+}
+
+priv fn fstr_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match fstr(v, key) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+priv fn ftruthy(v: std.json.Value, key: str) -> bool {
+    match fopt(v, key) {
+        .Some(x) => bones_first.contract.truthy(x),
+        .None => false,
+    }
+}
+
+priv fn f_int(v: std.json.Value, key: str) -> Option<i64> {
+    match fopt(v, key) {
+        .Some(x) => bones_first.contract.as_int(x),
+        .None => .None,
+    }
+}
+
+priv fn f_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match f_int(v, key) {
+        .Some(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn f_list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match fopt(v, key) {
+        .Some(x) => bones_first.contract.list_items(x) ?? [],
+        .None => [],
+    }
+}
+
+priv fn f_str_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in f_list(v, key) {
+        if bones_first.contract.as_str(x) is .Some(s) {
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+priv fn f_is_null(v: std.json.Value, key: str) -> bool {
+    match fopt(v, key) {
+        .Some(x) => bones_first.contract.is_null(x),
+        .None => false,
+    }
+}
+
+priv fn f_str_option(v: std.json.Value, key: str) -> Option<Option<str>> {
+    match fopt(v, key) {
+        .Some(x) => {
+            if bones_first.contract.is_null(x) {
+                .Some(.None)
+            } else {
+                match bones_first.contract.as_str(x) {
+                    .Some(s) => .Some(.Some(s)),
+                    .None => .None,
+                }
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn jstr(s: str) -> std.json.Value {
+    .Str(s.clone())
+}
+
+priv fn jopt(s: Option<str>) -> std.json.Value {
+    match s {
+        .Some(x) => .Str(x.clone()),
+        .None => .Null,
+    }
+}
+
+priv fn j_bool(b: bool) -> std.json.Value {
+    .Bool { value: b }
+}
+
+priv fn jlist_str(items: [str]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(.Str(x.clone()))
+    }
+    .List { items: b }
+}
+
+priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn jobj_pairs(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), p.1.clone())
+    }
+    o.finish()
+}
+
+priv fn jpairs_str(pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+priv fn jmap_str(m: Map<str, str>) -> std.json.Value {
+    let o = std.json.object()
+    let ks = m.keys_view()
+    let vs = m.values_view()
+    for i in 0..ks.len() {
+        o.push(ks[i].clone(), .Str(vs[i].clone()))
+    }
+    o.finish()
+}
+
+priv fn jmap_opt_str(m: Map<str, Option<str>>) -> std.json.Value {
+    let o = std.json.object()
+    let ks = m.keys_view()
+    let vs = m.values_view()
+    for i in 0..ks.len() {
+        o.push(ks[i].clone(), jopt(vs[i].clone()))
+    }
+    o.finish()
+}
+
+priv fn opt_str_map(v: std.json.Value, key: str) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = []
+    match fopt(v, key) {
+        .Some(x) => match x {
+            .Object { keys: ks, values: vs } => {
+                for i in 0..ks.len() {
+                    let nm = std.buf.get(ks, i).clone()
+                    let val = std.buf.get(vs, i)
+                    if bones_first.contract.is_null(val) {
+                        out.push((nm, .None))
+                    } else if bones_first.contract.as_str(val) is .Some(s) {
+                        out.push((nm, .Some(s)))
+                    } else {
+                        out.push((nm, .None))
+                    }
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    out
+}
+
+priv fn str_map_field(v: std.json.Value, key: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for p in opt_str_map(v, key) {
+        if p.1 is .Some(s) {
+            out.insert(p.0.clone(), s.clone())
+        }
+    }
+    out
+}
+
+priv fn str_map(v: std.json.Value) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    match v {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                if bones_first.contract.as_str(std.buf.get(vs, i)) is .Some(s) {
+                    out.insert(std.buf.get(ks, i).clone(), s)
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn pairs_of_vec(pairs: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in pairs {
+        out.push((p.0.clone(), p.1.clone()))
+    }
+    out
+}
+
+priv fn map_to_pairs(m: Map<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let ks = m.keys_view()
+    let vs = m.values_view()
+    for i in 0..ks.len() {
+        out.push((ks[i].clone(), vs[i].clone()))
+    }
+    out
+}
+
+priv fn manifest_map(root: str, ignore: [str]) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    for p in bones_first.io.manifest(root, ignore) {
+        out.insert(p.0.clone(), p.1.clone())
+    }
+    out
+}
+
+priv fn manifest_vec(m: Map<str, str>) -> Vec<(str, str)> {
+    map_to_pairs(m)
+}
+
+priv fn list_contains(xs: [str], want: str) -> bool {
+    for x in xs {
+        if x == want {
+            return true
+        }
+    }
+    false
+}
+
+priv fn truncate_chars(s: str, max_chars: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c: u32 in s.chars() {
+        if n >= max_chars {
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+priv fn join_strings(xs: [str], sep: str) -> str {
+    let v: Vec<str> = []
+    for x in xs {
+        v.push(x.clone())
+    }
+    std.text.join(v, sep)
+}
+
+priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { bones_first.state.StateError } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(text)) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let msg = std.sys.IoKind.message(e.kind)
+            fail st_err(msg, "check output stream")
+        }
+    }
+}
+
+// --------------------------------------------------------------------- filesystem helpers
+
+priv fn exists_path(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.exists(path) {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => .Some(st),
+        .Err(_) => .None,
+    }
+}
+
+priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
+    match stat_of(path) {
+        .Some(st) => st.kind is .File,
+        .None => false,
+    }
+}
+
+priv fn path_is_file_follow(path: str) -> bool needs { std.sys.Fs } {
+    match stat_of(path) {
+        .Some(st) => match st.kind {
+            .File => true,
+            .Symlink => match try std.sys.Fs.read_regular_bounded(path, 0) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            },
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match stat_of(path) {
+        .Some(st) => match st.kind {
+            .Dir => true,
+            .Symlink => match try std.sys.Fs.list(path) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            },
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn path_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    match stat_of(path) {
+        .Some(st) => st.kind is .Symlink,
+        .None => false,
+    }
+}
+
+priv fn path_size(path: str) -> u64 needs { std.sys.Fs } {
+    match stat_of(path) {
+        .Some(st) => st.len,
+        .None => 0,
+    }
+}
+
+priv fn list_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try std.sys.Fs.list(path) {
+        .Ok(entries) => {
+            for e in entries {
+                out.push(e.name.clone())
+            }
+        }
+        .Err(_) => {}
+    }
+    out
+}
+
+priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match parent_path(path) {
+        .Some(p) => {
+            if !p.is_empty() {
+                match try std.sys.Fs.make_dir_all(p) {
+                    .Ok(_) => {}
+                    .Err(e) => fail st_err(e.kind.message(), "check the folder path"),
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match try std.sys.Fs.read(path) {
+        .Ok(v) => v,
+        .Err(e) => fail st_err("cannot read ${path}: ${e.kind.message()}", "check the file"),
+    }
+}
+
+priv fn read_text_lossy(path: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(v) => std.text.from_utf8_lossy(v),
+        .Err(_) => "",
+    }
+}
+
+priv fn write_bytes(path: str, data: [u8]) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match try std.sys.Fs.write_atomic(path, data) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot write ${path}: ${e.kind.message()}", "check the folder and rights"),
+    }
+}
+
+priv fn hash_bytes(path: str, data: [u8]) -> str {
+    // Same normalization as io.file_hash: CRLF -> LF for text, prefix 8 bytes of SHA-256.
+    let norm: Vec<u8> = []
+    let has_nul: bool = false
+    for i in 0..data.len() {
+        if data[i] == 0 {
+            has_nul = true
+        }
+    }
+    if has_nul {
+        bytes_hash_prefix(data)
+    } else {
+        let i: u64 = 0
+        while i < data.len() {
+            if i + 1 < data.len() && data[i] == 13 && data[i + 1] == 10 {
+                norm.push_byte(10)
+                i += 2
+            } else {
+                norm.push_byte(data[i])
+                i += 1
+            }
+        }
+        bytes_hash_prefix(norm)
+    }
+}
+
+priv fn bytes_hash_prefix(data: [u8]) -> str {
+    let d = std.crypto.sha256(data)
+    let alphabet = "0123456789abcdef"
+    let out = ""
+    for i in 0..8 {
+        let b: u8 = d[i]
+        out.push_byte(alphabet.byte((b >> 4).to_u64()))
+        out.push_byte(alphabet.byte((b & 15).to_u64()))
+    }
+    out
+}
+
+priv fn read_json_stop(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match try bones_first.io.read_json(path, what) {
+        .Ok(v) => v,
+        .Err(e) => {
+            if e.kind == bones_first.io.ErrorKind.Missing {
+                fail st_err("${what} is missing: ${path}", "create ${path}")
+            } else if e.kind == bones_first.io.ErrorKind.BadJson {
+                fail st_err(e.message.clone(), "fix ${path}")
+            } else {
+                fail st_err("${what} cannot be read: ${e.message}", "check ${path}")
+            }
+        }
+    }
+}
+
+priv fn write_json_stop(path: str, value: std.json.Value) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match try bones_first.io.write_json(path, value) {
+        .Ok(_) => {}
+        .Err(e) => fail err_from_io(e, "check the folder and rights"),
+    }
+}
+
+priv fn record_stop(root: str, kind: str, data: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    match try bones_first.io.record(root, kind, data) {
+        .Ok(_) => {}
+        .Err(e) => fail err_from_io(e, "check .bones/log.jsonl"),
+    }
+}
+
+priv fn log_stop(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    match try bones_first.io.load_log(root) {
+        .Ok(v) => v,
+        .Err(e) => fail err_from_io(e, "restore .bones/log.jsonl from version control, or tell the user the history is broken"),
+    }
+}
+
+/// Remove a directory tree (or file/link); a missing path is a no-op.
+pub fn remove_tree(path: str) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    if !exists_path(path) {
+        return
+    }
+    match try std.sys.Fs.remove_tree(path) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot remove ${path}: ${e.kind.message()}", "check the folder and rights"),
+    }
+}
+
+priv fn remove_file_quiet(path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.remove_tree(path) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+priv fn remove_empty_dir_quiet(path: str) needs { std.sys.Fs } {
+    if !path.is_empty() && path_is_dir(path) {
+        match try std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+}
+
+priv fn remove_empty_parents(start_path: str) needs { std.sys.Fs } {
+    let cur = parent_path(start_path)
+    while cur is .Some(p) {
+        if p.is_empty() || !path_is_dir(p) {
+            break
+        }
+        match try std.sys.Fs.remove_os(std.path.OsPath.from_str(p)) {
+            .Ok(_) => {}
+            .Err(_) => break,
+        }
+        cur = parent_path(p)
+    }
+}
+
+pub fn link_dir(src: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.sys.host_is_windows() {
+        let cmd = "mklink /J \"${dst}\" \"${src}\""
+        let noenv: [(str, Option<str>)] = []
+        match try bones_first.io.run_command(cmd, "", 30, .None, noenv) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    } else {
+        match try std.sys.Fs.symlink(dst, src) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+}
+
+priv fn is_link_dir_name(name: str) -> bool {
+    name == "node_modules" || name == ".venv" || name == "venv"
+}
+
+priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+    match try std.sys.Fs.make_dir_all(dst_dir) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot create ${dst_dir}: ${e.kind.message()}", "check the folder and rights"),
+    }
+    let entries = match try std.sys.Fs.list(src_dir) {
+        .Ok(v) => v,
+        .Err(e) => fail st_err("cannot list ${src_dir}: ${e.kind.message()}", "check the folder and rights"),
+    }
+    for e in entries {
+        let name = e.name.clone()
+        let src = join_path(src_dir, name.clone())
+        let dst = join_path(dst_dir, name.clone())
+        if e.kind is .Dir {
+            if is_link_dir_name(name) {
+                match try std.path.resolve(src) {
+                    .Ok(abs) => link_dir(abs, dst),
+                    .Err(_) => link_dir(src.clone(), dst),
+                }
+            } else if !bones_first.io.skip_dir_name(name) {
+                let sub_rel = if rel.is_empty() { name.clone() } else { "${rel}/${name}" }
+                copy_dir(src, dst, sub_rel, dst_root)?
+            }
+        } else if e.kind is .Symlink {
+            if is_link_dir_name(name) {
+                let target = match try std.path.resolve(src) {
+                    .Ok(abs) => abs,
+                    .Err(_) => src.clone(),
+                }
+                link_dir(target, dst)
+            }
+        } else if e.kind is .File {
+            if name == ".git" {
+                continue
+            }
+            match try std.sys.Fs.copy_file(src, dst) {
+                .Ok(_) => {}
+                .Err(err) => {
+                    let rel_file = if rel.is_empty() { name.clone() } else { "${rel}/${name}" }
+                    let msg = "${join_path(rel_file, "")} cannot be copied to ${dst}: ${err.kind.message()}"
+                    fail st_err(msg, "move the project to a shorter path, or allow long paths in Windows")
+                }
+            }
+        }
+    }
+}
+
+/// Copy the project tree into `dst`, skipping `.bones`, VCS and cache folders and linking node_modules/.venv/venv.
+pub fn copy_project(root: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+    copy_dir(root, dst, "", dst)?
+}
+
+/// Delete a task copy, stale snapshots and merge scratch folders.
+pub fn drop_copy(root: str, tid: str) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    remove_tree(W(root, [tid.clone()]))?
+    let work = W(root, [])
+    if path_is_dir(work) {
+        for name in list_names(work) {
+            if snapshot_matches(name, tid) {
+                remove_file_quiet(join_path(work, name.clone()))
+            }
+        }
+    }
+    for x in ["theirs", "base", "merged", "mine"] {
+        remove_tree(W(root, ["${tid}.${x}"]))?
+    }
+}
+
+priv fn is_hex_lower(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+priv fn snapshot_matches(name: str, tid: str) -> bool {
+    let prefix = "${tid}."
+    if !name.starts_with(prefix) {
+        return false
+    }
+    let rest = name[prefix.len()..]
+    if rest.len() != 21 {
+        return false
+    }
+    if rest.byte(16) != '.' {
+        return false
+    }
+    if rest.len() < 21 || rest.byte(20) != 'n' {
+        // .json is 5 bytes => total 16 + 5 = 21
+    }
+    if name.len() < prefix.len() + 21 {
+        return false
+    }
+    let after = name[prefix.len() + 16..]
+    if after != ".json" {
+        return false
+    }
+    for i in 0..16 {
+        if !is_hex_lower(name.byte(prefix.len() + i)) {
+            return false
+        }
+    }
+    true
+}
+
+// --------------------------------------------------------------------- put_file / put_back / merge
+
+/// Copy `src` over `dst` atomically with an mtime strictly newer than `dst`'s old whole second.
+pub fn put_file(root: str, src: str, dst: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    let old_ns: i64 = match stat_of(dst) {
+        .Some(st) => st.modified.ns,
+        .None => 0,
+    }
+    let old_sec: i64 = old_ns / 1_000_000_000
+    ensure_parent(dst)?
+    match try std.sys.Fs.make_dir_all(W(root, [])) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot create ${W(root, [])}: ${e.kind.message()}", "check the folder and rights"),
+    }
+    match try std.sys.Fs.copy_file(src, dst) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot copy ${src} to ${dst}: ${e.kind.message()}", "check the file and rights"),
+    }
+    let wall_ns: i64 = std.sys.Clock.wall().ns
+    let cur_sec: i64 = wall_ns / 1_000_000_000
+    let t_ns: i64 = if cur_sec > old_sec { wall_ns } else { (old_sec + 1) * 1_000_000_000 }
+    let ts = std.time.Timestamp { ns: t_ns }
+    match try std.sys.Fs.set_times(dst, std.sys.FileTime.At { value: ts }, std.sys.FileTime.At { value: ts }) {
+        .Ok(_) => {}
+        .Err(e) => fail st_err("cannot set time on ${dst}: ${e.kind.message()}", "check the file and rights"),
+    }
+}
+
+priv fn hash_path_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !path_is_file_follow(path) {
+        return .None
+    }
+    match try bones_first.io.file_hash(path) {
+        .Ok(h) => .Some(h),
+        .Err(_) => .None,
+    }
+}
+
+pub fn runs(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.host_is_windows() {
+        return false
+    }
+    match stat_of(path) {
+        .Some(st) => (st.kind is .File) && ((st.mode & 0o100) != 0),
+        .None => false,
+    }
+}
+
+pub fn set_runs(path: str, yes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.sys.host_is_windows() || !path_is_file_follow(path) || runs(path) == yes {
+        return
+    }
+    let cmd = std.sys.command("chmod")
+    if yes {
+        std.sys.arg(mut cmd, "+x")
+    } else {
+        std.sys.arg(mut cmd, "-x")
+    }
+    std.sys.arg(mut cmd, path.clone())
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Undo a merge journal: restore files, remove new ones/folders, preserve foreign edits unless all_of_it.
+pub fn put_back(root: str, j: std.json.Value, all_of_it: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { bones_first.state.StateError } {
+    let task = fstr_or(j, "task", "")
+    let was_pairs = opt_str_map(j, "was")
+    let new_map: Map<str, Option<str>> = Map.new()
+    for p in opt_str_map(j, "new") {
+        new_map.insert(p.0.clone(), p.1.clone())
+    }
+    let now_map: Map<str, Option<str>> = Map.new()
+    for p in was_pairs {
+        let full = join_path(root, p.0.clone())
+        let h = hash_path_opt(full)
+        now_map.insert(p.0.clone(), h)
+    }
+    let foreign: Vec<str> = []
+    for p in was_pairs {
+        let old_h = p.1.clone()
+        let new_h: Option<str> = new_map.lookup_str(p.0.clone()) ?? .None
+        let now_h: Option<str> = now_map.lookup_str(p.0.clone()) ?? .None
+        if now_h != old_h && now_h != new_h {
+            foreign.push(p.0.clone())
+        }
+    }
+    let kept: Vec<str> = []
+    if all_of_it {
+        for f in foreign {
+            if now_map.lookup_str(f.clone()) is .Some(cur_h) {
+                if cur_h is .Some(_) {
+                    let evidence_path = bones_first.io.P(root, ["evidence", "${task}-written-meanwhile", f.clone()])
+                    put_file(root, join_path(root, f.clone()), evidence_path.clone())?
+                    let msg = "${f} was changed in the project during the merge, by a check or by hand. It is as before the merge again; what was written is in ${evidence_path}\n"
+                    write_stdout(msg)?
+                }
+            }
+        }
+    } else {
+        for f in foreign {
+            kept.push(f.clone())
+        }
+    }
+    for p in was_pairs {
+        if p.1 is .None && !list_contains(kept, p.0.clone()) {
+            if now_map.lookup_str(p.0.clone()) is .Some(cur_h) {
+                if cur_h is .Some(_) {
+                    remove_file_quiet(join_path(root, p.0.clone()))
+                }
+            }
+        }
+    }
+    let dirs: Vec<str> = []
+    match fopt(j, "new_dirs") {
+        .Some(x) => {
+            match bones_first.contract.list_items(x) {
+                .Some(items) => {
+                    for it in items {
+                        if bones_first.contract.as_str(it) is .Some(d) {
+                            dirs.push(d.clone())
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    // Longest first; insertion sort (small lists).
+    let sorted_dirs: Vec<str> = []
+    for d in dirs {
+        let pos: u64 = sorted_dirs.len()
+        let at = pos
+        let i: u64 = 0
+        while i < sorted_dirs.len() {
+            if d.len() > sorted_dirs[i].len() {
+                at = i
+                break
+            }
+            i += 1
+        }
+        sorted_dirs.push(d.clone())
+        if at < pos {
+            let k = pos
+            while k > at {
+                sorted_dirs[k] = sorted_dirs[k - 1].clone()
+                k -= 1
+            }
+            sorted_dirs[at] = d.clone()
+        }
+    }
+    for d in sorted_dirs {
+        remove_empty_dir_quiet(join_path(root, d.clone()))
+    }
+    for p in was_pairs {
+        if p.1 is .Some(old_h) {
+            if !list_contains(kept, p.0.clone()) {
+                let full = join_path(root, p.0.clone())
+                let saved = W(root, ["${task}.undo", p.0.clone()])
+                if path_is_file(saved) {
+                    let full_h = hash_path_opt(full.clone())
+                    let different = !path_is_file(full.clone()) || full_h != .Some(old_h.clone()) || runs(full.clone()) != runs(saved.clone())
+                    if different {
+                        put_file(root, saved, full)?
+                    }
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// Whether a task_done entry after the journal's `n` exists for its task.
+pub fn was_merged(root: str, j: std.json.Value) -> bool needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let jn: u64 = f_u64(j, "n") ?? 0
+    let task = fstr_or(j, "task", "")
+    let log = log_stop(root)?
+    for e in log {
+        let typ = fstr_or(e, "type", "")
+        if typ == "task_done" {
+            let n: u64 = f_u64(e, "n") ?? 0
+            let d = fget(e, "data")
+            let t = fstr_or(d, "task", "")
+            if n > jn && t == task {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Close the merge journal and remove its undo folder.
+pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
+    let task = fstr_or(j, "task", "")
+    remove_file_quiet(journal(root))
+    match try std.sys.Fs.remove_tree(W(root, ["${task}.undo"])) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Alias for `begin_merging`: acquire the merge lock and recover an interrupted journal.
+/// Caller must release the returned lock with `bones_first.io.unlock(lock)`.
+pub fn merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+    begin_merging(root)?
+}
+
+pub fn end_merging(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+    bones_first.io.unlock(move lock)
+}
+
+/// Acquire the merge lock and recover an interrupted merge journal. Caller must release with `io.unlock(lock)`.
+pub fn begin_merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+    let lock = match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
+        .Ok(l) => l,
+        .Err(e) => fail err_from_io(e, "wait and try again"),
+    }
+    match try recover_merge_under_lock(root) {
+        .Ok(_) => {}
+        .Err(e) => {
+            bones_first.io.unlock(move lock)
+            fail e
+        }
+    }
+    lock
+}
+
+priv fn recover_merge_under_lock(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+    let jpath = journal(root)
+    if path_is_file(jpath) {
+        let j = read_json_stop(jpath, "merge journal")?
+        let already = was_merged(root, j)?
+        if !already {
+            let kept = put_back(root, j.clone(), false)?
+            let task = fstr_or(j, "task", "")
+            let msg = "The merge of ${task} had been interrupted; it was undone. Its copy is complete, hand it in again.\n"
+            write_stdout(msg)?
+            if !kept.is_empty() {
+                let safe = bones_first.io.P(root, ["evidence", "${task}-before-the-merge"])
+                let undo = W(root, ["${task}.undo"])
+                if path_is_dir(undo.clone()) {
+                    match try copy_dir(undo.clone(), safe.clone(), "", safe.clone()) {
+                        .Ok(_) => {}
+                        .Err(_) => {}
+                    }
+                }
+                let names = join_strings(kept, ", ")
+                let msg2 = "Edited since then and therefore left alone: ${names} (the version before the merge is in ${safe})\n"
+                write_stdout(msg2)?
+            }
+        }
+        close_journal(root, j)
+    }
+}
+
+// --------------------------------------------------------------------- base snapshots and text merge
+
+/// Save the text a task started from for files it may change.
+pub fn keep_base(root: str, tid: str, files: [str], src: str) needs { std.sys.Fs, std.sys.Clock } {
+    for f in files {
+        let a = join_path(src, f.clone())
+        match stat_of(a.clone()) {
+            .Some(st) => {
+                if st.kind is .File && st.len < BIG_FILE {
+                    let dst = W(root, ["${tid}.base", f.clone()])
+                    match try put_file(root, a, dst) {
+                        .Ok(_) => {}
+                        .Err(_) => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+/// The text a task started from, for its own files or wherever that version still exists.
+pub fn origin(root: str, tid: str, f: str, h: str) -> Option<str> needs { std.sys.Fs } {
+    let candidates: Vec<str> = [
+        W(root, ["${tid}.base", f.clone()]),
+        join_path(root, f.clone()),
+        bones_first.io.P(root, ["versions", h.clone()]),
+    ]
+    for x in candidates {
+        match stat_of(x.clone()) {
+            .Some(st) => {
+                if st.kind is .File {
+                    match try bones_first.io.file_hash(x.clone()) {
+                        .Ok(got) => {
+                            if got == h {
+                                return .Some(x.clone())
+                            }
+                        }
+                        .Err(_) => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Join the task's version of a file with the project's: (path of merged result, conflicts) or None.
+pub fn merge_file(root: str, tid: str, f: str, h: Option<str>) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let mine = W(root, [tid.clone(), f.clone()])
+    let theirs = join_path(root, f.clone())
+    let old: Option<str> = match h {
+        .Some(hh) => {
+            if !hh.is_empty() {
+                origin(root, tid.clone(), f.clone(), hh)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    };
+    match stat_of(mine.clone()) {
+        .Some(st) => {
+            if st.kind != .File {
+                return .None
+            }
+            if st.len > BIG_FILE {
+                return .None
+            }
+        }
+        .None => return .None,
+    }
+    match stat_of(theirs.clone()) {
+        .Some(st) => {
+            if st.kind != .File {
+                return .None
+            }
+            if st.len > BIG_FILE {
+                return .None
+            }
+        }
+        .None => return .None,
+    }
+    let has_h = match h {
+        .Some(hh) => !hh.is_empty(),
+        .None => false,
+    }
+    if has_h && old is .None {
+        return .None
+    }
+    let base_bytes: Vec<u8> = match old {
+        .Some(o) => match try std.sys.Fs.read(o) {
+            .Ok(v) => v,
+            .Err(_) => return .None,
+        },
+        .None => [],
+    }
+    let mine_bytes = match try std.sys.Fs.read(mine) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let theirs_bytes = match try std.sys.Fs.read(theirs) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let names: (str, str) = ("yours (${tid})", OTHER_SIDE)
+    match bones_first.textmerge.merge_bytes(base_bytes, mine_bytes, theirs_bytes, names) {
+        .None => .None,
+        .Some(got) => {
+            let dst = W(root, ["${tid}.merged", f.clone()])
+            match parent_path(dst.clone()) {
+                .Some(p) => {
+                    match try std.sys.Fs.make_dir_all(p) {
+                        .Ok(_) => {}
+                        .Err(_) => {}
+                    }
+                }
+                .None => {}
+            }
+            match try std.sys.Fs.write_atomic(dst.clone(), got.0) {
+                .Ok(_) => {}
+                .Err(_) => return .None,
+            }
+            .Some((dst, got.1))
+        }
+    }
+}
+
+/// Does this file still contain unsettled conflict marker lines?
+pub fn markers(tid: str, path: str) -> bool needs { std.sys.Fs } {
+    let data = match try std.sys.Fs.read(path) {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    let start_prefix = "<<<<<<< yours (${tid}"
+    let middle = bones_first.textmerge.MIDDLE
+    let end_prefix = ">>>>>>> ${OTHER_SIDE}"
+    let line_start = true
+    let i: u64 = 0
+    while i < data.len() {
+        if line_start {
+            if starts_bytes(data, i, start_prefix) || starts_bytes(data, i, middle) || starts_bytes(data, i, end_prefix) {
+                return true
+            }
+        }
+        line_start = data[i] == 10
+        i += 1
+    }
+    false
+}
+
+priv fn starts_bytes(data: [u8], at: u64, prefix: str) -> bool {
+    if at + prefix.len() > data.len() {
+        return false
+    }
+    for k in 0..prefix.len() {
+        if data[at + k] != prefix.byte(k) {
+            return false
+        }
+    }
+    true
+}
+
+/// Relative paths of files under `.bones/work/<tid>.base` whose program mark differs in the task copy.
+pub fn flipped(root: str, tid: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let b = W(root, ["${tid}.base"])
+    let out: Vec<str> = []
+    for rel in walk_relative_files(b) {
+        let old = join_path(W(root, ["${tid}.base"]), rel.clone())
+        let cur = join_path(W(root, [tid.clone()]), rel.clone())
+        if path_is_file(cur.clone()) && runs(old) != runs(cur) {
+            out.push(rel.clone())
+        }
+    }
+    out
+}
+
+/// Files in which the task changed nothing but the line ends.
+pub fn other_ends(root: str, tid: str) -> Vec<str> needs { std.sys.Fs } {
+    let b = W(root, ["${tid}.base"])
+    let out: Vec<str> = []
+    for rel in walk_relative_files(b) {
+        let old = join_path(b, rel.clone())
+        let new = join_path(W(root, [tid.clone()]), rel.clone())
+        match stat_of(new.clone()) {
+            .Some(st) => {
+                if st.kind is .Symlink || !path_is_file(new.clone()) {
+                    continue
+                }
+                if path_size(old.clone()) != st.len {
+                    let h1 = hash_path_opt(old.clone())
+                    let h2 = hash_path_opt(new.clone())
+                    if h1 is .Some(a) && h2 is .Some(c) && a == c {
+                        out.push(rel.clone())
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+priv fn walk_relative_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk_collect(root, "", "", mut out)
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+priv fn walk_collect(root: str, rel_dir: str, unused: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel_dir.is_empty() { root.clone() } else { join_path(root, rel_dir.clone()) }
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    for e in entries {
+        let nm = e.name.clone()
+        let rel = if rel_dir.is_empty() { nm.clone() } else { "${rel_dir}/${nm}" }
+        if e.kind is .Dir {
+            if !bones_first.io.skip_dir_name(nm) {
+                walk_collect(root, rel.clone(), "", mut out)
+            }
+        } else if e.kind is .File {
+            out.push(rel.clone())
+        }
+    }
+}
+
+/// What a sync brought into a file of the task: lines that came and lines that went.
+pub fn their_lines(root: str, tid: str, f: str, old: Option<str>, merged: str) -> std.json.Value needs { std.sys.Fs } {
+    let was = conflict_lines(old);
+    let here = conflict_lines(.Some(join_path(root, f.clone())));
+    let now = conflict_lines(.Some(merged.clone()));
+    let mine = conflict_lines(.Some(join_path(W(root, [tid.clone()]), f.clone())));
+    let came: Vec<Vec<u8>> = []
+    for y in here {
+        if !bytes_has(was, y.clone()) && bytes_has(now, y.clone()) && !bytes_has(came, y.clone()) {
+            came.push(y.clone())
+        }
+    }
+    let gone: Vec<Vec<u8>> = []
+    for y in was {
+        if !bytes_has(here, y.clone()) && !bytes_has(now, y.clone()) && !bytes_has(mine, y.clone()) && !bytes_has(gone, y.clone()) {
+            gone.push(y.clone())
+        }
+    }
+    came.sort_by { a, b => std.bytes.cmp(a, b) }
+    gone.sort_by { a, b => std.bytes.cmp(a, b) }
+    let came_s: Vec<str> = []
+    for y in came {
+        if came_s.len() >= 400 {
+            break
+        }
+        came_s.push(std.text.from_utf8_lossy(y))
+    }
+    let gone_s: Vec<str> = []
+    for y in gone {
+        if gone_s.len() >= 400 {
+            break
+        }
+        gone_s.push(std.text.from_utf8_lossy(y))
+    }
+    jobj_pairs([
+        ("came", jlist_str(came_s)),
+        ("gone", jlist_str(gone_s)),
+    ])
+}
+
+priv fn bytes_has(xs: [Vec<u8>], y: Vec<u8>) -> bool {
+    for x in xs {
+        if std.bytes.eq(x, y.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn conflict_lines(path: Option<str>) -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let out: Vec<Vec<u8>> = []
+    let p = match path {
+        .Some(x) => x,
+        .None => return out,
+    }
+    let data = match try std.sys.Fs.read(p) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    };
+    let in_conflict = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= data.len() {
+        if i == data.len() || data[i] == 10 {
+            let end = if i < data.len() { i + 1 } else { i }
+            let line: Vec<u8> = []
+            for k in start..end {
+                line.push(data[k])
+            }
+            if starts_bytes(line, 0, "<<<<<<< yours (") {
+                in_conflict = true
+            } else if in_conflict {
+                if starts_bytes(line, 0, ">>>>>>> ") {
+                    in_conflict = false
+                }
+            } else {
+                let stripped = strip_ascii_ws(line)
+                if stripped.len() > 2 {
+                    let cut: Vec<u8> = []
+                    let take: u64 = if stripped.len() > 300 { 300 } else { stripped.len() }
+                    for k in 0..take {
+                        cut.push(stripped[k])
+                    }
+                    out.push(cut.clone())
+                }
+            }
+            start = i + 1
+            if i == data.len() {
+                break
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+priv fn strip_ascii_ws(x: [u8]) -> Vec<u8> {
+    let a: u64 = 0
+    let b: u64 = x.len()
+    while a < b && is_ascii_ws(x[a]) {
+        a += 1
+    }
+    while b > a && is_ascii_ws(x[b - 1]) {
+        b -= 1
+    }
+    let out: Vec<u8> = []
+    if a < b {
+        for i in a..b {
+            out.push(x[i])
+        }
+    }
+    out
+}
+
+/// Relative paths of symbolic links under `top`, skipping skipped folders.
+pub fn links_in(top: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    collect_links(top, "", mut out)
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+priv fn collect_links(root: str, rel_dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel_dir.is_empty() { root.clone() } else { join_path(root, rel_dir.clone()) }
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    for e in entries {
+        let nm = e.name.clone()
+        let rel = if rel_dir.is_empty() { nm.clone() } else { "${rel_dir}/${nm}" }
+        if e.kind is .Symlink {
+            if !bones_first.io.skip_dir_name(nm) {
+                out.push(rel.clone())
+            }
+        } else if e.kind is .Dir {
+            if !bones_first.io.skip_dir_name(nm) {
+                collect_links(root, rel, mut out)
+            }
+        }
+    }
+}
+
+
+// --------------------------------------------------------------------- task loading and lifecycle
+
+/// Load the locked plan for a task worker (also while the lead prepares a change).
+pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let s = bones_first.state.state(root)?
+    if s.stopped is .Some(_) {
+        fail st_err("the user stopped this work", "end")
+    }
+    if s.lock_hash is .None {
+        fail st_err("the plan is not locked", "bones.py status")
+    }
+    let c = read_json_stop(bones_first.io.P(root, ["contract.locked.json"]), "locked contract")?
+    let lh: str = s.lock_hash ?? ""
+    if bones_first.io.digest(c) != lh {
+        fail st_err("contract.locked.json was changed by hand", "tell the lead")
+    }
+    (s, c)
+}
+
+priv fn ignore_of(c: std.json.Value) -> Vec<str> {
+    f_str_list(c, "ignore")
+}
+
+pub fn manifest_map_of(root: str, ignore: [str]) -> Map<str, str> needs { std.sys.Fs } {
+    manifest_map(root, ignore)
+}
+
+priv fn json_pairs_map(pairs: Vec<(str, str)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+/// Start a task: own copy of the project, snapshot, base copies and task_start record.
+pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let lock = begin_merging(root)?
+    defer bones_first.io.unlock(move lock)
+    let (s, c) = load_tasks(root)?
+    bones_first.state.require_locked(s.clone(), c.clone(), false)?
+    let (lid, unused_card) = card_of(c.clone(), tid.clone())?
+    match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => {
+            if tv.state == "running" {
+                fail st_err("${tid} is already running", "bones.py brief task ${tid}")
+            }
+        }
+        .None => {}
+    }
+    let (ready, unused_held) = ready_tasks(s.clone(), c.clone())?
+    if !list_contains(ready, tid.clone()) {
+        fail st_err("${tid} cannot start now", "bones.py tasks")
+    }
+    let ws = W(root, [tid.clone()])
+    if path_is_dir(ws.clone()) {
+        if !list_names(ws.clone()).is_empty() {
+            let i: u64 = 1
+            let old = W(root, ["${tid}.old1"])
+            while i < 10_000 {
+                old = W(root, ["${tid}.old${i}"])
+                if !exists_path(old.clone()) {
+                    break
+                }
+                i += 1
+            }
+            match try std.sys.Fs.rename_os(std.path.OsPath.from_str(ws.clone()), std.path.OsPath.from_str(old.clone())) {
+                .Ok(_) => {}
+                .Err(e) => fail st_err("the old copy of ${tid} cannot be moved: ${e.kind.message()}", "close every program and shell that uses ${ws}"),
+            }
+            write_stdout("The earlier unfinished copy of ${tid} is kept in ${old}\n")?
+        }
+    }
+    drop_copy(root, tid.clone())?
+    copy_project(root, ws.clone())?
+    let ign = ignore_of(c.clone())
+    let base = manifest_map(ws.clone(), ign)
+    let base_pairs = manifest_vec(base.clone())
+    let base_dg = bones_first.io.digest(json_pairs_map(base_pairs.clone()))
+    write_json_stop(W(root, ["${tid}.${base_dg}.json"]), json_pairs_map(base_pairs))?
+    let (unused_lid, card) = card_of(c.clone(), tid.clone())?
+    let may = bones_first.state.writes_of(card, .Some(s.clone()))
+    let keep_files: Vec<str> = []
+    let base_keys = base.keys_view()
+    for i in 0..base_keys.len() {
+        if bones_first.io.matches(base_keys[i], may) {
+            keep_files.push(base_keys[i].clone())
+        }
+    }
+    keep_base(root, tid.clone(), keep_files, ws)
+    let data = jobj_pairs([
+        ("task", jstr(tid.clone())),
+        ("layer", jstr(lid)),
+        ("base", jstr(base_dg)),
+    ])
+    record_stop(root, "task_start", data)?
+}
+
+/// Load everything a running task needs, validating snapshot and lock state.
+pub fn running_task(root: str, tid: str) -> (bones_first.state.State, std.json.Value, str, std.json.Value, bones_first.state.TaskState, Map<str, str>) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let (s, c) = load_tasks(root)?
+    let (lid, t) = card_of(c.clone(), tid.clone())?
+    let x = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => tv,
+        .None => bones_first.state.TaskState {},
+    }
+    if x.state != "running" {
+        let suffix = if x.state.is_empty() || x.new_card { " (not started, or the lead has changed its card)" } else { "" }
+        fail st_err("${tid} is not running${suffix}", "end your work and tell the lead; for the lead: bones.py tasks")
+    }
+    if s.closed.contains_str(lid.clone()) {
+        fail st_err("${lid} is closed: work on ${tid} is no longer taken", "end")
+    }
+    if s.locked is .Some(_) {
+        let cur = bones_first.state.current(s.clone()) ?? ""
+        if cur != lid {
+            fail st_err("${cur}, on which ${tid} rests, is open again: nothing is merged before it is closed", "your copy stays; tell the lead and end. A fresh worker goes on with it later")
+        }
+    }
+    if x.fails >= MAX_ROUNDS {
+        fail st_err("${tid} failed ${MAX_ROUNDS} times: the cause is probably not where you are looking", "stop repairing and tell the lead: bones.py status")
+    }
+    let base_hash = x.base ?? ""
+    let base_val = read_json_stop(W(root, ["${tid}.${base_hash}.json"]), "snapshot of the task")?
+    if bones_first.io.digest(base_val) != base_hash {
+        fail st_err("the snapshot of ${tid} was changed by hand", "bones.py task again ${tid} --why \"...\"")
+    }
+    let ign = ignore_of(c.clone())
+    let raw = str_map(base_val)
+    let base: Map<str, str> = Map.new()
+    let ks = raw.keys_view()
+    let vs = raw.values_view()
+    for i in 0..ks.len() {
+        if !bones_first.io.matches(ks[i], ign) {
+            base.insert(ks[i].clone(), vs[i].clone())
+        }
+    }
+    (s, c, lid, t, x, base)
+}
+
+pub fn fail_task(root: str, tid: str, lid: str, problems: [str]) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    let truncated: Vec<str> = []
+    for p in problems {
+        truncated.push(truncate_chars(p.clone(), 900))
+    }
+    let data = jobj_pairs([
+        ("task", jstr(tid.clone())),
+        ("layer", jstr(lid.clone())),
+        ("problems", jlist_str(truncated)),
+    ])
+    record_stop(root, "task_fail", data)?
+    let log = log_stop(root)?
+    let s = bones_first.state.replay(log)
+    let n: u64 = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => tv.fails,
+        .None => 0,
+    }
+    let what: Vec<str> = []
+    for p in problems {
+        what.push(p.clone())
+    }
+    let next = if n < MAX_ROUNDS {
+        "repair it in your copy and hand it in again (${MAX_ROUNDS - n} attempt(s) left)"
+    } else {
+        "stop repairing: the cause is probably outside this task. Tell the lead".clone()
+    }
+    fail st_errs(what, next, false)
+}
+
+pub fn tail_of(r: bones_first.checks.CriterionResult) -> str {
+    let out = r.why.clone()
+    if !r.tail.is_empty() {
+        out.push("\n")
+        out.push(r.tail.clone())
+    }
+    out
+}
+
+pub fn prove(k: std.json.Value, root: str, keep_in: Option<str>) -> bones_first.checks.CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+    bones_first.checks.run_criterion(k, root, keep_in)?
+}
+
+pub fn nested_problems(root: str, t: std.json.Value, tid: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let ws = W(root, [tid.clone()])
+    let inner_log = bones_first.io.P(ws.clone(), ["log.jsonl"])
+    if !path_is_file(inner_log) {
+        if ftruthy(t.clone(), "own_lead") {
+            return ["${tid} has own_lead: open a bones-first task in its copy and finish it".clone()]
+        }
+        return []
+    }
+    let (s, c) = bones_first.state.load(ws.clone())?
+    if ftruthy(t.clone(), "own_lead") && fstr_or(c.clone(), "size", "") == "small" {
+        return ["${tid} was given its own lead because it is too large for one agent; a task of size small is no split".clone()]
+    }
+    let ign = ignore_of(c.clone())
+    let now = manifest_map(ws.clone(), ign)
+    let done_ok = match s.done {
+        .Some(done) => {
+            let work = fget(done.clone(), "work")
+            let expected = str_map(work)
+            let bad = false
+            let keys = expected.keys_view()
+            let vals = expected.values_view()
+            for i in 0..keys.len() {
+                let f = keys[i].clone()
+                let h = vals[i].clone()
+                let now_h = now.lookup_str(f.clone())
+                let synced_h = s.synced.lookup_str(f.clone())
+                let same_hash = match now_h {
+                    .Some(nh) => nh == h,
+                    .None => false,
+                }
+                if !same_hash {
+                    let synced_ok = match now_h {
+                        .Some(nh) => match synced_h {
+                            .Some(sh) => nh == sh,
+                            .None => false,
+                        },
+                        .None => false,
+                    }
+                    if !synced_ok {
+                        bad = true
+                    }
+                }
+            }
+            !bad
+        }
+        .None => false,
+    }
+    if !done_ok {
+        if s.done is .None {
+            return ["the bones-first task inside the copy is not finished".clone()]
+        }
+        return ["files were changed after the task inside the copy was finished: reopen its layer, check, finish".clone()]
+    }
+    []
+}
+
+/// Fetch the bullet points under one heading of a markdown report.
+pub fn section(path: str, title: str) -> Vec<str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let text = read_text_lossy(path)
+    let marker = "## ${title}"
+    let idx = match find_sub(text.clone(), marker, 0) {
+        .Some(i) => i,
+        .None => return [],
+    }
+    let start = idx + marker.len()
+    let rest = text[start..].clone()
+    let end = match find_sub(rest.clone(), "\n## ", 0) {
+        .Some(i) => i,
+        .None => rest.len(),
+    }
+    let part = rest[0..end].clone()
+    let out: Vec<str> = []
+    for line in std.text.split(part, "\n") {
+        if line.starts_with("- ") {
+            out.push(line[2..].clone())
+        }
+    }
+    out
+}
+
+priv fn find_sub(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() || needle.len() > s.len() {
+        return .None
+    }
+    let i = from
+    while i + needle.len() <= s.len() {
+        if std.text.matches_at(s, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// --------------------------------------------------------------------- sync knowledge
+
+priv fn is_common_name(s: str) -> bool {
+    let low = std.text.lower(s)
+    low == "index" || low == "main" || low == "init" || low == "__init__" || low == "test" || low == "tests"
+        || low == "readme" || low == "utils" || low == "types" || low == "data" || low == "file" || low == "name"
+}
+
+priv fn stem_of(f: str) -> str {
+    // basename, then Python os.path.splitext stem.
+    let base = f.clone()
+    let slash: Option<u64> = .None
+    let i: u64 = 0
+    while i < f.len() {
+        let b = f.byte(i)
+        if b == '/' || b == '\\' {
+            slash = .Some(i + 1)
+        }
+        i += 1
+    }
+    if slash is .Some(p) {
+        base = f[p..].clone()
+    }
+    let dot: Option<u64> = .None
+    let j: u64 = 0
+    while j < base.len() {
+        if base.byte(j) == '.' {
+            dot = .Some(j)
+        }
+        j += 1
+    }
+    if dot is .Some(d) {
+        if d > 0 {
+            return base[0..d].clone()
+        }
+    }
+    base
+}
+
+priv fn is_word_byte_b(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+}
+
+priv fn sentence_mentions(said: str, stem: str) -> bool {
+    if stem.len() < 4 {
+        return false
+    }
+    if is_common_name(stem.clone()) {
+        return false
+    }
+    let pos: u64 = 0
+    while pos + stem.len() <= said.len() {
+        match find_sub(said.clone(), stem.clone(), pos) {
+            .Some(at) => {
+                let left_ok = at == 0 || !is_word_byte_b(said.byte(at - 1))
+                let after = at + stem.len()
+                let right_ok = after >= said.len() || !is_word_byte_b(said.byte(after))
+                if left_ok && right_ok {
+                    return true
+                }
+                pos = at + 1
+            }
+            .None => break,
+        }
+    }
+    false
+}
+
+priv fn file_lines_text(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let text = std.text.from_utf8_lossy(bytes)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            out.push(text[start..(i + 1)].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() {
+        out.push(text[start..].clone())
+    }
+    out
+}
+
+/// Read the accumulated "brought" map of a task from the raw log (state.TaskState stores strings only).
+pub fn brought_of(root: str, tid: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let out: Map<str, std.json.Value> = Map.new()
+    for e in log_stop(root)? {
+        let typ = fstr_or(e.clone(), "type", "")
+        let d = fget(e.clone(), "data")
+        let task = fstr_or(d.clone(), "task", "")
+        if task != tid {
+            continue
+        }
+        if typ == "task_start" {
+            out = Map.new()
+        } else if typ == "task_sync" {
+            out = Map.new()
+            match fopt(d.clone(), "brought") {
+                .Some(v) => match v {
+                    .Object { keys: ks, values: vs } => {
+                        for i in 0..ks.len() {
+                            out.insert(std.buf.get(ks, i).clone(), std.buf.get(vs, i).clone())
+                        }
+                    }
+                    _ => {}
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
+
+priv fn brought_json(m: Map<str, std.json.Value>) -> std.json.Value {
+    let o = std.json.object()
+    let ks = m.keys_view()
+    let vs = m.values_view()
+    for i in 0..ks.len() {
+        o.push(ks[i].clone(), vs[i].clone())
+    }
+    o.finish()
+}
+
+/// What others merged since this task started that its work depends on or mentions.
+pub fn news_for(root: str, s: bones_first.state.State, c: std.json.Value, tid: str, mine: [str], at_the_merge: bool) -> Vec<(str, str)> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let (unused_lid, t) = card_of(c.clone(), tid.clone())?
+    let since: u64 = match s.tasks.lookup_str(tid.clone()) {
+        .Some(x) => x.since ?? 0,
+        .None => 0,
+    }
+    let reads = f_str_list(t.clone(), "reads")
+    let shares = f_str_list(t.clone(), "shares")
+    let fresh: Map<str, str> = Map.new()
+    for m in s.merges {
+        let m_n: u64 = f_u64(m.clone(), "n") ?? 0
+        let m_task = fstr_or(m.clone(), "task", "")
+        if m_n <= since || m_task == tid {
+            continue
+        }
+        let m_shared = f_str_list(m.clone(), "shared")
+        for f in f_str_list(m.clone(), "files") {
+            let in_shared = list_contains(m_shared, f.clone())
+            let relevant = !in_shared || (!at_the_merge && bones_first.io.matches(f.clone(), reads.clone()) && !list_contains(shares, f.clone()))
+            if relevant {
+                fresh.insert(f.clone(), m_task.clone())
+            }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    if !at_the_merge {
+        for m in s.merges {
+            let m_n: u64 = f_u64(m.clone(), "n") ?? 0
+            let m_task = fstr_or(m.clone(), "task", "")
+            if m_n <= since || m_task == tid {
+                continue
+            }
+            for f in f_str_list(m.clone(), "shared") {
+                if list_contains(mine, f.clone()) && !out_has(out, f.clone()) {
+                    let base = snapshot_map(root, tid.clone())?
+                    let got = merge_file(root, tid.clone(), f.clone(), base.lookup_str(f.clone()))
+                    let bad = match got {
+                        .Some(g) => g.1 > 0,
+                        .None => true,
+                    }
+                    if bad {
+                        let who: Vec<str> = []
+                        for y in s.merges {
+                            let yn: u64 = f_u64(y.clone(), "n") ?? 0
+                            let yt = fstr_or(y.clone(), "task", "")
+                            if list_contains(f_str_list(y.clone(), "files"), f.clone()) && yt != tid && yn > since {
+                                if !list_contains(who, yt.clone()) {
+                                    who.push(yt.clone())
+                                }
+                            }
+                        }
+                        out.push((f.clone(), join_strings(who, " and ")))
+                    }
+                }
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return out
+    }
+    let base = snapshot_map(root, tid.clone())?
+    let said = ""
+    for f in mine {
+        let full = W(root, [tid.clone(), f.clone()])
+        let old: Option<str> = match base.lookup_str(f.clone()) {
+            .Some(h) => {
+                if !h.is_empty() {
+                    origin(root, tid.clone(), f.clone(), h)
+                } else {
+                    .None
+                }
+            }
+            .None => .None,
+        }
+        if path_is_file(full.clone()) && path_size(full.clone()) < BIG_FILE {
+            let was: Vec<str> = match old {
+                .Some(p) => file_lines_text(p),
+                .None => [],
+            }
+            for line in file_lines_text(full.clone()) {
+                if !list_contains(was, line.clone()) {
+                    said.push(line.clone())
+                }
+            }
+            said.push("\n")
+        }
+    }
+    let fresh_keys = fresh.keys_view()
+    let fresh_vals = fresh.values_view()
+    let pairs: Vec<(str, str)> = []
+    for i in 0..fresh_keys.len() {
+        pairs.push((fresh_keys[i].clone(), fresh_vals[i].clone()))
+    }
+    pairs.sort_by { a, b => std.text.cmp(a.0, b.0) }
+    for p in pairs {
+        let f = p.0.clone()
+        let who = p.1.clone()
+        let stem = stem_of(f.clone())
+        let named = stem.len() >= 4 && !is_common_name(stem.clone()) && sentence_mentions(said.clone(), stem.clone())
+        if !out_has(out, f.clone()) && ((bones_first.io.matches(f.clone(), reads.clone()) && !list_contains(shares, f.clone())) || named || list_contains(mine, f.clone())) {
+            out.push((f.clone(), who.clone()))
+        }
+    }
+    out
+}
+
+priv fn out_has(out: [(str, str)], f: str) -> bool {
+    for p in out {
+        if p.0 == f {
+            return true
+        }
+    }
+    false
+}
+
+priv fn snapshot_map(root: str, tid: str) -> Map<str, str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let s = bones_first.state.state(root)?
+    let base_hash = match s.tasks.lookup_str(tid.clone()) {
+        .Some(x) => x.base ?? "",
+        .None => "",
+    }
+    let v = read_json_stop(W(root, ["${tid}.${base_hash}.json"]), "snapshot of the task")?
+    str_map(v)
+}
+
+// --------------------------------------------------------------------- merge proof helper
+
+priv fn dirs_for_missing_parents(root: str, mine: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: std.Set<str> = std.Set.new()
+    for f in mine {
+        let mut_d = parent_rel(f.clone())
+        while !mut_d.is_empty() && !path_is_dir(join_path(root, mut_d.clone())) {
+            let _ = dirs.insert(mut_d.clone())
+            mut_d = parent_rel(mut_d.clone())
+        }
+    }
+    let out: Vec<str> = []
+    for d in dirs.items() {
+        out.push(d.clone())
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+priv fn parent_rel(rel: str) -> str {
+    let last: Option<u64> = .None
+    let i: u64 = 0
+    while i < rel.len() {
+        if rel.byte(i) == '/' || rel.byte(i) == '\\' {
+            last = .Some(i)
+        }
+        i += 1
+    }
+    match last {
+        .Some(p) => if p == 0 { "" } else { rel[0..p].clone() },
+        .None => "",
+    }
+}
+
+
+priv fn list_remove_str(xs: Vec<str>, want: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs {
+        if x != want {
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+priv fn normalize_eol_bytes(data: [u8], crlf: bool) -> Vec<u8> {
+    let lf: Vec<u8> = []
+    let i: u64 = 0
+    while i < data.len() {
+        if i + 1 < data.len() && data[i] == 13 && data[i + 1] == 10 {
+            lf.push_byte(10)
+            i += 2
+        } else {
+            lf.push_byte(data[i])
+            i += 1
+        }
+    }
+    if !crlf {
+        return lf
+    }
+    let out: Vec<u8> = []
+    for b in lf {
+        if b == 10 {
+            out.push_byte(13)
+        }
+        out.push_byte(b)
+    }
+    out
+}
+
+priv fn project_conflict(ws: str, f: str) -> bool needs { std.sys.Fs } {
+    let dst = join_path(ws, f.clone())
+    if path_is_dir(dst) {
+        return true
+    }
+    // Any existing file prefix of a path component makes the copy unable to take a file here.
+    let parts = std.text.split(f.clone(), "/")
+    let prefix = ""
+    let k: u64 = 0
+    while k + 1 < parts.len() {
+        if k == 0 {
+            prefix = parts[0].clone()
+        } else {
+            prefix.push("/")
+            prefix.push(parts[k].clone())
+        }
+        if path_is_file(join_path(ws, prefix.clone())) {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+priv fn combine_brought(news: std.json.Value, old: Option<std.json.Value>) -> std.json.Value {
+    let news_came = f_str_list(news.clone(), "came")
+    let news_gone = f_str_list(news.clone(), "gone")
+    let old_came: Vec<str> = match old {
+        .Some(ov) => f_str_list(ov.clone(), "came"),
+        .None => [],
+    }
+    let old_gone: Vec<str> = match old {
+        .Some(ov) => f_str_list(ov.clone(), "gone"),
+        .None => [],
+    }
+    let came_set: std.Set<str> = std.Set.new()
+    for x in news_came {
+        let _ = came_set.insert(x.clone())
+    }
+    for x in news_gone {
+        let _ = came_set.remove(x.clone())
+    }
+    for x in old_came {
+        let _ = came_set.insert(x.clone())
+    }
+    let gone_set: std.Set<str> = std.Set.new()
+    for x in news_gone {
+        let _ = gone_set.insert(x.clone())
+    }
+    for x in news_came {
+        let _ = gone_set.remove(x.clone())
+    }
+    for x in old_gone {
+        let _ = gone_set.insert(x.clone())
+    }
+    let came: Vec<str> = came_set.items()
+    came.sort_by { a, b => std.text.cmp(a, b) }
+    let gone: Vec<str> = gone_set.items()
+    gone.sort_by { a, b => std.text.cmp(a, b) }
+    let came_keep: Vec<str> = []
+    for x in came {
+        if came_keep.len() >= 400 {
+            break
+        }
+        came_keep.push(x.clone())
+    }
+    let gone_keep: Vec<str> = []
+    for x in gone {
+        if gone_keep.len() >= 400 {
+            break
+        }
+        gone_keep.push(x.clone())
+    }
+    jobj_pairs([
+        ("came", jlist_str(came_keep)),
+        ("gone", jlist_str(gone_keep)),
+    ])
+}
+
+/// Bring what others merged into the task copy. Returns changes lines and joined file names.
+pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
+    let ws = W(root, [tid.clone()])
+    let ign = ignore_of(c.clone())
+    let base_keys = base.keys_view()
+    let left: Vec<str> = []
+    for i in 0..base_keys.len() {
+        if markers(tid.clone(), join_path(ws.clone(), base_keys[i].clone())) {
+            left.push(base_keys[i].clone())
+        }
+    }
+    if !left.is_empty() {
+        let problems: Vec<str> = []
+        for f in left {
+            problems.push("${f} still has the markers of the last sync")
+        }
+        fail st_errs(problems, "settle these places first, then sync again", false)
+    }
+    let lock = begin_merging(root)?
+    defer bones_first.io.unlock(move lock)
+    let main = manifest_map(root, ign.clone())
+    let now = manifest_map(ws.clone(), ign.clone())
+    let mine = bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(now.clone()))
+    let lines: Vec<str> = []
+    let both: Map<str, Option<str>> = Map.new()
+    let fresh: Map<str, Option<str>> = Map.new()
+    let joined: Vec<str> = []
+    let own: Map<str, bool> = Map.new()
+    for f in flipped(root, tid.clone()) {
+        own.insert(f.clone(), runs(join_path(ws.clone(), f.clone())))
+    }
+    let ends: Map<str, bool> = Map.new()
+    for f in other_ends(root, tid.clone()) {
+        match try std.sys.Fs.read(join_path(ws.clone(), f.clone())) {
+            .Ok(data) => {
+                let crlf = false
+                for i in 0..data.len() {
+                    if i + 1 < data.len() && data[i] == 13 && data[i + 1] == 10 {
+                        crlf = true
+                    }
+                }
+                ends.insert(f.clone(), crlf)
+            }
+            .Err(_) => {}
+        }
+    }
+    let brought = brought_of(root, tid.clone())?
+    let dark: Vec<str> = []
+    for f in bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(main.clone())) {
+        if main.lookup_str(f.clone()) is .Some(mh) && mh == bones_first.io.UNREADABLE {
+            dark.push(f.clone())
+        }
+    }
+    let relevant = bones_first.state.writes_of(t.clone(), .Some(s.clone()))
+    let reads = f_str_list(t.clone(), "reads")
+    let patterns: Vec<str> = []
+    for p in relevant {
+        patterns.push(p.clone())
+    }
+    for p in reads {
+        patterns.push(p.clone())
+    }
+    let dark_left: Vec<str> = []
+    for f in dark {
+        if bones_first.io.matches(f.clone(), patterns.clone()) {
+            dark_left.push(f.clone())
+        } else {
+            let _ = main.shift_remove(f.clone())
+            if base.lookup_str(f.clone()) is .Some(bh) {
+                main.insert(f.clone(), bh)
+            }
+            lines.push("  ${f} cannot be read in the project now and was left out")
+        }
+    }
+    if !dark_left.is_empty() {
+        let problems: Vec<str> = []
+        for f in dark_left {
+            problems.push("${f} in the project cannot be read now")
+        }
+        fail st_errs(problems, "bones.py task sync ${tid}, a little later", false)
+    }
+    let old: Map<str, str> = Map.new()
+    let conf_keys = x.conflicts.keys_view()
+    for i in 0..conf_keys.len() {
+        if x.conflicts.lookup_str(conf_keys[i].clone()) is .Some(h) {
+            if now.lookup_str(conf_keys[i].clone()) is .Some(nh) {
+                if nh == h {
+                    old.insert(conf_keys[i].clone(), h.clone())
+                }
+            }
+        }
+    }
+    let base_vs_main = bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(main.clone()))
+    let first_changed: Vec<str> = []
+    let main_changed: Vec<str> = []
+    for f in base_vs_main {
+        if main.contains_str(f.clone()) {
+            main_changed.push(f.clone())
+        } else {
+            first_changed.push(f.clone())
+        }
+    }
+    let order: Vec<str> = []
+    for f in first_changed {
+        order.push(f.clone())
+    }
+    for f in main_changed {
+        order.push(f.clone())
+    }
+    for f in order {
+        let src = join_path(root, f.clone())
+        let dst = join_path(ws.clone(), f.clone())
+        let main_h = main.lookup_str(f.clone())
+        let now_h = now.lookup_str(f.clone())
+        if !list_contains(mine, f.clone()) || main_h == now_h {
+            let _ = brought.shift_remove(f.clone())
+        }
+        if list_contains(mine, f.clone()) && main_h == now_h {
+            fresh.insert(f.clone(), main_h.clone())
+        } else if !list_contains(mine, f.clone()) && main.contains_str(f.clone()) {
+            if project_conflict(ws.clone(), f.clone()) {
+                fail st_err("in the project ${f} is now a file, in your copy a folder, or the other way round",
+                    "not needed any more? delete yours in the copy and sync again. Otherwise bones.py task handover ${tid} --note \"...\": the lead decides which one stays")
+            }
+            ensure_parent(dst.clone())?
+            put_file(root, src.clone(), dst.clone())?
+            if ends.contains_str(f.clone()) {
+                let crlf = ends.lookup_str(f.clone()) ?? false
+                let data = read_bytes(dst.clone())?
+                let converted = normalize_eol_bytes(data, crlf)
+                write_bytes(dst.clone(), converted)?
+            }
+            lines.push("  new version of ${f}")
+            fresh.insert(f.clone(), main_h)
+        } else if !list_contains(mine, f.clone()) {
+            remove_file_quiet(dst.clone())
+            remove_empty_parents(dst.clone())
+            lines.push("  removed ${f}")
+            fresh.insert(f.clone(), .None)
+        } else {
+            let got: Option<(str, u64)> = if !old.contains_str(f.clone()) {
+                merge_file(root, tid.clone(), f.clone(), base.lookup_str(f.clone()))
+            } else {
+                .None
+            }
+            match got {
+                .Some(g) => {
+                    let old_path: Option<str> = match base.lookup_str(f.clone()) {
+                        .Some(bh) => {
+                            if !bh.is_empty() {
+                                origin(root, tid.clone(), f.clone(), bh)
+                            } else {
+                                .None
+                            }
+                        }
+                        .None => .None,
+                    }
+                    let news = their_lines(root, tid.clone(), f.clone(), old_path, g.0.clone())
+                    let old_news = brought.lookup_str(f.clone())
+                    let comb = combine_brought(news, old_news)
+                    brought.insert(f.clone(), comb)
+                    joined.push(f.clone())
+                    let prog: bool = if own.contains_str(f.clone()) {
+                        own.lookup_str(f.clone()) ?? false
+                    } else {
+                        runs(src.clone())
+                    }
+                    put_file(root, dst.clone(), W(root, ["${tid}.mine", f.clone()]))?
+                    put_file(root, g.0.clone(), dst.clone())?
+                    set_runs(dst.clone(), prog)
+                    let nh = hash_path_opt(dst.clone())
+                    fresh.insert(f.clone(), nh)
+                    let mine_path = W(root, ["${tid}.mine", f.clone()])
+                    if g.1 == 0 {
+                        lines.push("  joined ${f}: your lines and theirs are in different places. Read the result")
+                    } else {
+                        lines.push("  joined ${f}, but ${g.1} place(s) were changed by both: they stand between <<<<<<< and >>>>>>> in your copy. Settle them (your version alone: ${mine_path})")
+                    }
+                }
+                .None => {
+                    both.insert(f.clone(), now_h.clone())
+                    if main.contains_str(f.clone()) {
+                        put_file(root, src.clone(), W(root, ["${tid}.theirs", f.clone()]))?
+                    }
+                    if main.contains_str(f.clone()) {
+                        let theirs_path = W(root, ["${tid}.theirs", f.clone()])
+                        lines.push("  both changed ${f}: the project's version is in ${theirs_path}, take over what matters")
+                    } else {
+                        lines.push("  both changed ${f}: it is gone in the project")
+                    }
+                }
+            }
+        }
+    }
+    let inner_log = bones_first.io.P(ws.clone(), ["log.jsonl"])
+    if !fresh.is_empty() && path_is_file(inner_log) {
+        let files_val = jmap_opt_str(fresh.clone())
+        record_stop(ws.clone(), "synced", jobj_pairs([("files", files_val)]))?
+    }
+    let own_keys = own.keys_view()
+    for i in 0..own_keys.len() {
+        let prog = own.lookup_str(own_keys[i].clone()) ?? false
+        set_runs(join_path(ws.clone(), own_keys[i].clone()), prog)
+    }
+    let now_keys = now.keys_view()
+    for i in 0..now_keys.len() {
+        let f = now_keys[i].clone()
+        if main.contains_str(f.clone()) && !own.contains_str(f.clone()) {
+            let root_prog = runs(join_path(root, f.clone()))
+            if root_prog != runs(join_path(ws.clone(), f.clone())) {
+                set_runs(join_path(ws.clone(), f.clone()), root_prog)
+                set_runs(W(root, ["${tid}.base", f.clone()]), root_prog)
+            }
+        }
+    }
+    let main_json = json_pairs_map(map_to_pairs(main.clone()))
+    let main_dg = bones_first.io.digest(main_json.clone())
+    write_json_stop(W(root, ["${tid}.${main_dg}.json"]), main_json)?
+    let conflicts_val = jmap_opt_str(both)
+    let brought_val = brought_json(brought)
+    let data = jobj_pairs([
+        ("task", jstr(tid.clone())),
+        ("base", jstr(main_dg.clone())),
+        ("conflicts", conflicts_val),
+        ("brought", brought_val),
+    ])
+    record_stop(root, "task_sync", data)?
+    let keep_files: Vec<str> = []
+    for f in bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(main.clone())) {
+        if main.contains_str(f.clone()) && bones_first.io.matches(f.clone(), relevant.clone()) {
+            keep_files.push(f.clone())
+        }
+    }
+    keep_base(root, tid.clone(), keep_files, root)
+    let out_lines: Vec<str> = if lines.is_empty() {
+        let v: Vec<str> = []
+        v.push("  nothing new")
+        v
+    } else {
+        lines
+    }
+    (out_lines, joined)
+}
+priv fn ask_sync(news: [(str, str)], mine: [str], tid: str) fails { bones_first.state.StateError } {
+    let problems: Vec<str> = []
+    for p in news {
+        let f = p.0.clone()
+        let who = p.1.clone()
+        let msg = if find_sub(who.clone(), " and ", 0) is .None {
+            "${who} has changed ${f} since you started, and your work relies on it"
+        } else {
+            "${who} have changed ${f} since you started"
+        }
+        let m = msg
+        if list_contains(mine, f.clone()) {
+            m.push(": in places you have changed too")
+        }
+        problems.push(m.clone())
+    }
+    fail st_errs(problems, "bones.py task sync ${tid}, look at the change, then hand in again", false)
+}
+
+pub fn python_name() -> str {
+    "python"
+}
+
+pub fn me(root: str) -> str {
+    "python \"bones.py\" --root \"${root}\""
+}
+
+pub fn prompt_line(root: str, tid: str) -> str {
+    "  Run `${me(root)} brief task ${tid}` and do exactly what it says."
+}
+
+priv fn sorted_unique_strs(a: Vec<str>, b: Vec<str>, c: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a {
+        if !list_contains(out, x.clone()) {
+            out.push(x.clone())
+        }
+    }
+    for x in b {
+        if !list_contains(out, x.clone()) {
+            out.push(x.clone())
+        }
+    }
+    for x in c {
+        if !list_contains(out, x.clone()) {
+            out.push(x.clone())
+        }
+    }
+    out.sort_by { p, q => std.text.cmp(p, q) }
+    out
+}
+
+priv fn file_line_set(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = read_text_lossy(path)
+    for line in std.text.split(text, "\n") {
+        let t = truncate_chars(std.text.trim(line), 300)
+        if !list_contains(out, t.clone()) {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+priv fn lost_changes(root: str, tid: str, mine: [str], kept: str, s: bones_first.state.State) -> Vec<(str, Vec<str>)> needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let lost: Vec<(str, Vec<str>)> = []
+    if std.text.trim(kept).len() >= 15 {
+        return lost
+    }
+    let brought = brought_of(root, tid.clone())?
+    let keys = brought.keys_view()
+    for i in 0..keys.len() {
+        let f = keys[i].clone()
+        if !list_contains(mine, f.clone()) {
+            continue
+        }
+        let full = W(root, [tid.clone(), f.clone()])
+        if !path_is_file(full.clone()) {
+            continue
+        }
+        let d = brought.lookup_str(f.clone()) ?? .Null
+        let came = f_str_list(d.clone(), "came")
+        let old_gone = f_str_list(d.clone(), "gone")
+        let have = file_line_set(full.clone())
+        let mut_gone: Vec<str> = []
+        for y in came {
+            if !list_contains(have, y.clone()) {
+                mut_gone.push(y.clone())
+            }
+        }
+        let start = W(root, ["${tid}.base", f.clone()])
+        if mut_gone.len() > 0 && mut_gone.len() <= 50 && path_is_file(start.clone()) {
+            // Without a full difflib ratio, only exact new lines excuse a missing line; see report limitation.
+            let began = file_line_set(start.clone())
+            let missing: Vec<str> = []
+            for y in began {
+                if !list_contains(have, y.clone()) {
+                    missing.push(y.clone())
+                }
+            }
+            let filtered: Vec<str> = []
+            for y in mut_gone {
+                if list_contains(missing, y.clone()) || missing.len() >= 3000 {
+                    filtered.push(y.clone())
+                }
+            }
+            mut_gone = filtered
+        }
+        for y in old_gone {
+            if list_contains(have, y.clone()) && !list_contains(mut_gone, y.clone()) {
+                mut_gone.push(y.clone())
+            }
+        }
+        if !mut_gone.is_empty() {
+            lost.push((f.clone(), mut_gone))
+        }
+    }
+    lost
+}
+
+priv fn merge_card_map(ts: [std.json.Value]) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    for k in ts {
+        out.insert(fstr_or(k.clone(), "id", ""), k.clone())
+    }
+    out
+}
+
+priv fn ancestors_linked(ts: [std.json.Value], tid: str) -> std.Set<str> {
+    let linked: std.Set<str> = std.Set.new()
+    let tasks: Vec<bones_first.taskgraph.Task> = []
+    for k in ts {
+        tasks.push(to_task(k.clone()))
+    }
+    match bones_first.taskgraph.ancestors(tasks) {
+        .Ok(up) => {
+            let ks = up.keys_view()
+            for i in 0..ks.len() {
+                if up.lookup_str(ks[i].clone()) is .Some(setv) {
+                    if setv.contains_str(tid.clone()) {
+                        let _ = linked.insert(ks[i].clone())
+                    }
+                }
+            }
+        }
+        .Err(_) => {}
+    }
+    linked
+}
+
+priv struct FinishMerge {
+    priv bad: Map<str, str>
+    priv later: u64
+    priv joined: Map<str, str>
+    priv weak: bool
+}
+
+priv fn merge_cleanup(root: str, tid: str, j: std.json.Value, main: Map<str, str>, mine: [str], ts: [std.json.Value], s: bones_first.state.State) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let already = match try was_merged(root, j.clone()) {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+    if !already {
+        match try put_back(root, j.clone(), true) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    } else {
+        let other_running = false
+        for k in ts {
+            let kid = fstr_or(k.clone(), "id", "")
+            if kid != tid {
+                if s.tasks.lookup_str(kid) is .Some(tv) {
+                    if tv.state == "running" {
+                        other_running = true
+                    }
+                }
+            }
+        }
+        if other_running {
+            for f in mine {
+                if main.lookup_str(f.clone()) is .Some(h) {
+                    if !h.is_empty() {
+                        let dst = bones_first.io.P(root, ["versions", h.clone()])
+                        if !path_is_file(dst.clone()) {
+                            let src = W(root, ["${tid}.undo", f.clone()])
+                            match try put_file(root, src, dst) {
+                                .Ok(_) => {}
+                                .Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            match try remove_tree(bones_first.io.P(root, ["versions"])) {
+                .Ok(_) => {}
+                .Err(_) => {}
+            }
+        }
+    }
+    close_journal(root, j)
+}
+
+priv fn finish_merge(
+    root: str,
+    tid: str,
+    lid: str,
+    ws: str,
+    ign: Vec<str>,
+    mine: Vec<str>,
+    before_check: Map<str, str>,
+    was_base: Option<str>,
+    chmod: Vec<str>,
+    before: bool,
+    slow: bool,
+    kept: str,
+    took: f64,
+    free: Vec<str>,
+    taken: Vec<str>,
+    told: Vec<str>,
+) -> FinishMerge needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let lock = begin_merging(root)?
+    defer bones_first.io.unlock(move lock)
+    let (s, c, lid2, t, x, base) = running_task(root, tid.clone())?
+    let now = manifest_map(ws.clone(), ign.clone())
+    if x.base != was_base {
+        fail st_err("${tid} was synced while its check ran", "bones.py task done ${tid}")
+    }
+    if manifest_vec(now.clone()) != manifest_vec(before_check.clone()) {
+        let left: Vec<str> = []
+        for f in bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(now.clone())) {
+            if !list_contains(mine, f.clone()) {
+                left.push(f.clone())
+            }
+        }
+        if left.is_empty() {
+            let changed_files = bones_first.io.changed(map_to_pairs(before_check.clone()), map_to_pairs(now.clone()))
+            let problems: Vec<str> = []
+            let limit: u64 = if changed_files.len() > 12 { 12 } else { changed_files.len() }
+            for i in 0..limit {
+                problems.push("${changed_files[i]} was changed while the check ran, so it is not proven")
+            }
+            fail st_errs(problems, "bones.py task done ${tid} again, and leave the copy alone until it answers", false)
+        }
+        let problems: Vec<str> = []
+        let limit: u64 = if left.len() > 8 { 8 } else { left.len() }
+        for i in 0..limit {
+            problems.push("the check of ${tid} itself writes ${left[i]}")
+        }
+        if problems.is_empty() {
+            problems.push("files changed during the check")
+        }
+        fail st_errs(problems, "let checks write outside the project, or put generated files into ignore (the lead amends)", false)
+    }
+    let news = news_for(root, s.clone(), c.clone(), tid.clone(), mine.clone(), true)?
+    if !news.is_empty() {
+        ask_sync(news, mine.clone(), tid.clone())?
+    }
+    let weak: Option<std.json.Value> = .None
+    if before {
+        weak = x.weak.clone()
+    } else if !slow {
+        let rw = prove(t.clone(), root.clone(), .None)?
+        weak = .Some(j_bool(rw.ok))
+    }
+    let main = manifest_map(root, ign.clone())
+    let clash: Vec<str> = []
+    let joined: Map<str, str> = Map.new()
+    for f in mine {
+        let base_h = base.lookup_str(f.clone())
+        let now_h = now.lookup_str(f.clone())
+        let main_h = main.lookup_str(f.clone())
+        if main_h != base_h && main_h != now_h {
+            let got = merge_file(root, tid.clone(), f.clone(), base_h.clone())
+            match got {
+                .Some(g) => {
+                    if g.1 == 0 {
+                        joined.insert(f.clone(), g.0)
+                    } else {
+                        clash.push(f.clone())
+                    }
+                }
+                .None => clash.push(f.clone()),
+            }
+        }
+    }
+    let alike = false
+    if !joined.is_empty() || !ign.is_empty() {
+        alike = false
+    } else {
+        alike = true
+        let seen: std.Set<str> = std.Set.new()
+        for k in main.keys_view() {
+            let _ = seen.insert(k.clone())
+        }
+        for k in base.keys_view() {
+            let _ = seen.insert(k.clone())
+        }
+        for f in seen.items() {
+            let main_h = main.lookup_str(f.clone())
+            let base_h = base.lookup_str(f.clone())
+            let now_h = now.lookup_str(f.clone())
+            if main_h != base_h && main_h != now_h {
+                alike = false
+            }
+        }
+    }
+    if !clash.is_empty() {
+        let problems: Vec<str> = []
+        for f in clash {
+            problems.push("${f} was changed in the project meanwhile")
+        }
+        fail st_errs(problems, "bones.py task sync ${tid}", false)
+    }
+    let ts = match layer_of(c.clone(), lid2.clone()) {
+        .Some(x) => bones_first.state.tasks_of(x),
+        .None => [],
+    }
+    let busy: std.Set<str> = std.Set.new()
+    for k in ts {
+        let kid = fstr_or(k.clone(), "id", "")
+        if kid != tid {
+            if s.tasks.lookup_str(kid) is .Some(tv) {
+                if tv.state == "running" {
+                    for u in f_str_list(k.clone(), "uses") {
+                        let _ = busy.insert(u.clone())
+                    }
+                }
+            }
+        }
+    }
+    let dirs = dirs_for_missing_parents(root, mine.clone())
+    let was_map: Map<str, Option<str>> = Map.new()
+    let new_map: Map<str, Option<str>> = Map.new()
+    for f in mine {
+        was_map.insert(f.clone(), main.lookup_str(f.clone()))
+        if joined.contains_str(f.clone()) {
+            new_map.insert(f.clone(), hash_path_opt(joined.lookup_str(f.clone()) ?? ""))
+        } else {
+            new_map.insert(f.clone(), now.lookup_str(f.clone()))
+        }
+    }
+    let j = jobj_pairs([
+        ("task", jstr(tid.clone())),
+        ("n", std.json.Value.from_u64(log_stop(root)?.len())),
+        ("new_dirs", jlist_str(dirs)),
+        ("was", jmap_opt_str(was_map)),
+        ("new", jmap_opt_str(new_map)),
+    ])
+    match try remove_tree(W(root, ["${tid}.undo"])) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    for f in mine {
+        if main.lookup_str(f.clone()) is .Some(_) {
+            put_file(root, join_path(root, f.clone()), W(root, ["${tid}.undo", f.clone()]))?
+        }
+    }
+    write_json_stop(journal(root), j.clone())?
+    defer merge_cleanup(root, tid.clone(), j.clone(), main.clone(), mine.clone(), ts.clone(), s.clone())
+    let bad: Map<str, str> = Map.new()
+    let later: u64 = 0
+    let now_first: Vec<str> = []
+    let now_last: Vec<str> = []
+    for f in mine {
+        if now.contains_str(f.clone()) {
+            now_last.push(f.clone())
+        } else {
+            now_first.push(f.clone())
+        }
+    }
+    let order: Vec<str> = []
+    for f in now_first {
+        order.push(f.clone())
+    }
+    for f in now_last {
+        order.push(f.clone())
+    }
+    for f in order {
+        let dst = join_path(root, f.clone())
+        if now.contains_str(f.clone()) {
+            let prog: bool = if list_contains(chmod, f.clone()) || !main.contains_str(f.clone()) {
+                runs(join_path(ws.clone(), f.clone()))
+            } else {
+                runs(dst.clone())
+            }
+            let src: str = if joined.contains_str(f.clone()) {
+                joined.lookup_str(f.clone()) ?? ""
+            } else {
+                join_path(ws.clone(), f.clone())
+            }
+            put_file(root, src, dst.clone())?
+            set_runs(dst.clone(), prog)
+        } else {
+            if path_is_file(dst.clone()) {
+                remove_file_quiet(dst.clone())
+                remove_empty_parents(dst.clone())
+            }
+        }
+    }
+    let linked = ancestors_linked(ts.clone(), tid.clone())
+    let done: Vec<std.json.Value> = []
+    for k in ts {
+        let kid = fstr_or(k.clone(), "id", "")
+        let done_state = match s.tasks.lookup_str(kid.clone()) {
+            .Some(tv) => tv.state == "done",
+            .None => false,
+        }
+        if kid == tid || done_state {
+            done.push(k.clone())
+        }
+    }
+    let replaced_set = bones_first.state.replaced([t.clone()])
+    let others: Vec<std.json.Value> = []
+    for k in done {
+        let kid = fstr_or(k.clone(), "id", "")
+        if kid != tid && !replaced_set.contains_str(kid.clone()) && !s.retired.contains_str(kid.clone()) {
+            others.push(k.clone())
+        }
+    }
+    if slow {
+        if !alike {
+            later += 1
+        }
+    } else {
+        let r2 = prove(t.clone(), root.clone(), .None)?
+        if !r2.ok {
+            bad.insert(tid.clone(), tail_of(r2))
+        }
+    }
+    let near = f_str_list(t.clone(), "shares")
+    let spent: f64 = 0.0
+    let part: Vec<std.json.Value> = []
+    let ranked: Vec<(u64, u64)> = []
+    for i in 0..others.len() {
+        let k = others[i].clone()
+        let kid = fstr_or(k.clone(), "id", "")
+        let shares_k = f_str_list(k.clone(), "shares")
+        let mut_near = false
+        for sfile in shares_k {
+            if list_contains(near, sfile.clone()) {
+                mut_near = true
+            }
+        }
+        let in_linked = linked.contains_str(kid)
+        let rank: u64 = (if !in_linked { 2 } else { 0 }) + (if !mut_near { 1 } else { 0 })
+        ranked.push((rank, i))
+    }
+    ranked.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for r in ranked {
+        let k = others[r.1].clone()
+        let kid = fstr_or(k.clone(), "id", "")
+        let long: f64 = match s.tasks.lookup_str(kid.clone()) {
+            .Some(tv) => match tv.took {
+                .Some(v) => bones_first.contract.as_number(v) ?? SLOW,
+                .None => SLOW,
+            },
+            .None => SLOW,
+        }
+        let busy_clash = false
+        for u in f_str_list(k.clone(), "uses") {
+            if busy.contains_str(u.clone()) {
+                busy_clash = true
+            }
+        }
+        if busy_clash || long > SLOW || spent + long / 4.0 > MERGE_BUDGET {
+            later += 1
+            continue
+        }
+        spent += long / 4.0
+        part.push(k.clone())
+    }
+    if !bad.is_empty() {
+        part.clear()
+    }
+    let fine = bones_first.checks.run_together(part.clone(), root.clone())?
+    for k in part {
+        let kid = fstr_or(k.clone(), "id", "")
+        if !fine.contains_str(kid.clone()) {
+            let rp = prove(k.clone(), root.clone(), .None)?
+            if !rp.ok {
+                bad.insert(kid.clone(), tail_of(rp))
+            }
+        }
+    }
+    let mut_weak_is = false
+    if bad.is_empty() {
+        let inner = bones_first.io.P(ws.clone(), ["REPORT.md"])
+        let open_points: Vec<str> = []
+        let alone_val: std.json.Value = .Null
+        if path_is_file(bones_first.io.P(ws.clone(), ["log.jsonl"])) {
+            let si = bones_first.state.state(ws.clone())?
+            let unreviewed_ok = match si.unreviewed_ok {
+                .Some(q) => !q.is_empty(),
+                .None => false,
+            }
+            if !unreviewed_ok {
+                match si.alone {
+                    .Some(a) => {
+                        if !a.is_empty() {
+                            alone_val = jstr(a)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if path_is_file(inner.clone()) {
+            let dest = bones_first.io.P(root, ["evidence", "${tid}-REPORT.md"])
+            match try std.sys.Fs.copy_file(inner.clone(), dest.clone()) {
+                .Ok(_) => {}
+                .Err(e) => fail st_err("cannot copy report to ${dest}: ${e.kind.message()}", "check .bones/evidence"),
+            }
+            let pts: Vec<str> = []
+            for y in section(inner.clone(), "Not proven")? {
+                if !y.starts_with("nothing: every criterion") {
+                    pts.push(y.clone())
+                }
+            }
+            for y in section(inner.clone(), "Noticed, not changed")? {
+                if !y.starts_with("nothing: every criterion") {
+                    pts.push(y.clone())
+                }
+            }
+            for p in pts {
+                open_points.push(p.clone())
+            }
+        }
+        let shared: Vec<str> = []
+        let shares_t = f_str_list(t.clone(), "shares")
+        for f in mine {
+            let mut_sh = list_contains(shares_t.clone(), f.clone())
+            if !mut_sh {
+                let task_keys = s.tasks.keys_view()
+                for i in 0..task_keys.len() {
+                    if s.tasks.lookup_str(task_keys[i].clone()) is .Some(tv) {
+                        if list_contains(tv.allowed, f.clone()) {
+                            mut_sh = true
+                        }
+                    }
+                }
+            }
+            if mut_sh {
+                shared.push(f.clone())
+            }
+        }
+        let kept_val: std.json.Value = if !std.text.trim(kept.clone()).is_empty() { .Str(kept.clone()) } else { .Null }
+        mut_weak_is = match weak.clone() {
+            .Some(v) => bones_first.contract.truthy(v),
+            .None => false,
+        }
+        let weak_val: std.json.Value = match weak {
+            .Some(v) => v.clone(),
+            .None => .Null,
+        }
+        let rounded_took = (took * 100.0 + 0.5).floor() / 100.0
+        let data = jobj_pairs([
+            ("task", jstr(tid.clone())),
+            ("layer", jstr(lid2.clone())),
+            ("files", jlist_str(mine.clone())),
+            ("weak", weak_val),
+            ("open", jlist_str(open_points)),
+            ("shared", jlist_str(shared)),
+            ("kept", kept_val),
+            ("replaces", jlist_str(f_str_list(t.clone(), "replaces"))),
+            ("card", jstr(card_digest(t.clone()))),
+            ("alone", alone_val),
+            ("hashes", fget(j.clone(), "new")),
+            ("took", std.json.Value.from_f64(rounded_took)),
+        ])
+        record_stop(root, "task_done", data)?
+    }
+    FinishMerge { bad: bad, later: later, joined: joined, weak: mut_weak_is }
+}
+
+/// Own proof first, then merge one at a time with finished checks; a merge that breaks something is undone.
+pub fn finish_task(root: str, tid: str, kept: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
+    let ws = W(root, [tid.clone()])
+    let ign = ignore_of(c.clone())
+    let now = manifest_map(ws.clone(), ign.clone())
+    let chmod_all = flipped(root, tid.clone())
+    let chmod: Vec<str> = []
+    for f in chmod_all {
+        if now.contains_str(f.clone()) {
+            chmod.push(f.clone())
+        }
+    }
+    let mine = sorted_unique_strs(
+        bones_first.io.changed(map_to_pairs(base.clone()), map_to_pairs(now.clone())),
+        chmod.clone(),
+        other_ends(root, tid.clone()),
+    )
+    let dark: Vec<str> = []
+    for f in mine {
+        if now.lookup_str(f.clone()) is .Some(nh) {
+            if nh == bones_first.io.UNREADABLE {
+                dark.push(f.clone())
+            }
+        }
+    }
+    if !dark.is_empty() {
+        let problems: Vec<str> = []
+        for f in dark {
+            problems.push("${f} in the copy cannot be read")
+        }
+        fail st_errs(problems, "close the program that holds it, or repair its rights", false)
+    }
+    let writes = bones_first.state.writes_of(t.clone(), .Some(s.clone()))
+    let links_ws = links_in(ws.clone())
+    let links_root = links_in(root)
+    let links: Vec<str> = []
+    for f in links_ws {
+        if !list_contains(links_root, f.clone()) && (base.contains_str(f.clone()) || bones_first.io.matches(f.clone(), writes.clone())) {
+            links.push(f.clone())
+        }
+    }
+    links.sort_by { a, b => std.text.cmp(a, b) }
+    if !links.is_empty() {
+        let problems: Vec<str> = []
+        let limit: u64 = if links.len() > 12 { 12 } else { links.len() }
+        for i in 0..limit {
+            problems.push("${links[i]} is a link: a task hands in plain files")
+        }
+        fail st_errs(problems, "put the file itself there, or ask the lead", false)
+    }
+    let out: Vec<str> = []
+    for f in mine {
+        if !bones_first.io.matches(f.clone(), writes.clone()) {
+            out.push(f.clone())
+        }
+    }
+    let main = manifest_map(root, ign.clone())
+    let in_scope = f_str_list(c.clone(), "in_scope")
+    let prepared = f_str_list(c.clone(), "prepared")
+    let free: Vec<str> = []
+    for f in out {
+        if bones_first.io.matches(f.clone(), in_scope.clone()) && !bones_first.io.matches(f.clone(), prepared.clone()) {
+            let mut_touched = false
+            for y in bones_first.state.layers_of(c.clone()) {
+                let touch = bones_first.state.touch_of(y.clone(), .Some(s.clone()))
+                if bones_first.io.matches(f.clone(), touch) {
+                    mut_touched = true
+                }
+            }
+            if !mut_touched && main.lookup_str(f.clone()) != now.lookup_str(f.clone()) {
+                free.push(f.clone())
+            }
+        }
+    }
+    if !free.is_empty() {
+        let data = jobj_pairs([
+            ("task", jstr(tid.clone())),
+            ("files", jlist_str(free.clone())),
+            ("why", jstr("the work needed it, and it is on no card")),
+        ])
+        record_stop(root, "task_allow", data)?
+        let reload = running_task(root, tid.clone())?
+        let (s2, c2, lid2, t2, x2, base2) = reload
+        let ws2 = W(root, [tid.clone()])
+        let ign2 = ignore_of(c2.clone())
+        let now2 = manifest_map(ws2.clone(), ign2.clone())
+        let chmod_all2 = flipped(root, tid.clone())
+        let chmod2: Vec<str> = []
+        for f in chmod_all2 {
+            if now2.contains_str(f.clone()) {
+                chmod2.push(f.clone())
+            }
+        }
+        let mine2 = sorted_unique_strs(
+            bones_first.io.changed(map_to_pairs(base2.clone()), map_to_pairs(now2.clone())),
+            chmod2.clone(),
+            other_ends(root, tid.clone()),
+        )
+        return finish_after_free(root, tid, kept, s2, c2, lid2, t2, x2, base2, now2, chmod2, mine2, free)?
+    }
+    finish_after_free(root, tid, kept, s, c, lid, t, x, base, now, chmod, mine, free)?
+}
+
+priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.State, c: std.json.Value, lid: str, t: std.json.Value, x: bones_first.state.TaskState, base: Map<str, str>, now: Map<str, str>, chmod: Vec<str>, mine: Vec<str>, free: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let ws = W(root, [tid.clone()])
+    let ign = ignore_of(c.clone())
+    let writes = bones_first.state.writes_of(t.clone(), .Some(s.clone()))
+    let main = manifest_map(root, ign.clone())
+    let out: Vec<str> = []
+    for f in mine {
+        if !bones_first.io.matches(f.clone(), writes.clone()) {
+            out.push(f.clone())
+        }
+    }
+    if !out.is_empty() {
+        let all_same = true
+        for f in out {
+            if main.lookup_str(f.clone()) != now.lookup_str(f.clone()) {
+                all_same = false
+            }
+        }
+        if all_same {
+            let problems: Vec<str> = []
+            let limit: u64 = if out.len() > 12 { 12 } else { out.len() }
+            for i in 0..limit {
+                problems.push("${out[i]} in your copy is newer than your start: a sync was interrupted")
+            }
+            fail st_errs(problems, "bones.py task sync ${tid}", false)
+        }
+        let problems: Vec<str> = []
+        let limit: u64 = if out.len() > 12 { 12 } else { out.len() }
+        let low: Vec<str> = []
+        for p in writes {
+            low.push(std.text.lower(p.clone()))
+        }
+        for i in 0..limit {
+            let f = out[i].clone()
+            let mut_msg = "${tid} changed ${f}, which is not in writes of its card"
+            if bones_first.io.matches(std.text.lower(f.clone()), low.clone()) {
+                mut_msg.push(" (the card writes it with other capital letters)")
+            }
+            problems.push(mut_msg.clone())
+        }
+        fail st_errs(problems, "copy the original from ${root} over it, or ask the lead: bones.py tell ${tid} question \"...\"", false)
+    }
+    let log = log_stop(root)?
+    let before = false
+    for e in log {
+        if fstr_or(e.clone(), "type", "") == "task_done" {
+            let d = fget(e.clone(), "data")
+            if fstr_or(d.clone(), "task", "") == tid {
+                if fstr(d.clone(), "card") is .Some(card_h) {
+                    if card_h == card_digest(t.clone()) || card_h == bones_first.io.digest(t.clone()) {
+                        before = true
+                    }
+                }
+            }
+        }
+    }
+    if mine.is_empty() && !before {
+        let base_files = bones_first.state.baseline(root, c.clone())?
+        let diff = bones_first.io.changed(map_to_pairs(base_files), map_to_pairs(now.clone()))
+        let mut_changed = false
+        for f in diff {
+            if bones_first.io.matches(f.clone(), writes.clone()) {
+                mut_changed = true
+            }
+        }
+        if !mut_changed {
+            fail st_err("${tid} changed nothing", "do the work in ${ws}")
+        }
+    }
+    let same: Vec<str> = []
+    let ckeys = x.conflicts.keys_view()
+    for i in 0..ckeys.len() {
+        let f = ckeys[i].clone()
+        if x.conflicts.lookup_str(f.clone()) is .Some(h) {
+            if now.lookup_str(f.clone()) is .Some(nh) {
+                if nh == h {
+                    same.push(f.clone())
+                }
+            }
+        }
+    }
+    if !same.is_empty() && std.text.trim(kept.clone()).len() < 15 {
+        let problems: Vec<str> = []
+        for f in same {
+            problems.push("both you and another task changed ${f}, and your version is still the one from before the sync")
+        }
+        let theirs_dir = W(root, ["${tid}.theirs"])
+        fail st_errs(problems, "take over what matters from ${theirs_dir}; to drop everything they did in it: bones.py task done ${tid} --kept \"why their change is not needed\"", false)
+    }
+    let left: Vec<str> = []
+    for f in mine {
+        if markers(tid.clone(), join_path(ws.clone(), f.clone())) {
+            left.push(f.clone())
+        }
+    }
+    if !left.is_empty() {
+        let problems: Vec<str> = []
+        for f in left {
+            problems.push("${f} still has the markers of the merge")
+        }
+        fail st_errs(problems, "settle these places, then hand in again", false)
+    }
+    let lost = lost_changes(root, tid.clone(), mine.clone(), kept.clone(), s.clone())?
+    if !lost.is_empty() {
+        let problems: Vec<str> = []
+        for item in lost {
+            let f = item.0.clone()
+            let vals = item.1.clone()
+            let mut_msg = "${f}: the last sync brought changes of others which your version undoes, for example: ${bones_first.contract.repr_str(truncate_chars(vals[0].clone(), 120))}"
+            if vals.len() > 1 {
+                mut_msg.push(" and ${vals.len() - 1} more")
+            }
+            problems.push(mut_msg.clone())
+        }
+        fail st_errs(problems, "read the file in your copy again and keep their work; if it has to go: bones.py task done ${tid} --kept \"why their change is not needed\"", false)
+    }
+    let open_msgs = bones_first.checks.waiting_for(s.clone(), tid.clone())
+    if !open_msgs.is_empty() {
+        let problems: Vec<str> = []
+        for m in open_msgs {
+            let n = f_u64(m.clone(), "n") ?? 0
+            let typ = fstr_or(m.clone(), "type", "")
+            let from = fstr_or(m.clone(), "from", "")
+            let text_msg = fstr_or(m.clone(), "text", "")
+            problems.push("message ${n} (${typ} from ${from}) has no answer: ${text_msg}")
+        }
+        fail st_errs(problems, "read them, adapt the work if needed, then bones.py reply N ${tid} \"what it means for your work\"", false)
+    }
+    if bones_first.state.rules_of(c.clone()).contains_str("sources") {
+        let claims_path = bones_first.io.P(root, ["claims", "${tid}.json"])
+        if !path_is_file(claims_path) {
+            fail st_err("the facts of ${tid} have no sources yet", "bones.py claims --from ${tid} --add FILE (the brief shows the fields; without facts: {\"claims\": []})")
+        }
+    }
+    let nested = nested_problems(root, t.clone(), tid.clone())?
+    if !nested.is_empty() {
+        fail st_errs(nested, "${me(ws.clone())} status", false)
+    }
+    let news = news_for(root, s.clone(), c.clone(), tid.clone(), mine.clone(), false)?
+    if !news.is_empty() {
+        ask_sync(news, mine.clone(), tid.clone())?
+    }
+    let taken: Vec<str> = []
+    let told: Vec<str> = []
+    let has_new_merge = false
+    let since = x.since ?? 0
+    for m in s.merges {
+        let mn = f_u64(m.clone(), "n") ?? 0
+        let mt = fstr_or(m.clone(), "task", "")
+        if mn > since && mt != tid {
+            has_new_merge = true
+        }
+    }
+    let settled = x.conflicts.clone()
+    let (s_cur, c_cur, lid_cur, t_cur, x_cur, base_cur, now_cur, chmod_cur, mine_cur) = if has_new_merge {
+        let (told2, taken2) = sync_task(root, tid.clone())?
+        for x in taken2 {
+            taken.push(x.clone())
+        }
+        for x in told2 {
+            told.push(x.clone())
+        }
+        let (sr, cr, lr, tr, xr, br) = running_task(root, tid.clone())?
+        let nw = manifest_map(ws.clone(), ignore_of(cr.clone()))
+        let cf = flipped(root, tid.clone())
+        let cf_kept: Vec<str> = []
+        for f in cf {
+            if nw.contains_str(f.clone()) {
+                cf_kept.push(f.clone())
+            }
+        }
+        let mn = sorted_unique_strs(
+            bones_first.io.changed(map_to_pairs(br.clone()), map_to_pairs(nw.clone())),
+            cf_kept.clone(),
+            other_ends(root, tid.clone()),
+        )
+        let left_s: Vec<str> = []
+        for f in mn {
+            let marker = markers(tid.clone(), join_path(ws.clone(), f.clone()))
+            let changed_conf = xr.conflicts.lookup_str(f.clone()) != settled.lookup_str(f.clone())
+            if marker || changed_conf {
+                left_s.push(f.clone())
+            }
+        }
+        if !left_s.is_empty() {
+            let problems: Vec<str> = []
+            for f in left_s {
+                problems.push("${f} was changed by another task at the same places meanwhile")
+            }
+            fail st_errs(problems, "settle it in your copy, then hand in again", false)
+        }
+        (sr, cr, lr, tr, xr, br, nw, cf_kept, mn)
+    } else {
+        (s.clone(), c.clone(), lid.clone(), t.clone(), x.clone(), base.clone(), now.clone(), chmod.clone(), mine.clone())
+    }
+    let was_base = x_cur.base.clone()
+    let before_check = now_cur.clone()
+    let t0 = std.sys.Clock.now()
+    let r = prove(t_cur.clone(), ws.clone(), .Some(root.clone()))?
+    let dt = std.sys.Clock.now() - t0
+    let took: f64 = dt.to_f64() / 1_000_000_000.0
+    let slow = took > SLOW
+    if !r.ok {
+        let problems: Vec<str> = []
+        problems.push("the check of ${tid} fails in its own copy: ${tail_of(r.clone())}")
+        if !told.is_empty() && !taken.is_empty() {
+            let first: Vec<str> = []
+            let limit: u64 = if told.len() > 30 { 30 } else { told.len() }
+            for i in 0..limit {
+                first.push(told[i].clone())
+            }
+            let msg = "before the check your copy was brought up to date, so read these files again before you edit them:\n${join_strings(first, "\n")}"
+            problems.push(msg.clone())
+        }
+        fail_task(root, tid.clone(), lid_cur.clone(), problems)?
+    }
+    let attempt = finish_merge(root, tid.clone(), lid_cur.clone(), ws.clone(), ign.clone(), mine_cur.clone(), before_check.clone(), was_base.clone(), chmod_cur.clone(), before, slow, kept.clone(), took, free.clone(), taken.clone(), told.clone())?
+    if !attempt.bad.is_empty() {
+        let layer_cards: Vec<std.json.Value> = match layer_of(c_cur.clone(), lid_cur.clone()) {
+            .Some(x) => bones_first.state.tasks_of(x),
+            .None => {
+                let empty: Vec<std.json.Value> = []
+                empty
+            },
+        }
+        let card_map = merge_card_map(layer_cards)
+        let broken: Vec<str> = []
+        let bad_keys = attempt.bad.keys_view()
+        for i in 0..bad_keys.len() {
+            let k = bad_keys[i].clone()
+            if k != tid {
+                if card_map.lookup_str(k.clone()) is .Some(card_k) {
+                    let rk = prove(card_k.clone(), root.clone(), .None)?
+                    if !rk.ok {
+                        broken.push(k.clone())
+                    }
+                }
+            }
+        }
+        if !broken.is_empty() && broken.len() == attempt.bad.len() {
+            let loaded = load_tasks(root)?
+            let broken_msgs: Vec<str> = []
+            let mut_shown = true
+            for k in broken {
+                broken_msgs.push("the check of ${k} fails in the project, also without ${tid}: this is not your fault")
+                if !loaded.0.broken.contains(k) {
+                    mut_shown = false
+                }
+            }
+            if !mut_shown {
+                let show_broken = join_strings(broken.clone(), ", ")
+                let txt = "the check of ${show_broken} fails in the project even without my work"
+                let data = jobj_pairs([
+                    ("from", jstr(tid.clone())),
+                    ("type", jstr("blocked".clone())),
+                    ("to", jlist_str(["lead"])),
+                    ("broken", jlist_str(broken.clone())),
+                    ("text", jstr(txt)),
+                ])
+                record_stop(root, "tell", data)?
+            }
+            let first_broken = broken[0].clone()
+            fail st_errs(broken_msgs, "end; the lead knows. For the lead: bones.py task again ${first_broken} --why \"...\", then hand in ${tid} again", false)
+        }
+        let bad_keys2 = attempt.bad.keys_view()
+        let problems: Vec<str> = []
+        for i in 0..bad_keys2.len() {
+            let k = bad_keys2[i].clone()
+            let why = attempt.bad.lookup_str(k.clone()) ?? ""
+            problems.push("works alone, fails together: the check of ${k} fails in the project with the work of ${tid}: ${why}")
+        }
+        problems.push("the merge was undone. bones.py task sync ${tid} brings the work of the others into your copy, so that you can see the failure")
+        fail_task(root, tid.clone(), lid_cur.clone(), problems)?
+    }
+    let last = manifest_map(ws.clone(), ign.clone())
+    let mut_saved = true
+    if manifest_vec(last.clone()) != manifest_vec(now_cur.clone()) {
+        let i: u64 = 1
+        let n: u64 = 1
+        while i < 10_000 {
+            n = i
+            if !exists_path(W(root, ["${tid}.old${n}"])) {
+                break
+            }
+            i += 1
+        }
+        let old_copy = W(root, ["${tid}.old${n}"])
+        match try copy_dir(ws.clone(), old_copy.clone(), "", old_copy.clone()) {
+            .Ok(_) => {
+                let changed_list = bones_first.io.changed(map_to_pairs(now_cur.clone()), map_to_pairs(last.clone()))
+                let show: Vec<str> = []
+                let limit: u64 = if changed_list.len() > 8 { 8 } else { changed_list.len() }
+                for j in 0..limit {
+                    show.push(changed_list[j].clone())
+                }
+                let msg = "${join_strings(show, ", ")} changed in the copy while it was handed in; that is not in the project. The copy is kept in ${old_copy}\n"
+                write_stdout(msg)?
+            }
+            .Err(e) => {
+                mut_saved = false
+                let msg = "The copy of ${tid} was changed while it was handed in, and saving it failed (${e.problems[0]}): look at ${ws} now\n"
+                write_stdout(msg)?
+            }
+        }
+    }
+    if mut_saved {
+        drop_copy(root, tid.clone())?
+        match try std.sys.Fs.make_dir_all(W(root, [tid.clone()])) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+    let (s_final, c_final) = load_tasks(root)?
+    let (ready, unused_held) = ready_tasks(s_final.clone(), c_final.clone())?
+    let line = "${tid} is done and merged: ${mine_cur.len()} file(s)."
+    if !free.is_empty() {
+        line.push(" Not on its card, but free: ${join_strings(free.clone(), ", ")}.")
+    }
+    if !attempt.joined.is_empty() || !taken.is_empty() {
+        let names: std.Set<str> = std.Set.new()
+        for k in attempt.joined.keys_view() {
+            let _ = names.insert(k.clone())
+        }
+        for x in taken {
+            let _ = names.insert(x.clone())
+        }
+        let sorted_names: Vec<str> = names.items()
+        sorted_names.sort_by { a, b => std.text.cmp(a, b) }
+        line.push(" Joined line by line with the work of others: ${join_strings(sorted_names, ", ")}.")
+    }
+    if attempt.later > 0 {
+        line.push(" ${attempt.later} other check(s) wait for bones.py check.")
+    }
+    if attempt.weak {
+        line.push(" Warning for the lead: the check of ${tid} passed before this work too, so it proves little.")
+    }
+    for m in s_final.msgs {
+        let from = fstr_or(m.clone(), "from", "")
+        let typ = fstr_or(m.clone(), "type", "")
+        if from == tid && (typ == "question" || typ == "blocked") {
+            let replies = fget(m.clone(), "replies")
+            let replied = false
+            match replies {
+                .Object { keys: ks, values: vs } => {
+                    if ks.len() > 0 {
+                        replied = true
+                    }
+                }
+                _ => {}
+            }
+            if !replied {
+                let n = f_u64(m.clone(), "n") ?? 0
+                line.push(" Your question ${n} had no answer yet; what you assumed instead belongs into your last lines.")
+            }
+        }
+    }
+    let out_lines: Vec<str> = []
+    out_lines.push(line.clone())
+    if !ready.is_empty() {
+        out_lines.push("Now ready: ${join_strings(ready, " ")}")
+    }
+    out_lines
+}
+
+/// Let a running task change more single files without a new plan.
+pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids: [str], why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+    bones_first.state.require_locked(s.clone(), c.clone(), false)?
+    if ids.len() < 2 || std.text.trim(why.clone()).len() < 10 {
+        let first = if !ids.is_empty() { ids[0].clone() } else { "T1".clone() }
+        if ids.len() > 1 {
+            fail st_err("say why it needs them, in at least 10 characters", "bones.py task allow ${first} FILE... --why \"...\"")
+        } else {
+            fail st_err("which task, and which files?", "bones.py task allow ${first} FILE... --why \"...\"")
+        }
+    }
+    let tid = ids[0].clone()
+    let files: Vec<str> = []
+    for i in 1..ids.len() {
+        files.push(bones_first.contract.plain(ids[i].clone()))
+    }
+    let (lid, t) = card_of(c.clone(), tid.clone())?
+    let running = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => tv.state == "running",
+        .None => false,
+    }
+    if !running {
+        fail st_err("${tid} is not running", "bones.py tasks")
+    }
+    let in_scope = f_str_list(c.clone(), "in_scope")
+    let bad: Vec<str> = []
+    for f in files {
+        let plain_file = f.clone()
+        let has_wildcard = false
+        for i in 0..f.len() {
+            let b = f.byte(i)
+            if b == '*' || b == '?' {
+                has_wildcard = true
+            }
+        }
+        let is_dir_here = path_is_dir(join_path(root, f.clone()))
+        let touches_skip = false
+        for seg in std.text.split(f.clone(), "/") {
+            if bones_first.io.skip_dir_name(seg) {
+                touches_skip = true
+            }
+        }
+        let inside_ok = match bones_first.io.inside(root, f.clone()) {
+            .Some(_) => true,
+            .None => false,
+        }
+        if has_wildcard || f.ends_with("/") || !inside_ok || !bones_first.io.matches(f.clone(), in_scope.clone()) || is_dir_here || touches_skip {
+            bad.push(f.clone())
+        }
+    }
+    if !bad.is_empty() {
+        let problems: Vec<str> = []
+        for f in bad {
+            problems.push("${f}: only single files inside in_scope")
+        }
+        fail st_errs(problems, "for more, change the cards and amend", false)
+    }
+    let prepared = f_str_list(c.clone(), "prepared")
+    let fixed: Vec<str> = []
+    for f in files {
+        if bones_first.io.matches(f.clone(), prepared.clone()) {
+            fixed.push(f.clone())
+        }
+    }
+    if !fixed.is_empty() {
+        let problems: Vec<str> = []
+        for f in fixed {
+            problems.push("${f} was prepared for the checks and is frozen")
+        }
+        fail st_errs(problems, "if the check is wrong: change it and amend", false)
+    }
+    let ls = bones_first.state.layers_of(c.clone())
+    let mut_idx: Option<u64> = .None
+    for i in 0..ls.len() {
+        if fstr_or(ls[i].clone(), "id", "") == lid {
+            mut_idx = .Some(i)
+        }
+    }
+    let later: Vec<str> = []
+    if mut_idx is .Some(ix) {
+        let cur_touch = match layer_of(c.clone(), lid.clone()) {
+            .Some(layer) => bones_first.state.touch_of(layer, .Some(s.clone())),
+            .None => [],
+        }
+        for j in (ix + 1)..ls.len() {
+            let y = ls[j].clone()
+            let yid = fstr_or(y.clone(), "id", "")
+            let y_touch = bones_first.state.touch_of(y.clone(), .Some(s.clone()))
+            for f in files {
+                if bones_first.io.matches(f.clone(), y_touch.clone()) && !bones_first.io.matches(f.clone(), cur_touch.clone()) {
+                    later.push("${f} belongs to ${yid}")
+                }
+            }
+        }
+    }
+    if !later.is_empty() {
+        fail st_errs(later, "that work comes later; change the cards and amend if the order is wrong", false)
+    }
+    let lock = begin_merging(root)?
+    defer bones_first.io.unlock(move lock)
+    let base = snapshot_map(root, tid.clone())?
+    for f in files {
+        if base.lookup_str(f.clone()) is .Some(h) {
+            if !h.is_empty() {
+                if origin(root, tid.clone(), f.clone(), h) is .Some(old) {
+                    put_file(root, old, W(root, ["${tid}.base", f.clone()]))?
+                }
+            }
+        }
+    }
+    let data = jobj_pairs([
+        ("task", jstr(tid.clone())),
+        ("files", jlist_str(files.clone())),
+        ("why", jstr(why.clone())),
+    ])
+    record_stop(root, "task_allow", data)?
+    let msg = "${tid} may now change ${join_strings(files.clone(), ", ")}.\n"
+    write_stdout(msg)?
+    let own_layer = match layer_of(c.clone(), lid.clone()) {
+        .Some(x) => bones_first.state.tasks_of(x),
+        .None => {
+            let empty: Vec<std.json.Value> = []
+            empty
+        },
+    }
+    for o in own_layer {
+        let oid = fstr_or(o.clone(), "id", "")
+        if oid != tid {
+            let o_writes = bones_first.state.writes_of(o.clone(), .Some(s.clone()))
+            let hit: Vec<str> = []
+            for f in files {
+                if bones_first.io.matches(f.clone(), o_writes.clone()) {
+                    hit.push(f.clone())
+                }
+            }
+            let done_o = match s.tasks.lookup_str(oid.clone()) {
+                .Some(tv) => tv.state == "done",
+                .None => false,
+            }
+            if !hit.is_empty() && !done_o {
+                let m = "  ${oid} changes ${join_strings(hit, ", ")} too: different places are joined by themselves, tell both who does what\n"
+                write_stdout(m)?
+            }
+        }
+    }
+    // Output is printed for the lead; callers using Stdio.Capture can assert it.
+    let _ = lid;
+}
+
+// --------------------------------------------------------------------- plan facts and task display
+
+pub const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
+
+pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
+    let ign = ignore_of(c.clone())
+    let man = manifest_map(root.clone(), ign.clone())
+    let man_keys = man.keys_view()
+    let man_pairs = map_to_pairs(man.clone())
+    let read_fully = f_str_list(c.clone(), "read_fully")
+    let out = std.json.object()
+    for x in bones_first.state.layers_of(c.clone()) {
+        let ts_json = bones_first.state.tasks_of(x.clone())
+        if ts_json.is_empty() {
+            continue
+        }
+        let lid = fstr_or(x.clone(), "id", "")
+        let ts: Vec<bones_first.taskgraph.Task> = []
+        for t in ts_json {
+            ts.push(to_task(t.clone()))
+        }
+        let waves_val: std.json.Value = match bones_first.taskgraph.waves(ts.clone()) {
+            .Ok(ws) => {
+                let wl: Vec<std.json.Value> = []
+                for w in ws {
+                    wl.push(jlist_str(w.clone()))
+                }
+                jlist_values(wl)
+            }
+            .Err(_) => jlist_values([]),
+        }
+        let chain_val: std.json.Value = match bones_first.taskgraph.longest_chain(ts.clone()) {
+            .Ok(ch) => jlist_str(ch),
+            .Err(_) => jlist_str([]),
+        }
+        let never: Vec<str> = []
+        match bones_first.taskgraph.pairs(ts.clone()) {
+            .Ok(ps) => {
+                for p in ps {
+                    let a = p.0.clone()
+                    let b = p.1.clone()
+                    let shared_uses: std.Set<str> = std.Set.new()
+                    for u in a.uses {
+                        if list_contains(b.uses, u.clone()) {
+                            let _ = shared_uses.insert(u.clone())
+                        }
+                    }
+                    let us: Vec<str> = shared_uses.items()
+                    us.sort_by { q, r => std.text.cmp(q, r) }
+                    for u in us {
+                        never.push("${a.id} and ${b.id} share ${u}")
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+        let needless_msgs: Vec<str> = []
+        for p in bones_first.taskgraph.needless(ts.clone()) {
+            needless_msgs.push("${p.1} for ${p.0}")
+        }
+        let same_msgs: Vec<str> = []
+        for p in bones_first.taskgraph.same_file(ts.clone()) {
+            same_msgs.push("${p.1} for ${p.0}: ${p.2}")
+        }
+        let folders: Vec<str> = []
+        for t in ts_json {
+            let tid = fstr_or(t.clone(), "id", "")
+            for p in f_str_list(t.clone(), "writes") {
+                let count: u64 = 0
+                for f in man_keys {
+                    if bones_first.io.matches(f.clone(), [p.clone()]) {
+                        count += 1
+                    }
+                }
+                if count > 5 {
+                    folders.push("${tid} may change ${p} (${count} files)")
+                }
+            }
+        }
+        let reads_other: std.Set<str> = std.Set.new()
+        match bones_first.taskgraph.pairs(ts.clone()) {
+            .Ok(ps) => {
+                for p in ps {
+                    let a = p.0.clone()
+                    let b = p.1.clone()
+                    let pairs = [(a.clone(), b.clone()), (b.clone(), a.clone())]
+                    for xy in pairs {
+                        let x = xy.0.clone()
+                        let y = xy.1.clone()
+                        for f in x.shares {
+                            if bones_first.io.matches(f.clone(), y.reads.clone()) && !list_contains(y.shares, f.clone()) {
+                                let _ = reads_other.insert("${y.id} reads ${f}, which ${x.id} shares")
+                            }
+                        }
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+        let reads_sorted: Vec<str> = reads_other.items()
+        reads_sorted.sort_by { q, r => std.text.cmp(q, r) }
+        let estimated = std.json.object()
+        for t in ts_json {
+            let tid = fstr_or(t.clone(), "id", "")
+            let patterns: Vec<str> = []
+            for p in f_str_list(t.clone(), "reads") {
+                patterns.push(p.clone())
+            }
+            for p in bones_first.state.writes_of(t.clone(), .None) {
+                patterns.push(p.clone())
+            }
+            let n = bones_first.evidence.size_of(root.clone(), patterns, man_pairs.clone(), read_fully.clone())
+            estimated.push(tid, std.json.Value.from_u64(n))
+        }
+        let same_shared: std.Set<str> = std.Set.new()
+        match bones_first.taskgraph.pairs(ts.clone()) {
+            .Ok(ps) => {
+                for p in ps {
+                    let a = p.0.clone()
+                    let b = p.1.clone()
+                    for f in a.shares {
+                        if list_contains(b.shares, f.clone()) {
+                            let names: Vec<str> = []
+                            for t in ts_json {
+                                if list_contains(f_str_list(t.clone(), "shares"), f.clone()) {
+                                    names.push(fstr_or(t.clone(), "id", ""))
+                                }
+                            }
+                            let _ = same_shared.insert("${join_strings(names, ", ")}: ${f}")
+                        }
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+        let same_shared_sorted: Vec<str> = same_shared.items()
+        same_shared_sorted.sort_by { q, r => std.text.cmp(q, r) }
+        let facts = jobj_pairs([
+            ("waves", waves_val),
+            ("longest_chain", chain_val),
+            ("never_at_the_same_time", jlist_str(never)),
+            ("waits_without_visible_reason", jlist_str(needless_msgs)),
+            ("waits_only_because_both_change_a_file", jlist_str(same_msgs)),
+            ("whole_folders", jlist_str(folders)),
+            ("reads_a_file_others_change_at_the_same_time", jlist_str(reads_sorted)),
+            ("estimated_tokens", estimated.finish()),
+            ("change_the_same_file_at_the_same_time", jlist_str(same_shared_sorted)),
+        ])
+        out.push(lid, facts)
+    }
+    out.finish()
+}
+
+pub fn show_plan(root: str, c: std.json.Value) needs { std.sys.Fs, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let facts = plan_facts(root, c.clone())
+    let max_par = f_u64(c.clone(), "max_parallel") ?? MAX_PARALLEL
+    match facts {
+        .Object { keys: ls, values: vs } => {
+            for i in 0..ls.len() {
+                let lid = std.buf.get(ls, i)
+                let x = std.buf.get(vs, i)
+                let waves = match bones_first.contract.list_items(fget(x.clone(), "waves")) {
+                    .Some(ws) => ws,
+                    .None => [],
+                }
+                let total: u64 = 0
+                let wide: u64 = 0
+                let wave_texts: Vec<str> = []
+                for w in waves {
+                    let items = match bones_first.contract.list_items(w.clone()) {
+                        .Some(v) => v,
+                        .None => [],
+                    }
+                    total += items.len()
+                    if items.len() > wide {
+                        wide = items.len()
+                    }
+                    let ids: Vec<str> = []
+                    for it in items {
+                        if bones_first.contract.as_str(it) is .Some(idv) {
+                            ids.push(idv.clone())
+                        }
+                    }
+                    wave_texts.push(join_strings(ids, " "))
+                }
+                let top = if wide < max_par { wide } else { max_par }
+                let line = "  ${lid}: ${total} tasks, up to ${top} at the same time, in ${waves.len()} wave(s): ${join_strings(wave_texts, " | ")}\n"
+                write_stdout(line)?
+                if wide > max_par {
+                    let m = "    ${wide - max_par} task(s) wait only because of max_parallel (${max_par}): raise it now, after the lock it needs a new review\n"
+                    write_stdout(m)?
+                }
+                let chain = f_str_list(x.clone(), "longest_chain")
+                let m2 = "    longest chain: ${join_strings(chain, " -> ")} (more agents cannot make it shorter)\n"
+                write_stdout(m2)?
+                for w in f_str_list(x.clone(), "waits_without_visible_reason") {
+                    let m3 = "    is this wait needed? ${w}: they share no file\n"
+                    write_stdout(m3)?
+                }
+                for w in f_str_list(x.clone(), "waits_only_because_both_change_a_file") {
+                    let m4 = "    is this wait needed? ${w}. If they change different places: shares instead of needs\n"
+                    write_stdout(m4)?
+                }
+                for w in f_str_list(x.clone(), "whole_folders") {
+                    let m5 = "    ${w}: name the files it needs, the folder keeps others away from all of them\n"
+                    write_stdout(m5)?
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn spawning(root: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    let path = bones_first.io.P(root, ["spawn.lock"])
+    match try bones_first.io.try_lock(path) {
+        .Ok(found) => match found {
+            .Some(lock) => {
+                bones_first.io.unlock(move lock)
+                false
+            }
+            .None => true,
+        },
+        .Err(e) => fail err_from_io(e, "wait and try again"),
+    }
+}
+
+pub fn role_entry(role: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let path = match bones_first.state.roles_path() {
+        .Some(p) => p,
+        .None => "roles.json".clone(),
+    }
+    let cfg = read_json_stop(path.clone(), "roles file")?
+    let key = if role == "diagnose" && !bones_first.contract.has_field(cfg.clone(), "diagnose") {
+        "critic".clone()
+    } else {
+        role.clone()
+    }
+    match fopt(cfg.clone(), key.clone()) {
+        .Some(r) => {
+            if !std.json.Value.is_object(r.clone()) {
+                fail st_err("${path} has no complete entry for ${role}", bones_first.state.ASK_ROLES.clone())
+            }
+            let name_ok = match fopt(r.clone(), "name") {
+                .Some(n) => bones_first.contract.text(n, 2),
+                .None => false,
+            }
+            let cmd_ok = match fopt(r.clone(), "command") {
+                .Some(cmd) => bones_first.contract.is_null(cmd) || bones_first.contract.text(cmd, 2),
+                .None => true,
+            }
+            if !name_ok || !cmd_ok {
+                fail st_err("${path} has no complete entry for ${role}", bones_first.state.ASK_ROLES.clone())
+            }
+            r
+        }
+        .None => fail st_err("${path} has no complete entry for ${role}", bones_first.state.ASK_ROLES.clone()),
+    }
+}
+
+/// (name, command, env overlay) for a role that has its own command.
+pub fn role_config(role: str) -> (str, str, Vec<(str, Option<str>)>) needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let path = match bones_first.state.roles_path() {
+        .Some(p) => p,
+        .None => "roles.json".clone(),
+    }
+    let r = role_entry(role.clone())?
+    let name = fstr_or(r.clone(), "name", "")
+    let command = match fstr(r.clone(), "command") {
+        .Some(c) => c,
+        .None => "",
+    }
+    if command.is_empty() {
+        fail st_err("${name} (${role}) has no command of its own", "bones.py brief ${role}, and give it to a fresh context of ${name}")
+    }
+    let env_val = fopt(r.clone(), "env") ?? std.json.object().finish()
+    let need_val = fopt(r.clone(), "env_from") ?? std.json.object().finish()
+    let env_ok_obj = std.json.Value.is_object(env_val.clone()) && std.json.Value.is_object(need_val.clone())
+    let env_pairs: Vec<(str, Option<str>)> = []
+    if env_ok_obj {
+        match env_val {
+            .Object { keys: ks, values: vs } => {
+                for i in 0..ks.len() {
+                    let v = std.buf.get(vs, i)
+                    if bones_first.contract.is_null(v) {
+                        env_pairs.push((std.buf.get(ks, i).clone(), .None))
+                    } else if bones_first.contract.as_str(v) is .Some(s) {
+                        env_pairs.push((std.buf.get(ks, i).clone(), .Some(s)))
+                    } else {
+                        env_ok_obj = false
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !env_ok_obj {
+        fail st_err("${path}: env and env_from must be objects with texts", "see references/models.md")
+    }
+    let need_pairs: Vec<(str, str)> = []
+    match need_val {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                let v = std.buf.get(vs, i)
+                if bones_first.contract.as_str(v) is .Some(s) {
+                    need_pairs.push((std.buf.get(ks, i).clone(), s))
+                } else {
+                    fail st_err("${path}: env and env_from must be objects with texts", "see references/models.md")
+                }
+            }
+        }
+        _ => {}
+    }
+    let missing: Vec<str> = []
+    let resolved: Vec<(str, str)> = []
+    for p in need_pairs {
+        let var = p.1.clone()
+        match std.sys.Env.var(var.clone()) {
+            .Some(v) => {
+                if v.is_empty() {
+                    missing.push(var.clone())
+                } else {
+                    resolved.push((p.0.clone(), v))
+                }
+            }
+            .None => missing.push(var.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        let problems: Vec<str> = []
+        for v in missing {
+            problems.push("the environment variable ${v} is not set")
+        }
+        fail st_errs(problems, "set it in your shell, not in a file", false)
+    }
+    for p in resolved {
+        env_pairs.push((p.0.clone(), .Some(p.1.clone())))
+    }
+    (name, command, env_pairs)
+}
+
+pub fn via_command(role: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match try role_entry(role) {
+        .Ok(r) => match fopt(r, "command") {
+            .Some(v) => if bones_first.contract.is_null(v) { false } else { !bones_first.contract.py_str(v).is_empty() },
+            .None => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out.push_byte(' ')
+    }
+    out
+}
+
+/// Print the tasks of the current layer and the NEXT line (Python show_tasks).
+pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let cur = bones_first.state.current(s.clone())
+    let ts: Vec<std.json.Value> = match cur {
+        .Some(lid) => match layer_of(c.clone(), lid) {
+            .Some(x) => bones_first.state.tasks_of(x),
+            .None => {
+                let empty: Vec<std.json.Value> = []
+                empty
+            },
+        },
+        .None => {
+            let empty: Vec<std.json.Value> = []
+            empty
+        },
+    }
+    if ts.is_empty() {
+        fail st_err("this layer has no tasks", "bones.py status")
+    }
+    let (ready, held) = ready_tasks(s.clone(), c.clone())?
+    for t in ts {
+        let tid = fstr_or(t.clone(), "id", "")
+        let x = match s.tasks.lookup_str(tid.clone()) {
+            .Some(tv) => tv,
+            .None => bones_first.state.TaskState { state: "open".clone() },
+        };
+        let mut_st = if x.state.is_empty() { "open".clone() } else { x.state.clone() }
+        let extra = if list_contains(ready, tid.clone()) {
+            "ready".clone()
+        } else if list_contains(held, tid.clone()) {
+            "waits for a free place or resource".clone()
+        } else {
+            let waiting: Vec<str> = []
+            for n in f_str_list(t.clone(), "needs") {
+                let ns = match s.tasks.lookup_str(n.clone()) {
+                    .Some(tv) => tv.state.clone(),
+                    .None => "open".clone(),
+                }
+                if ns != "done" {
+                    waiting.push(n.clone())
+                }
+            }
+            "waits for ${join_strings(waiting, ", ")}"
+        }
+        if mut_st == "running" && x.left {
+            mut_st = "handed over, needs a fresh worker".clone()
+        } else if mut_st == "running" && ftruthy(t.clone(), "own_lead") {
+            let inner_log = bones_first.io.P(W(root, [tid.clone()]), ["log.jsonl"])
+            if path_is_file(inner_log) {
+                match try bones_first.state.state(W(root, [tid.clone()])) {
+                    .Ok(si) => {
+                        let plan = if si.done is .Some(_) {
+                            "finished".clone()
+                        } else if si.escalated is .Some(_) {
+                            "stuck, the user has to decide".clone()
+                        } else if si.locked is .Some(_) {
+                            let cur_inner = bones_first.state.current(si.clone()) ?? ""
+                            "at ${cur_inner}"
+                        } else {
+                            "being made".clone()
+                        }
+                        mut_st.push(": its own plan is ${plan}")
+                    }
+                    .Err(_) => {}
+                }
+            }
+        }
+        let shown = if mut_st != "open" { mut_st.clone() } else { extra.clone() }
+        let failed = if x.fails > 0 { ", failed ${x.fails}x" } else { "" }
+        let goal = fstr_or(t.clone(), "goal", "")
+        let line = "  ${pad_right(tid.clone(), 6)} ${shown}${failed}: ${goal}\n"
+        write_stdout(line)?
+    }
+    for m in bones_first.checks.waiting_for(s.clone(), "lead".clone()) {
+        let n = f_u64(m.clone(), "n") ?? 0
+        let typ = fstr_or(m.clone(), "type", "")
+        let from = fstr_or(m.clone(), "from", "")
+        let text_msg = fstr_or(m.clone(), "text", "")
+        let line = "  message ${n}, ${typ} from ${from}: ${text_msg}  -> bones.py reply ${n} lead \"...\"\n"
+        write_stdout(line)?
+    }
+    let hurt: Vec<str> = []
+    for k in s.broken {
+        if s.tasks.lookup_str(k.clone()) is .Some(tv) {
+            if tv.state == "done" {
+                hurt.push(k.clone())
+            }
+        }
+    }
+    if !hurt.is_empty() {
+        let m = "NEXT: bones.py task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"\n"
+        write_stdout(m)?
+        return
+    }
+    let running: Vec<str> = []
+    for t in ts {
+        let tid = fstr_or(t.clone(), "id", "")
+        if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
+            if tv.state == "running" {
+                running.push(tid.clone())
+            }
+        }
+    }
+    let has_worker_cmd = via_command("worker".clone())
+    let waiting_lead = !bones_first.checks.waiting_for(s.clone(), "lead".clone()).is_empty()
+    let is_spawning = spawning(root.clone())?
+    if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) && waiting_lead && !is_spawning {
+        write_stdout("NEXT: answer the messages to you, then bones.py spawn\n")?
+    } else if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) {
+        if is_spawning {
+            write_stdout("NEXT: bones.py wait (spawn is at work); answer questions, then wait again\n")?
+        } else {
+            write_stdout("NEXT: bones.py spawn (in the background if your shell stops long commands)\n")?
+        }
+    } else if !ready.is_empty() {
+        let prefix = if waiting_lead { "NEXT: answer the messages to you, then " } else { "NEXT: " }
+        let m = "${prefix}bones.py task start ${join_strings(ready, " ")}\n"
+        write_stdout(m)?
+        if !running.is_empty() {
+            write_stdout("  (at work: ${join_strings(running, ", ")})\n")?
+        }
+    } else if any_left(s.clone(), running.clone()) {
+        write_stdout("NEXT: start a fresh worker for each task that was handed over; it goes on in the same copy:\n")?
+        for tid in running {
+            if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
+                if tv.left {
+                    let m = "${prompt_line(root.clone(), tid.clone())}\n"
+                    write_stdout(m)?
+                }
+            }
+        }
+    } else if !running.is_empty() {
+        let m = "NEXT: answer open messages, then bones.py wait, again and again until ${join_strings(running.clone(), ", ")} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:\n"
+        write_stdout(m)?
+        for tid in running {
+            let m2 = "${prompt_line(root.clone(), tid.clone())}\n"
+            write_stdout(m2)?
+        }
+    } else if waiting_lead {
+        write_stdout("NEXT: answer the messages to you, then bones.py check\n")?
+    } else if s.repair == cur {
+        let m = "NEXT: every task is done, but the layer is not right yet: ${REPAIR}\n"
+        write_stdout(m)?
+    } else {
+        write_stdout("NEXT: every task is done. bones.py check\n")?
+    }
+}
+
+priv fn any_left(s: bones_first.state.State, running: [str]) -> bool {
+    for tid in running {
+        if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
+            if tv.left {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// --------------------------------------------------------------------- manifest / baseline / card helper
+
+pub fn card_digest(t: std.json.Value) -> str {
+    match t {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if k != "why_waits" && k != "note" && k != "name" {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            bones_first.io.digest(o.finish())
+        }
+        _ => bones_first.io.digest(t),
+    }
+}
+
+pub fn layer_of(c: std.json.Value, lid: str) -> Option<std.json.Value> {
+    bones_first.checks.layer_of(c, lid)
+}
+
+pub fn card_of(c: std.json.Value, tid: str) -> (str, std.json.Value) fails { bones_first.state.StateError } {
+    for x in bones_first.state.layers_of(c) {
+        let lid = fstr_or(x, "id", "")
+        for t in bones_first.state.tasks_of(x) {
+            if fstr_or(t, "id", "") == tid {
+                return (lid.clone(), t.clone())
+            }
+        }
+    }
+    fail st_err("unknown task ${tid}", "bones.py tasks")
+}
+
+pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, Vec<str>) fails { bones_first.state.StateError } {
+    let cur: Option<str> = bones_first.state.current(s)
+    let cards: Vec<std.json.Value> = match cur {
+        .Some(lid) => match layer_of(c, lid) {
+            .Some(x) => bones_first.state.tasks_of(x),
+            .None => [],
+        },
+        .None => [],
+    };
+    let task_states: Map<str, str> = Map.new()
+    for t in cards {
+        let id = fstr_or(t, "id", "")
+        let st: str = match s.tasks.lookup_str(id.clone()) {
+            .Some(tv) => if tv.state.is_empty() { "open".clone() } else { tv.state.clone() },
+            .None => "open".clone(),
+        }
+        task_states.insert(id, st)
+    }
+    let used: std.Set<str> = std.Set.new()
+    let running: u64 = 0
+    for t in cards {
+        let id = fstr_or(t, "id", "")
+        let st = task_states.lookup_str(id.clone()) ?? ""
+        if st == "running" {
+            running += 1
+            for u in f_str_list(t, "uses") {
+                let _ = used.insert(u.clone())
+            }
+        }
+    }
+    let max_par: u64 = f_u64(c, "max_parallel") ?? MAX_PARALLEL
+    let free: i64 = max_par.to_i64() - running.to_i64()
+    let graph_tasks: Vec<bones_first.taskgraph.Task> = []
+    for t in cards {
+        graph_tasks.push(to_task(t))
+    }
+    let chain_order: Vec<str> = match bones_first.taskgraph.longest_chain(graph_tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+    let chain: Map<str, u64> = Map.new()
+    for i in 0..chain_order.len() {
+        chain.insert(chain_order[i].clone(), i)
+    }
+    let ranked: Vec<(u64, u64)> = [] // (rank, original index)
+    for i in 0..cards.len() {
+        let id = fstr_or(cards[i], "id", "")
+        let rank = chain.lookup_str(id) ?? cards.len()
+        ranked.push((rank, i))
+    }
+    ranked.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let out: Vec<str> = []
+    let held: Vec<str> = []
+    for r in ranked {
+        let t = cards[r.1]
+        let id = fstr_or(t, "id", "")
+        let st = task_states.lookup_str(id.clone()) ?? "open"
+        if st != "open" {
+            continue
+        }
+        let needs_ok = true
+        for n in f_str_list(t, "needs") {
+            let ns = task_states.lookup_str(n.clone()) ?? "open"
+            if ns != "done" {
+                needs_ok = false
+            }
+        }
+        if !needs_ok {
+            continue
+        }
+        let uses = f_str_list(t, "uses")
+        let clash = false
+        for u in uses {
+            if used.contains_str(u) {
+                clash = true
+            }
+        }
+        if out.len().to_i64() >= free || clash {
+            held.push(id.clone())
+            continue
+        }
+        out.push(id.clone())
+        for u in uses {
+            let _ = used.insert(u.clone())
+        }
+    }
+    (out, held)
+}
+
+pub fn to_task(t: std.json.Value) -> bones_first.taskgraph.Task {
+    bones_first.taskgraph.Task {
+        id: fstr_or(t, "id", ""),
+        needs: f_str_list(t, "needs"),
+        reads: f_str_list(t, "reads"),
+        writes: f_str_list(t, "writes"),
+        shares: f_str_list(t, "shares"),
+        uses: f_str_list(t, "uses"),
+        replaces: f_str_list(t, "replaces"),
+    }
+}

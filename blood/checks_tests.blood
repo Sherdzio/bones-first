@@ -1,0 +1,581 @@
+namespace bones_first.checks
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn parse_j(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+priv fn str_list_val(xs: [str]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in xs {
+        b.push(.Str(x.clone()))
+    }
+    .List { items: b }
+}
+
+priv fn raw_verdict(cid: str, passed: bool, observed: str, watch: str, ev_path: str, ev_hash: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("criterion", .Str(cid.clone()))
+    o.push("pass", .Bool(passed))
+    o.push("observed", .Str(observed.clone()))
+    let eo = std.json.object()
+    if !ev_path.is_empty() {
+        eo.push(ev_path, .Str(ev_hash.clone()))
+    }
+    o.push("evidence", eo.finish())
+    o.push("watch", .Str(watch.clone()))
+    o.finish()
+}
+
+priv fn make_verdict(cid: str, passed: bool, observed: str, watch: str, ev_path: str, ev_hash: str) -> bones_first.state.Verdict {
+    bones_first.state.Verdict {
+        criterion: cid.clone(),
+        pass: passed,
+        layer: "L1",
+        by: .Some("verifier"),
+        doubt: false,
+        raw: raw_verdict(cid, passed, observed, watch, ev_path, ev_hash),
+    }
+}
+
+priv fn lock_data(contract_hash: str, prepared_pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    o.push("contract", .Str(contract_hash.clone()))
+    o.push("order", str_list_val(["L1", "L2"]))
+    let defs = std.json.object()
+    defs.push("L1", .Str("d1"))
+    defs.push("L2", .Str("d2"))
+    o.push("defs", defs.finish())
+    o.push("prepared", pairs_obj(prepared_pairs))
+    o.push("tasks", std.json.object().finish())
+    o.push("where", std.json.object().finish())
+    o.finish()
+}
+
+// --------------------------------------------------------------------- pure tests
+
+test "pure helpers layer asked doubted waiting facts" {
+    let c = parse_j(r#"{"in_scope":["docs/**"],"layers":[{"id":"L1","touch":["docs/**"],"criteria":[]}]}"#)?
+    match layer_of(c, "L1") {
+        .Some(x) => assert std.text.cmp(skeleton_id(x), "L1") == .Equal,
+        .None => assert false,
+    }
+    assert layer_of(c, "L9") is .None
+    let facts_c = parse_j("{\"kind\": \"research\", \"rules\": [\"sources\"], \"layers\": [{\"id\": \"L1\", \"criteria\": [{\"id\": \"C1\", \"judge\": \"one\"}, {\"id\": \"C2\", \"judge\": \"two\"}]}, {\"id\": \"L2\", \"criteria\": [{\"id\": \"C3\"}]}]}")?
+    assert facts_criterion(facts_c) == .Some("C2")
+    let plain_c = parse_j("{\"kind\": \"general\", \"rules\": [], \"layers\": []}")?
+    assert facts_criterion(plain_c) is .None
+
+    let s = bones_first.state.State {}
+    let k_judge = parse_j("{\"id\": \"J1\", \"judge\": \"truthy\", \"text\": \"x\"}")?
+    let k_plain = parse_j("{\"id\": \"C1\", \"text\": \"x\"}")?
+    assert asked(s, k_judge)
+    assert !asked(s, k_plain)
+    s.doubts.insert("C1", parse_j("{\"criterion\": \"C1\", \"watch\": \"x\"}")?)
+    assert asked(s, k_plain)
+
+    let m1 = parse_j("{\"from\": \"T1\", \"to\": [\"lead\"], \"type\": \"question\", \"text\": \"one\", \"n\": 1, \"replies\": {}}")?
+    let m2 = parse_j("{\"from\": \"T2\", \"to\": [\"lead\"], \"type\": \"question\", \"text\": \"two\", \"n\": 2, \"replies\": {\"lead\": \"done\"}}")?
+    let m3 = parse_j("{\"from\": \"T3\", \"to\": [\"T1\"], \"type\": \"question\", \"text\": \"three\", \"n\": 3, \"replies\": {}}")?
+    s.msgs.push(m1)
+    s.msgs.push(m2)
+    s.msgs.push(m3)
+    let waiting = waiting_for(s, "lead")
+    assert waiting.len() == 1
+    match bones_first.contract.field(waiting[0], "text") {
+        .Some(v) => assert bones_first.contract.as_str(v) == .Some("one"),
+        .None => assert false,
+    }
+
+    let man: [(str, str)] = [("docs/guide.md", "90c390ec1de806bf")]
+    let x = layer_of(c, "L1") ?? .Null
+    let dk = parse_j("{\"id\": \"D1\", \"judge\": \"d\", \"watch\": [\"docs/guide.md\"], \"check\": \"echo x\"}")?
+    assert doubted("", c, x, dk, man) == "49f699a13551349f"
+    let c2 = parse_j("{\"in_scope\": [\"docs/guide.md\"], \"layers\": [{\"id\": \"L1\", \"touch\": [], \"criteria\": []}]}")?
+    let x2 = layer_of(c2, "L1") ?? .Null
+    assert doubted("", c2, x2, dk, man) == "49f699a13551349f"
+
+    let cr = CriterionResult { criterion: "C1", ok: true, why: "exit code 0", out: 3, tail: "ok" }
+    let rv = CriterionResult.to_value(cr)
+    match bones_first.contract.field(rv, "criterion") {
+        .Some(v) => assert bones_first.contract.as_str(v) == .Some("C1"),
+        .None => assert false,
+    }
+    match bones_first.contract.field(rv, "out") {
+        .Some(v) => assert bones_first.contract.as_int(v) == .Some(3),
+        .None => assert false,
+    }
+    let vals = results_to_values([CriterionResult { criterion: "C", ok: false, why: "exit code 2", out: 1, tail: "" }])
+    assert vals.len() == 1
+}
+
+priv fn skeleton_id(x: std.json.Value) -> str {
+    match bones_first.contract.field(x, "id") {
+        .Some(v) => bones_first.contract.as_str(v) ?? "",
+        .None => "",
+    }
+}
+
+// --------------------------------------------------------------------- run_criterion
+
+test "run_criterion golden common outcomes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-crit")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+
+        let r1 = run_criterion(parse_j("{\"id\": \"C_OK\", \"text\": \"ok command\", \"check\": \"echo ok\"}")?, root, .None)?
+        assert r1.criterion == "C_OK" && r1.ok && r1.why == "exit code 0" && r1.out == 1 && r1.tail == "ok"
+
+        let r2 = run_criterion(parse_j("{\"id\": \"C_EXIT\", \"text\": \"nonzero command\", \"check\": \"exit /b 4\"}")?, root, .None)?
+        assert r2.criterion == "C_EXIT" && !r2.ok && r2.why == "exit code 4" && r2.out == 2 && r2.tail == ""
+
+        let r3 = run_criterion(parse_j("{\"id\": \"C_MFOK\", \"text\": \"must fail\", \"check\": \"echo fail happened & exit /b 1\", \"must_fail\": true, \"expect\": \"fail\"}")?, root, .None)?
+        assert r3.criterion == "C_MFOK" && r3.ok && r3.why == "failed as it must" && r3.out == 3 && r3.tail == "fail happened"
+
+        let r4 = run_criterion(parse_j("{\"id\": \"C_MFBAD\", \"text\": \"must fail but passes\", \"check\": \"echo passed\", \"must_fail\": true}")?, root, .None)?
+        assert r4.criterion == "C_MFBAD" && !r4.ok && r4.why == "this had to fail but succeeded: the check cannot catch the problem" && r4.out == 4 && r4.tail == "passed"
+
+        let r5 = run_criterion(parse_j("{\"id\": \"C_EXPECT\", \"text\": \"missing expect\", \"check\": \"echo wrong\", \"expect\": \"assert\"}")?, root, .None)?
+        assert r5.criterion == "C_EXPECT" && !r5.ok && r5.why == "output does not contain 'assert'" && r5.out == 5 && r5.tail == "wrong"
+
+        let r6 = run_criterion(parse_j("{\"id\": \"C_MISSING\", \"text\": \"missing tool\", \"check\": \"definitely_not_a_real_program_xyz_123\"}")?, root, .None)?
+        assert r6.criterion == "C_MISSING" && !r6.ok && r6.why == "the command could not be run" && r6.out == 6
+        assert std.text.contains(r6.tail, "not recognized")
+
+        let r7 = run_criterion(parse_j("{\"id\": \"C_TIMEOUT\", \"text\": \"slow\", \"check\": \"ping -n 8 127.0.0.1 > nul\", \"timeout\": 1}")?, root, .None)?
+        assert r7.criterion == "C_TIMEOUT" && !r7.ok && r7.why == "timed out after 1 s" && r7.out == 7 && r7.tail == ""
+    }
+}
+
+test "run_criterion keep_in stores output elsewhere" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-crit-root")?
+        defer std.test.TempDir.close_quiet(move t)
+        let in_t = std.test.TempDir.with_prefix("chk-crit-in")?
+        defer std.test.TempDir.close_quiet(move in_t)
+        let root: str = t.path()
+        let other: str = in_t.path()
+        let r = run_criterion(parse_j("{\"id\": \"K1\", \"text\": \"x\", \"check\": \"echo hi\"}")?, root, .Some(other.clone()))?
+        assert r.out == 1 && r.ok && r.why == "exit code 0" && r.tail == "hi"
+        let in_file: str = std.path.join_in(std.path.host_flavor(), other, ".bones/out/1.txt")
+        let root_file: str = std.path.join_in(std.path.host_flavor(), root, ".bones/out/1.txt")
+        assert std.sys.Fs.exists(in_file)?
+        assert !std.sys.Fs.exists(root_file)?
+        let kept = std.sys.Fs.read_text(in_file)?
+        assert std.text.contains(kept, "$ echo hi\n[exit 0]\n")
+    }
+}
+
+test "run_together keeps only passing cards and runs all of them" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-together")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let cards = [
+            parse_j("{\"id\": \"K1\", \"text\": \"first passes\", \"check\": \"echo together-one\"}")?,
+            parse_j("{\"id\": \"K2\", \"text\": \"second fails\", \"check\": \"exit /b 7\"}")?,
+            parse_j("{\"id\": \"K3\", \"text\": \"third passes\", \"check\": \"echo together-three\"}")?,
+        ]
+        let got = run_together(cards, root)?
+        assert got.len() == 2
+        assert !got.contains_str("K2")
+        match got.lookup_str("K1") {
+            .Some(r) => {
+                assert r.criterion == "K1" && r.ok && r.why == "exit code 0" && r.tail == "together-one"
+                assert r.out == 1
+            }
+            .None => assert false,
+        }
+        match got.lookup_str("K3") {
+            .Some(r) => {
+                assert r.criterion == "K3" && r.ok && r.why == "exit code 0" && r.tail == "together-three"
+                assert r.out == 3
+            }
+            .None => assert false,
+        }
+    }
+}
+
+// --------------------------------------------------------------------- verdict_state
+
+test "verdict_state golden missing failed stale fresh doubts facts" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-verdict")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "docs/guide.md", "guide\n")?
+        put_text(root, ".bones/evidence/look.txt", "looked\n")?
+        let locked = parse_j(r#"{"goal":"x","in_scope":["docs/**"],"ignore":[".bones/**"],"layers":[{"id":"L1","touch":["docs/**"],"criteria":[{"id":"D1","judge":"Doubt criterion","watch":["docs/**"],"check":"echo x"},{"id":"C1","judge":"Judge one","watch":["docs/guide.md"],"check":"echo c1"},{"id":"F1","judge":"Facts","watch":["docs/guide.md"]}]}]}"#)?
+        bones_first.io.write_json(bones_first.io.P(root, ["contract.locked.json"]), locked)?
+        let claims = parse_j(r#"{"claims":[{"claim":"the guide is complete and accurate","status":"sourced","source":"docs/guide.md"}]}"#)?
+        bones_first.io.write_json(bones_first.io.P(root, ["claims.json"]), claims)?
+        let man = bones_first.io.manifest(root, [".bones/**"])
+        // sanity on fixture hashes
+        assert bones_first.io.watch_hash(man, ["docs/guide.md"]) == "dc2c0e88ad285490"
+        assert bones_first.io.watch_hash(man, ["docs/**"]) == "dc2c0e88ad285490"
+
+        let kc1 = parse_j("{\"id\": \"C1\", \"judge\": \"Judge one\", \"watch\": [\"docs/guide.md\"], \"check\": \"echo c1\"}")?
+        let kd1 = parse_j("{\"id\": \"D1\", \"judge\": \"Doubt criterion\", \"watch\": [\"docs/**\"], \"check\": \"echo x\"}")?
+        let kf1 = parse_j("{\"id\": \"F1\", \"judge\": \"Facts\", \"watch\": [\"docs/guide.md\"]}")?
+
+        let s0 = bones_first.state.State {}
+        assert verdict_state(root, s0, kc1.clone(), man.clone())? == "missing"
+        s0.verdicts.insert("C1", make_verdict("C1", false, "bad", "dc2c0e88ad285490", "", ""))
+        assert verdict_state(root, s0, kc1.clone(), man.clone())? == "failed"
+        s0.verdicts.insert("C1", make_verdict("C1", false, "bad", "wrong", "", ""))
+        assert verdict_state(root, s0, kc1.clone(), man.clone())? == "stale"
+
+        let s1 = bones_first.state.State {}
+        s1.verdicts.insert("C1", make_verdict("C1", true, "good", "dc2c0e88ad285490", "docs/guide.md", "90c390ec1de806bf"))
+        assert verdict_state(root, s1, kc1.clone(), man.clone())? == "fresh"
+        s1.verdicts.insert("C1", make_verdict("C1", true, "good", "dc2c0e88ad285490", "docs/guide.md", "badhash"))
+        assert verdict_state(root, s1, kc1.clone(), man.clone())? == "stale"
+        s1.verdicts.insert("C1", make_verdict("C1", true, "good", "badwatch", "docs/guide.md", "90c390ec1de806bf"))
+        assert verdict_state(root, s1, kc1.clone(), man.clone())? == "stale"
+
+        let s2 = bones_first.state.State {}
+        s2.doubts.insert("D1", raw_verdict("D1", false, "saw fault", "49f699a13551349f", "", ""))
+        assert verdict_state(root, s2, kd1.clone(), man.clone())? == "failed"
+        s2.doubts.insert("D1", raw_verdict("D1", false, "saw fault", "bad", "", ""))
+        assert verdict_state(root, s2, kd1.clone(), man.clone())? == "stale"
+
+        let s3 = bones_first.state.State {}
+        s3.facts = .Some("F1")
+        s3.verdicts.insert("F1", make_verdict("F1", true, "facts ok", "02105e69a4aec883", "docs/guide.md", "90c390ec1de806bf"))
+        assert verdict_state(root, s3, kf1.clone(), man.clone())? == "fresh"
+        s3.verdicts.insert("F1", make_verdict("F1", true, "facts ok", "badwatch", "docs/guide.md", "90c390ec1de806bf"))
+        assert verdict_state(root, s3, kf1.clone(), man.clone())? == "stale"
+
+        // mutating evidence on disk makes a previously fresh verdict stale
+        let s4 = bones_first.state.State {}
+        s4.verdicts.insert("C1", make_verdict("C1", true, "good", "dc2c0e88ad285490", "docs/guide.md", "90c390ec1de806bf"))
+        put_text(root, "docs/guide.md", "changed\n")?
+        let man2 = bones_first.io.manifest(root, [".bones/**"])
+        assert verdict_state(root, s4, kc1.clone(), man2)? == "stale"
+    }
+}
+
+// --------------------------------------------------------------------- guards/too_early/save_mark
+
+test "guards too_early and save_mark golden" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-guards")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "src/app.py", "a = 1\n")?
+        put_text(root, "docs/guide.md", "guide\n")?
+        put_text(root, "prep.txt", "prep\n")?
+        put_text(root, "stray.txt", "stray\n")?
+        let c = parse_j(r#"{"goal":"check guards fixture works","kind":"code","size":"standard","rules":[],"in_scope":["src/**","prep.txt"],"out_of_scope":[],"ignore":[".bones/**"],"prepared":["prep.txt"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["src/**"],"criteria":[]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[]}]}"#)?
+        let base = bones_first.io.manifest(root, [".bones/**"])
+        let base_obj = pairs_obj(base)
+        bones_first.io.write_json(bones_first.io.P(root, ["baseline.json"]), base_obj.clone())?
+        bones_first.io.write_json(bones_first.io.P(root, ["mark.json"]), base_obj.clone())?
+        let prep_hash: str = match bones_first.contract.field(base_obj, "prep.txt") {
+            .Some(v) => bones_first.contract.as_str(v) ?? "",
+            .None => "",
+        }
+        let init = parse_j("{\"worker\": \"w\", \"baseline\": \"d4d297a9ef1bac2a\", \"request\": \"req\"}")?
+        bones_first.io.record(root, "init", init)?
+        let lock = lock_data(bones_first.io.digest(c), [("prep.txt", prep_hash)])
+        bones_first.io.record(root, "lock", lock)?
+        put_text(root, "src/app.py", "a = 2\n")?
+        put_text(root, "docs/guide.md", "guide changed\n")?
+        put_text(root, "prep.txt", "prep changed\n")?
+        put_text(root, "stray.txt", "stray changed\n")?
+        let man = bones_first.io.manifest(root, [".bones/**"])
+
+        assert too_early(root, c, man, "L1")? == [("docs/guide.md", "L2")]
+        assert guards(root, c, man, "L1")? == ["prep.txt was prepared for the checks and changed after the lock: undo it, or amend", "out of scope: stray.txt was changed", "out of order: docs/guide.md belongs to L2, but L1 is not finished"]
+        let c_small = parse_j(r#"{"goal":"check guards fixture works","kind":"code","size":"small","rules":[],"in_scope":["src/**","prep.txt"],"out_of_scope":[],"ignore":[".bones/**"],"prepared":["prep.txt"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["src/**"],"criteria":[]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[]}]}"#)?
+        assert guards(root, c_small, man, "L1")? == ["prep.txt was prepared for the checks and changed after the lock: undo it, or amend", "out of scope: stray.txt was changed", "4 files changed: too big for size small (limit 3) - amend to standard", "out of order: docs/guide.md belongs to L2, but L1 is not finished"]
+
+        save_mark(root, c, .Some("L1"))?
+        let mark = bones_first.io.read_json(bones_first.io.P(root, ["mark.json"]), "layer snapshot")?
+        assert bones_first.contract.field(mark, "prep.txt") == .Some(.Str("fe6719db8d0a6846"))
+        assert bones_first.contract.field(mark, "stray.txt") == .Some(.Str("179fb35c9a623fa9"))
+        assert bones_first.contract.field(mark, "src/app.py") == .Some(.Str("1382c01db535c28d"))
+        assert bones_first.contract.field(mark, "docs/guide.md") == .Some(.Str("90c390ec1de806bf"))
+
+        let sync_files = pairs_obj([("docs/guide.md", "41a35e670b0d5968")])
+        let sync_data = std.json.object()
+        sync_data.push("files", sync_files)
+        bones_first.io.record(root, "synced", sync_data.finish())?
+        assert too_early(root, c, man, "L1")?.len() == 0
+        assert guards(root, c, man, "L1")? == ["prep.txt was prepared for the checks and changed after the lock: undo it, or amend", "out of scope: stray.txt was changed"]
+    }
+}
+
+test "save_mark fresh golden" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-mark")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "a.txt", "a\n")?
+        put_text(root, "b.txt", "b\n")?
+        let c = parse_j("{\"goal\": \"mark fresh fixture works\", \"kind\": \"general\", \"size\": \"standard\", \"in_scope\": [\"**\"], \"ignore\": [\".bones/**\"], \"rules\": [], \"layers\": []}")?
+        save_mark(root, c, .None)?
+        let mark = bones_first.io.read_json(bones_first.io.P(root, ["mark.json"]), "layer snapshot")?
+        assert bones_first.contract.field(mark, "a.txt") == .Some(.Str("87428fc522803d31"))
+        assert bones_first.contract.field(mark, "b.txt") == .Some(.Str("0263829989b6fd95"))
+    }
+}
+
+// --------------------------------------------------------------------- evaluate
+
+test "evaluate golden commands cards criteria verdict missing" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-eval-a")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"goal":"evaluate fixture one","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"out_of_scope":[],"questions":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task goal text","check":"echo task-ok","writes":["src/**"]},{"id":"T2","goal":"replaced goal text","check":"exit /b 9","writes":["src/**"]},{"id":"T3","goal":"replacement goal text","check":"echo replacement","writes":["src/**"],"replaces":["T2"]}],"criteria":[{"id":"C1","text":"first check passes","check":"echo ok"},{"id":"C2","text":"second check fails","check":"exit /b 5"},{"id":"J1","text":"judged by eye","judge":"Does guide read well?","watch":["docs/guide.md"]}]}]}"#)?
+        let s = bones_first.state.State {}
+        let ev = evaluate(root, s, c, "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   T1: task goal text (exit code 0)\n  ok   T3: replacement goal text (exit code 0)\n  ok   C1: first check passes (exit code 0)\n  FAIL C2: second check fails (exit code 5)\n  WAIT J1: judged by eye (verdict missing)\n"
+        assert ev.results.len() == 4
+        assert ev.results[0].criterion == "T1" && ev.results[0].ok && ev.results[0].why == "exit code 0" && ev.results[0].out == 1 && ev.results[0].tail == "task-ok"
+        assert ev.results[1].criterion == "T3" && ev.results[1].ok && ev.results[1].why == "exit code 0" && ev.results[1].out == 2 && ev.results[1].tail == "replacement"
+        assert ev.results[2].criterion == "C1" && ev.results[2].ok && ev.results[2].why == "exit code 0" && ev.results[2].out == 3 && ev.results[2].tail == "ok"
+        assert ev.results[3].criterion == "C2" && !ev.results[3].ok && ev.results[3].why == "exit code 5" && ev.results[3].out == 4 && ev.results[3].tail == ""
+        assert ev.broken.len() == 1
+        assert ev.broken[0].layer == "L1" && ev.broken[0].criterion == "C2" && ev.broken[0].why == "exit code 5"
+        assert ev.need.len() == 1
+        assert ev.need[0].layer == "L1" && ev.need[0].criterion == "J1" && ev.need[0].state == "missing"
+        assert ev.manifest == [("docs/guide.md", "90c390ec1de806bf")]
+        assert ev.dirty.len() == 0
+    }
+}
+
+test "evaluate reruns failing task check alone" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-eval-e")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"goal":"evaluate failing task fixture","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task fails","check":"exit /b 3","writes":["src/**"]}],"criteria":[]}]}"#)?
+        let s = bones_first.state.State {}
+        let ev = evaluate(root, s, c, "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  FAIL T1: task fails (exit code 3)\n"
+        assert ev.results.len() == 1
+        assert ev.results[0].criterion == "T1" && !ev.results[0].ok && ev.results[0].why == "exit code 3" && ev.results[0].out == 2 && ev.results[0].tail == ""
+        assert ev.broken.len() == 1
+        assert ev.broken[0].layer == "L1" && ev.broken[0].criterion == "T1" && ev.broken[0].why == "exit code 3"
+        assert ev.need.len() == 0
+        assert ev.manifest == [("docs/guide.md", "90c390ec1de806bf")]
+        assert ev.dirty.len() == 0
+    }
+}
+
+test "evaluate golden dirty rewrite loop" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-eval-b")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"goal":"evaluate dirty fixture","kind":"general","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"criteria":[{"id":"W1","text":"rewrites watched","check":"echo x >> docs/guide.md"},{"id":"J1","text":"watched verdict","judge":"w","watch":["docs/guide.md"]}]}]}"#)?
+        let s = bones_first.state.State {}
+        let ev = evaluate(root, s, c, "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   W1: rewrites watched (exit code 0)\n  WAIT J1: watched verdict (verdict missing)\n"
+        assert ev.results.len() == 1
+        assert ev.results[0].criterion == "W1" && ev.results[0].ok && ev.results[0].why == "exit code 0" && ev.results[0].out == 2 && ev.results[0].tail == ""
+        assert ev.broken.len() == 0
+        assert ev.need.len() == 1
+        assert ev.need[0].layer == "L1" && ev.need[0].criterion == "J1" && ev.need[0].state == "missing"
+        assert ev.manifest == [("docs/guide.md", "c50fb3733d011243")]
+        assert ev.dirty.len() == 1
+        assert ev.dirty[0] == "a check rewrites docs/guide.md on every run, but a verdict depends on it: let checks write somewhere else"
+    }
+}
+
+test "evaluate golden fresh at_finish stale and accepted skip" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-eval-c")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"goal":"evaluate verdict fixture","kind":"general","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["docs/**"],"criteria":[{"id":"J1","text":"judged later","judge":"j","watch":["docs/guide.md"],"recheck":"at_finish"}]}]}"#)?
+        let s = bones_first.state.State {}
+        s.closed.insert("L1", bones_first.state.Closed { how: "checked", quote: .None })
+        s.verdicts.insert("J1", make_verdict("J1", true, "looks good here", "dc2c0e88ad285490", "docs/guide.md", "90c390ec1de806bf"))
+        let ev1 = evaluate(root, s.clone(), c.clone(), "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  no commands to run\n  ok   J1: judged later (verdict fresh)\n"
+        assert ev1.need.len() == 0
+        std.sys.Stdio.Capture.clear_stdout()
+
+        put_text(root, "docs/guide.md", "changed\n")?
+        let ev2 = evaluate(root, s.clone(), c.clone(), "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  no commands to run\n  ok   J1: judged later (verdict to be confirmed at finish)\n"
+        assert ev2.need.len() == 0
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let ev3 = evaluate(root, s.clone(), c.clone(), "L1", true)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  no commands to run\n  WAIT J1: judged later (verdict stale)\n"
+        assert ev3.need.len() == 1
+        assert ev3.need[0].layer == "L1" && ev3.need[0].criterion == "J1" && ev3.need[0].state == "stale"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let c_accept = parse_j(r#"{"goal":"evaluate accepted fixture","kind":"general","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"criteria":[{"id":"C1","text":"should skip","check":"echo nope"}]}]}"#)?
+        let s_accept = bones_first.state.State {}
+        s_accept.closed.insert("L1", bones_first.state.Closed { how: "accepted by user", quote: .Some("ok") })
+        let ev4 = evaluate(root, s_accept, c_accept, "L1", false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  no commands to run\n"
+        assert ev4.results.len() == 0 && ev4.broken.len() == 0 && ev4.need.len() == 0 && ev4.dirty.len() == 0
+    }
+}
+
+// --------------------------------------------------------------------- failures/final/seen
+
+test "failures golden deduplicated history" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        let check_data = parse_j(r#"{"layer":"L1","ok":false,"counts":true,"results":[{"criterion":"C1","ok":false,"why":"exit code 3","tail":"err line\nmore","out":1},{"criterion":"C2","ok":true,"why":"exit code 0","tail":"","out":2},{"criterion":"C3","ok":false,"why":"output does not contain 'x'","tail":"","out":3}],"guards":["out of scope: a.txt was changed","out of scope: a.txt was changed"]}"#)?
+        bones_first.io.record(root, "check", check_data)?
+        let verdict_data = parse_j(r#"{"layer":"L1","by":"verifier","verdicts":[{"criterion":"J1","pass":false,"observed":"it looks wrong here"},{"criterion":"J2","pass":true,"observed":"ok"}]}"#)?
+        bones_first.io.record(root, "verdict", verdict_data)?
+        let tf = parse_j("{\"task\": \"T1\", \"layer\": \"L1\", \"problems\": [\"bad one\", \"bad two\"]}")?
+        bones_first.io.record(root, "task_fail", tf)?
+        let reopen = parse_j("{\"layer\": \"L1\", \"why\": \"broke again\", \"counts\": true}")?
+        bones_first.io.record(root, "reopen", reopen)?
+        let check_l2 = parse_j("{\"layer\": \"L2\", \"ok\": false, \"counts\": true, \"results\": [{\"criterion\": \"X\", \"ok\": false, \"why\": \"x\", \"tail\": \"\"}], \"guards\": []}")?
+        bones_first.io.record(root, "check", check_l2)?
+        assert failures(root, "L1")? == ["C1: exit code 3\nerr line\nmore", "C3: output does not contain 'x'\n", "out of scope: a.txt was changed", "J1: it looks wrong here", "task T1: bad one", "task T1: bad two", "reopened: broke again"]
+        assert failures(root, "L2")? == ["X: x\n"]
+    }
+}
+
+test "final_problems golden claims and coverage" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-final")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "docs/guide.md", "line1\nline2\n")?
+        let claims = parse_j(r#"{"claims":[{"claim":"the guide says something accurate","status":"sourced","source":"docs/guide.md"},{"claim":"another claim needing proof","status":"inference","basis":"short"},{"claim":"unverified claim text here","status":"unverified"}]}"#)?
+        bones_first.io.write_json(bones_first.io.P(root, ["claims.json"]), claims)?
+        let cov = parse_j(r#"{"docs/guide.md":{"hash":"2751a3a2f303ad21","parts":[{"lines":"1-2","note":"short"}]}}"#)?
+        bones_first.io.write_json(bones_first.io.P(root, ["coverage.json"]), cov)?
+        let c = parse_j(r#"{"goal":"check final problems fixture","kind":"research","size":"standard","rules":["sources"],"in_scope":["docs/**"],"ignore":[".bones/**"],"read_fully":["docs/guide.md"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["docs/**"],"criteria":[]}]}"#)?
+        let r = final_problems(root, c)?
+        assert r.0 == ["claim 1 (lead: 'the guide says something accurate'): 'sourced' needs a URL or path:line", "claim 2 (lead: 'another claim needing proof'): 'inference' needs basis - what it follows from", "33% of claims are unverified (limit 20%): find sources or cut them", "docs/guide.md 1-2: note what these lines say"]
+        let info = r.1
+        assert bones_first.contract.field(info, "claims") == .Some(.Number { value: std.json.Number { text: "3" } })
+        assert bones_first.contract.field(info, "unsupported") == .Some(.Number { value: std.json.Number { text: "2" } })
+        match bones_first.contract.field(info, "unverified") {
+            .Some(v) => match bones_first.contract.list_items(v) {
+                .Some(items) => {
+                    assert items.len() == 1
+                    match items[0] {
+                        .Str(s) => assert std.text.cmp(s, "unverified claim text here") == .Equal,
+                        _ => assert false,
+                    }
+                }
+                .None => assert false,
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "final_problems empty golden" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-final-empty")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "docs/guide.md", "line1\nline2\n")?
+        let c = parse_j("{\"goal\": \"empty final problems fixture\", \"kind\": \"general\", \"size\": \"standard\", \"rules\": [], \"in_scope\": [\"docs/**\"], \"ignore\": [\".bones/**\"], \"layers\": []}")?
+        let r = final_problems(root, c)?
+        assert r.0.len() == 0
+        assert r.1 == parse_j("{}")?
+    }
+}
+
+test "seen_faults golden failures only" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-seenf")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"in_scope":["docs/**"],"ignore":[".bones/**"],"layers":[{"id":"L1","touch":["docs/**"],"criteria":[{"id":"D1","judge":"d","watch":["docs/guide.md"],"check":"echo x"},{"id":"C3","judge":"c3","watch":["docs/guide.md"]},{"id":"C4","judge":"c4","watch":["docs/guide.md"]},{"id":"C5","judge":"c5","watch":["docs/guide.md"]}]}]}"#)?
+        bones_first.io.write_json(bones_first.io.P(root, ["contract.locked.json"]), c.clone())?
+        let man = bones_first.io.manifest(root, [".bones/**"])
+        let x = layer_of(c, "L1") ?? .Null
+        let s = bones_first.state.State {}
+        s.doubts.insert("D1", raw_verdict("D1", false, "doubt observed here", "49f699a13551349f", "", ""))
+        s.verdicts.insert("C3", make_verdict("C3", false, "verdict observed", "dc2c0e88ad285490", "", ""))
+        s.verdicts.insert("C4", make_verdict("C4", false, "wrong stale", "bad", "", ""))
+        assert seen_faults(root, s, x, man)? == ["D1: doubt observed here", "C3: verdict observed"]
+    }
+}
+
+test "run_final golden elsewhere and guards" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-runfinal")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = parse_j(r#"{"goal":"run final fixture works","kind":"general","size":"standard","rules":[],"in_scope":["docs/**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["docs/**"],"criteria":[{"id":"C1","text":"command passes","check":"echo final-ok"}]}]}"#)?
+        let base = bones_first.io.manifest(root, [".bones/**"])
+        let base_obj = pairs_obj(base)
+        bones_first.io.write_json(bones_first.io.P(root, ["baseline.json"]), base_obj.clone())?
+        bones_first.io.write_json(bones_first.io.P(root, ["mark.json"]), base_obj.clone())?
+        let init = parse_j("{\"worker\": \"w\", \"baseline\": \"dc2c0e88ad285490\", \"request\": \"r\"}")?
+        bones_first.io.record(root, "init", init)?
+        let lock = std.json.object()
+        lock.push("contract", .Str(bones_first.io.digest(c)))
+        lock.push("order", str_list_val(["L1"]))
+        let defs = std.json.object()
+        defs.push("L1", .Str("d"))
+        lock.push("defs", defs.finish())
+        lock.push("prepared", std.json.object().finish())
+        lock.push("tasks", std.json.object().finish())
+        lock.push("where", std.json.object().finish())
+        bones_first.io.record(root, "lock", lock.finish())?
+        let s = bones_first.state.state(root)?
+        let rf1 = run_final(root, s.clone(), c.clone(), true)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   C1: command passes (exit code 0)\n"
+        assert rf1.results.len() == 1 && rf1.results[0].criterion == "C1" && rf1.results[0].ok && rf1.results[0].out == 1 && rf1.results[0].tail == "final-ok"
+        assert rf1.other.len() == 0 && rf1.broken.len() == 0 && rf1.need.len() == 0
+        assert rf1.info == parse_j("{}")?
+        assert rf1.manifest == [("docs/guide.md", "90c390ec1de806bf")]
+        std.sys.Stdio.Capture.clear_stdout()
+
+        put_text(root, "stray.txt", "new stray\n")?
+        let rf2 = run_final(root, s.clone(), c.clone(), false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   C1: command passes (exit code 0)\n  FAIL out of scope: stray.txt was changed\n"
+        assert rf2.other == ["out of scope: stray.txt was changed"]
+        assert rf2.results.len() == 1 && rf2.results[0].criterion == "C1" && rf2.results[0].ok && rf2.results[0].tail == "final-ok"
+    }
+}

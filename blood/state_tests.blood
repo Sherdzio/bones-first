@@ -1,0 +1,692 @@
+namespace bones_first.state
+
+priv fn parse_log(text: str) -> Vec<std.json.Value> fails { std.json.Bad } {
+    let v = std.json.Value.parse(text)?
+    bones_first.contract.list_items(v) ?? []
+}
+
+priv fn parse_value(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn tv_field_str(v: std.json.Value, key: str) -> Option<str> {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_str(x),
+        .None => .None,
+    }
+}
+
+priv fn tv_field_int(v: std.json.Value, key: str) -> Option<i64> {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_int(x),
+        .None => .None,
+    }
+}
+
+priv fn lock_problem(s: State, c: std.json.Value, diagnosing: bool) -> (str, str, bool) needs { std.sys.Env, std.sys.Fs } {
+    match try require_locked(s, c, diagnosing) {
+        .Ok(_) => ("", "", false),
+        .Err(e) => {
+            let p = if e.problems.is_empty() { "" } else { e.problems[0].clone() }
+            (p, e.next.clone(), e.user)
+        }
+    }
+}
+
+priv fn lock_allows(s: State, c: std.json.Value, diagnosing: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    match try require_locked(s, c, diagnosing) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+test "replay golden A lifecycle verdicts tasks" {
+    let state = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"make it safe"}},{"n":2,"type":"critic","data":{"contract":"h1","by":"critic","open":1,"findings":[{"claim":"minor thing","severity":"minor","status":"rejected","reason":"no"},{"claim":"open thing","severity":"major","status":"open"}]}},{"n":3,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":4,"type":"task_start","data":{"task":"T1","layer":"L1","base":"b1"}},{"n":5,"type":"task_fail","data":{"task":"T1","layer":"L1","problems":["bad","worse"]}},{"n":6,"type":"task_allow","data":{"task":"T1","files":["z.txt","a.txt","z.txt"]}},{"n":7,"type":"task_sync","data":{"task":"T1","base":"b2","conflicts":{"x":"hx"},"brought":{"y":"hy"}}},{"n":8,"type":"task_handover","data":{"task":"T1","note":"hand1"}},{"n":9,"type":"task_taken","data":{"task":"T1"}},{"n":10,"type":"task_done","data":{"task":"T1","layer":"L1","files":["b.txt","a.txt"],"took":1.234,"weak":true,"open":["todo"],"alone":"me","kept":"kept text","replaces":["OLD"],"shared":["a.txt"],"hashes":{"a.txt":"h"}}},{"n":11,"type":"check","data":{"layer":"L1","ok":true,"counts":true,"results":[{"ok":true}],"guards":[]}},{"n":12,"type":"close","data":{"layer":"L1"}},{"n":13,"type":"reopen","data":{"layer":"L1","why":"broke","counts":true,"stale":false}},{"n":14,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":15,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":16,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"root cause","repair_plan":{"files":["a"]}}},{"n":17,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":false,"observed":"bad"},{"criterion":"L1.3","pass":false,"observed":"doubt bad","doubt":true},{"criterion":"L1.4","pass":true,"observed":"doubt ok","doubt":true,"overrules":"old"},{"criterion":"L1.5","pass":true,"observed":"over","overrules":"old2"}]}},{"n":18,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":true,"observed":"fixed"}]}},{"n":19,"type":"decide","data":{"choice":"accept","quote":"good enough","layer":"L1","unreviewed":false}},{"n":20,"type":"decide","data":{"choice":"stop","quote":"stop now","layer":null,"unreviewed":false}}]"#)?)
+    assert state.worker == .Some("w")
+    assert state.baseline == .Some("base0")
+    assert state.request == .Some("make it safe")
+    assert state.locked == .Some("h1")
+    assert state.order == ["L1", "L2"]
+    assert state.defs.lookup_str("L1") == .Some("d1")
+    assert state.defs.lookup_str("L2") == .Some("d2")
+    assert state.prepared.len() == 0
+    assert state.critic_rounds == 0
+    assert !state.critic_stalled
+    match state.critic {
+        .Some(cr) => {
+            assert cr.contract == .Some("h1")
+            assert cr.open
+            assert cr.findings.len() == 2
+            assert cr.by == .Some("critic")
+        }
+        .None => assert false,
+    }
+    assert state.rejected.len() == 1
+    assert tv_field_str(state.rejected[0], "claim") == .Some("minor thing")
+    assert state.closed.lookup_str("L2") is .None
+    match state.closed.lookup_str("L1") {
+        .Some(cd) => {
+            assert cd.how == "accepted by user"
+            assert cd.quote == .Some("good enough")
+        }
+        .None => assert false,
+    }
+    assert current(state) == .Some("L2")
+    assert state.verdicts.len() == 2
+    match state.verdicts.lookup_str("L1.2") {
+        .Some(v) => {
+            assert v.pass
+            assert v.layer == "L1"
+            assert v.by == .Some("verifier")
+            assert !v.doubt
+        }
+        .None => assert false,
+    }
+    match state.verdicts.lookup_str("L1.1") {
+        .Some(v) => assert v.pass && v.layer == "L1" && v.by == .Some("verifier"),
+        .None => assert false,
+    }
+    assert state.rounds.len() == 0
+    assert state.analyses.len() == 0
+    assert state.diagnose is .None
+    assert state.escalated is .None
+    assert state.swings == 0
+    assert state.reached.len() == 2
+    assert state.reached.contains_str("L1") && state.reached.contains_str("L2")
+    assert state.paused is .None
+    assert state.done is .None
+    assert state.stopped is .Some(_)
+    assert state.notes.len() == 0
+    assert state.amends.len() == 0
+    assert state.decisions.len() == 2
+    assert tv_field_str(state.decisions[0], "choice") == .Some("accept")
+    assert tv_field_str(state.decisions[1], "choice") == .Some("stop")
+    assert state.reopened.len() == 1
+    assert tv_field_str(state.reopened[0], "why") == .Some("broke")
+    assert state.synced.len() == 0
+    assert state.lock_hash == .Some("h1")
+    assert state.repair == .Some("L1")
+    assert state.retired.lookup_str("OLD") == .Some("T1")
+    assert state.broken.len() == 0
+    assert state.task_defs.lookup_str("T1") == .Some("c1")
+    assert state.worker_done == false
+    assert state.failed_verdicts.len() == 2
+    assert tv_field_str(state.failed_verdicts[0], "criterion") == .Some("L1.2")
+    assert tv_field_str(state.failed_verdicts[1], "criterion") == .Some("L1.3")
+    assert state.overruled.len() == 2
+    assert tv_field_str(state.overruled[0], "criterion") == .Some("L1.4")
+    assert tv_field_str(state.overruled[1], "criterion") == .Some("L1.5")
+    assert state.last_failed.len() == 0
+    assert state.doubts.contains_str("L1.3")
+    assert state.stale is .None
+    assert state.last_check is .None
+    assert state.unreviewed_ok is .None
+    assert state.alone is .None
+    assert state.tasks.len() == 1
+    match state.tasks.lookup_str("T1") {
+        .Some(t) => {
+            assert t.layer == "L1" && t.state == "done" && t.fails == 0
+            assert t.why == ["bad", "worse"]
+            assert t.handovers == ["hand1"]
+            assert t.allowed == ["a.txt", "z.txt"]
+            assert !t.new_card
+            assert t.started == .Some(4)
+            assert t.base == .Some("b2")
+            assert t.since == .Some(7)
+            assert t.files == ["a.txt", "b.txt"]
+            assert !t.left
+            assert t.kept.len() == 1
+            assert tv_field_str(t.kept[0], "x") is .None
+            assert t.conflicts.lookup_str("x") == .Some("hx")
+            assert t.brought.lookup_str("y") == .Some("hy")
+            assert t.took is .Some(_)
+            assert t.weak is .Some(_)
+            assert t.open == ["todo"]
+            assert t.alone is .Some(_)
+            match t.took {
+                .Some(v) => assert bones_first.contract.as_number(v) == .Some(1.234),
+                .None => assert false,
+            }
+            match t.weak {
+                .Some(v) => assert bones_first.contract.as_bool(v) == .Some(true),
+                .None => assert false,
+            }
+            match t.alone {
+                .Some(v) => assert bones_first.contract.as_str(v) == .Some("me"),
+                .None => assert false,
+            }
+        }
+        .None => assert false,
+    }
+    assert state.merges.len() == 1
+    assert tv_field_int(state.merges[0], "n") == .Some(10)
+    assert tv_field_str(state.merges[0], "task") == .Some("T1")
+    assert state.msgs.len() == 0
+    assert attempts(state, "L1") == "first attempts: 0/3 used"
+    assert attempts(state, "L2") == "first attempts: 0/3 used"
+}
+
+test "replay golden B escalation and retry reset" {
+    let log = parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":3,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":4,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":5,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":6,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 0"}},{"n":7,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":8,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":9,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":10,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 1"}},{"n":11,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":12,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":13,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":14,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 2"}},{"n":15,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":16,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":17,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}}]"#)?
+    let state = replay(log)
+    assert state.rounds.lookup_str("L1") == .Some(3)
+    match state.analyses.lookup_str("L1") {
+        .Some(ds) => {
+            assert ds.len() == 3
+            assert ds[0].layer_at_fault == .Some("L2")
+            assert tv_field_str(ds[0].raw, "cause") == .Some("cause 0")
+            assert tv_field_str(ds[2].raw, "cause") == .Some("cause 2")
+        }
+        .None => assert false,
+    }
+    assert state.escalated == .Some("L1")
+    assert state.diagnose is .None
+    assert state.swings == 0
+    assert state.repair == .Some("L1")
+    assert state.last_check is .Some(_)
+    assert current(state) == .Some("L1")
+
+    let state2 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":3,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":4,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":5,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":6,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 0"}},{"n":7,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":8,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":9,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":10,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 1"}},{"n":11,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":12,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":13,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":14,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"cause 2"}},{"n":15,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":16,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":17,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":18,"type":"decide","data":{"choice":"retry","quote":"try again","layer":null,"unreviewed":false}},{"n":19,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":20,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":21,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}}]"#)?)
+    assert state2.escalated is .None
+    assert state2.diagnose == .Some("L1")
+    assert state2.rounds.lookup_str("L1") == .Some(3)
+    assert state2.analyses.len() == 0
+    assert state2.decisions.len() == 1
+    assert tv_field_str(state2.decisions[0], "choice") == .Some("retry")
+    assert state2.repair == .Some("L1")
+    assert attempts(state2, "L1") == "first attempts: 3/3 used"
+    assert state2.last_check is .Some(_)
+}
+
+test "replay golden C critic rounds stall and retry reset" {
+    let c1 = parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}}]"#)?
+    let state = replay(c1)
+    assert state.critic_rounds == 9
+    assert state.critic_stalled
+    assert state.locked is .None
+    assert state.stopped is .None
+    assert state.critic is .Some(_)
+    match state.critic {
+        .Some(cr) => {
+            assert cr.contract == .Some("h2")
+            assert cr.open
+            assert cr.findings.len() == 1
+        }
+        .None => assert false,
+    }
+    assert current(state) is .None
+    assert state.decisions.len() == 0
+
+    let state2 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"retry","quote":"again","layer":null,"unreviewed":false}}]"#)?)
+    assert state2.critic_rounds == 0
+    assert !state2.critic_stalled
+    assert state2.decisions.len() == 1
+    assert state2.critic is .Some(_)
+
+    let state3 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"retry","quote":"again","layer":null,"unreviewed":false}},{"n":12,"type":"critic","data":{"contract":"hx","by":"critic","open":1,"findings":[]}}]"#)?)
+    assert state3.critic_rounds == 1
+    assert !state3.critic_stalled
+    match state3.critic {
+        .Some(cr) => assert cr.contract == .Some("hx") && cr.findings.len() == 0,
+        .None => assert false,
+    }
+
+    let state4 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"stop","quote":"stop","layer":null,"unreviewed":false}}]"#)?)
+    assert state4.critic_rounds == 9
+    assert state4.stopped is .Some(_)
+    assert !state4.critic_stalled
+    assert state4.decisions.len() == 1
+    assert tv_field_str(state4.decisions[0], "choice") == .Some("stop")
+}
+
+test "replay golden D amend swings tasks messages flags" {
+    let state = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h1","by":"critic","open":0,"findings":[]}},{"n":3,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":4,"type":"amend","data":{"reason":"fix goal","was":"h1","now":"h1"}},{"n":5,"type":"amend","data":{"reason":"change goal","was":"h1","now":"h2"}},{"n":6,"type":"close","data":{"layer":"L1"}},{"n":7,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":8,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":9,"type":"reopen","data":{"layer":"L1","why":"retry","counts":false,"stale":true}},{"n":10,"type":"task_start","data":{"task":"T1","layer":"L2","base":"bb"}},{"n":11,"type":"task_done","data":{"task":"T1","layer":"L2","files":["f"],"replaces":["OLD"],"shared":[],"hashes":{}}},{"n":12,"type":"task_again","data":{"task":"T1","why":"wrong"}},{"n":13,"type":"tell","data":{"from":"lead","to":["T1"],"type":"question","text":"how?","broken":["T1","T2"]}},{"n":14,"type":"reply","data":{"from":"T1","text":"like this","n":[1]}},{"n":15,"type":"reply","data":{"from":"lead","text":"thanks","n":1}},{"n":16,"type":"asked","data":{"role":"worker"}},{"n":17,"type":"note","data":{"text":"remember this"}},{"n":18,"type":"synced","data":{"files":{"a.txt":"ha","b.txt":"hb"}}},{"n":19,"type":"pause","data":{"waiting_for":"user answer"}},{"n":20,"type":"finish","data":{"files":"fd","work":{"a.txt":"ha"},"claims":"c"}}]"#)?)
+    assert state.locked is .None
+    assert state.amends.len() == 2
+    assert tv_field_str(state.amends[0], "reason") == .Some("fix goal")
+    assert tv_field_str(state.amends[1], "reason") == .Some("change goal")
+    assert state.critic is .None
+    assert state.closed.len() == 0
+    assert state.verdicts.len() == 0
+    assert state.rounds.lookup_str("L1") == .Some(2)
+    assert state.swings == 2
+    assert state.diagnose is .None
+    assert state.escalated is .None
+    assert state.stale == .Some("L1")
+    assert state.repair is .None
+    assert state.reopened.len() == 1
+    assert tv_field_str(state.reopened[0], "why") == .Some("retry")
+    assert state.reached.contains_str("L1") && state.reached.contains_str("L2")
+    assert state.done is .Some(_)
+    assert state.paused is .None
+    assert state.notes == ["remember this"]
+    assert state.synced.lookup_str("a.txt") == .Some("ha")
+    assert state.synced.lookup_str("b.txt") == .Some("hb")
+    assert state.broken == ["T1", "T2"]
+    assert state.retired.lookup_str("OLD") == .Some("T1")
+    assert state.lock_hash == .Some("h1")
+    assert state.worker_done
+    assert state.order == ["L1", "L2"]
+    assert state.defs.lookup_str("L1") == .Some("d1")
+    assert current(state) == .Some("L1")
+    match state.tasks.lookup_str("T1") {
+        .Some(t) => {
+            assert t.layer == "L2"
+            assert t.state == "open"
+            assert t.fails == 0
+            assert t.why == ["wrong"]
+            assert t.handovers.len() == 0
+            assert t.allowed.len() == 0
+            assert !t.new_card
+            assert t.started == .Some(10)
+            assert t.base == .Some("bb")
+            assert t.since == .Some(10)
+            assert t.files == ["f"]
+            assert !t.left
+            assert t.kept.len() == 0
+            assert t.conflicts.len() == 0
+            assert t.brought.len() == 0
+            assert t.took is .None && t.weak is .None && t.alone is .None
+            assert t.open.len() == 0
+        }
+        .None => assert false,
+    }
+    assert state.msgs.len() == 1
+    assert tv_field_str(state.msgs[0], "text") == .Some("how?")
+    assert tv_field_int(state.msgs[0], "n") == .Some(1)
+    match bones_first.contract.field(state.msgs[0], "replies") {
+        .Some(r) => {
+            assert tv_field_str(r, "T1") == .Some("like this")
+            assert tv_field_str(r, "lead") == .Some("thanks")
+        }
+        .None => assert false,
+    }
+    assert state.merges.len() == 1
+    assert tv_field_int(state.merges[0], "n") == .Some(11)
+    assert tv_field_str(state.merges[0], "task") == .Some("T1")
+    assert attempts(state, "L1") == "first attempts: 2/3 used"
+}
+
+test "replay golden E relock keeps rebuilds drops" {
+    let state = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1","T2":"c2"},"where":{"T1":"L1","T2":"L2"}}},{"n":3,"type":"task_start","data":{"task":"T2","layer":"L2","base":"b2"}},{"n":4,"type":"task_fail","data":{"task":"T2","layer":"L2","problems":["p1"]}},{"n":5,"type":"task_allow","data":{"task":"T2","files":["b.txt","a.txt"]}},{"n":6,"type":"task_start","data":{"task":"T1","layer":"L1","base":"b1"}},{"n":7,"type":"task_done","data":{"task":"T1","layer":"L1","files":["a.txt"],"replaces":["OLD"],"shared":[],"hashes":{}}},{"n":8,"type":"check","data":{"layer":"L2","ok":true,"counts":true,"results":[{"ok":true}],"guards":[]}},{"n":9,"type":"close","data":{"layer":"L2"}},{"n":10,"type":"verdict","data":{"layer":"L2","by":"verifier","verdicts":[{"criterion":"L2.1","pass":true,"observed":"ok"}]}},{"n":11,"type":"lock","data":{"contract":"h2","order":["L1","L2","L3"],"defs":{"L1":"d1","L2":"d2b","L3":"d3"},"same_layers":[],"prepared":{"p.txt":"ph2"},"tasks":{"T1":"c1","T2":"c2b","T3":"c3"},"where":{"T1":"L1","T2":"L2","T3":"L3"},"same":[],"replaces":{"T1":["OLD"],"T3":["X"]}}}]"#)?)
+    assert state.locked == .Some("h2")
+    assert state.order == ["L1", "L2", "L3"]
+    assert state.defs.lookup_str("L2") == .Some("d2b")
+    assert state.defs.lookup_str("L3") == .Some("d3")
+    assert state.prepared.lookup_str("p.txt") == .Some("ph2")
+    assert state.closed.len() == 0
+    assert state.verdicts.len() == 0
+    assert state.reached.len() == 2
+    assert state.retired.lookup_str("OLD") == .Some("T1")
+    assert state.task_defs.lookup_str("T1") == .Some("c1")
+    assert state.task_defs.lookup_str("T2") == .Some("c2b")
+    assert state.task_defs.lookup_str("T3") == .Some("c3")
+    assert state.lock_hash == .Some("h2")
+    assert state.critic_rounds == 0
+    assert state.repair is .None
+    assert state.broken.len() == 0
+    assert state.done is .None
+    assert state.merges.len() == 1
+    assert current(state) == .Some("L1")
+    match state.tasks.lookup_str("T2") {
+        .Some(t) => {
+            assert t.layer == "L2"
+            assert t.state == "open"
+            assert t.fails == 1
+            assert t.why == ["p1"]
+            assert t.handovers.len() == 0
+            assert t.allowed == ["a.txt", "b.txt"]
+            assert t.new_card
+            assert t.started is .None
+            assert t.base is .None
+            assert t.since is .None
+            assert t.files.len() == 0
+            assert t.conflicts.len() == 0
+            assert t.brought.len() == 0
+            assert t.took is .None
+        }
+        .None => assert false,
+    }
+    match state.tasks.lookup_str("T1") {
+        .Some(t) => {
+            assert t.layer == "L1"
+            assert t.state == "done"
+            assert t.fails == 0
+            assert t.started == .Some(6)
+            assert t.base == .Some("b1")
+            assert t.since == .Some(6)
+            assert t.files == ["a.txt"]
+            assert !t.new_card
+        }
+        .None => assert false,
+    }
+
+    let state2 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1","T2":"c2"},"where":{"T1":"L1","T2":"L2"}}},{"n":3,"type":"task_start","data":{"task":"T2","layer":"L2","base":"b2"}},{"n":4,"type":"task_fail","data":{"task":"T2","layer":"L2","problems":["p1"]}},{"n":5,"type":"task_allow","data":{"task":"T2","files":["b.txt","a.txt"]}},{"n":6,"type":"task_start","data":{"task":"T1","layer":"L1","base":"b1"}},{"n":7,"type":"task_done","data":{"task":"T1","layer":"L1","files":["a.txt"],"replaces":["OLD"],"shared":[],"hashes":{}}},{"n":8,"type":"check","data":{"layer":"L2","ok":true,"counts":true,"results":[{"ok":true}],"guards":[]}},{"n":9,"type":"close","data":{"layer":"L2"}},{"n":10,"type":"verdict","data":{"layer":"L2","by":"verifier","verdicts":[{"criterion":"L2.1","pass":true,"observed":"ok"}]}},{"n":11,"type":"lock","data":{"contract":"h2","order":["L1","L2","L3"],"defs":{"L1":"d1","L2":"d2b","L3":"d3"},"same_layers":["L2"],"prepared":{"p.txt":"ph2"},"tasks":{"T1":"c1","T2":"c2b","T3":"c3"},"where":{"T1":"L1","T2":"L2","T3":"L3"},"same":[],"replaces":{"T1":["OLD"],"T3":["X"]}}}]"#)?)
+    assert state2.locked == .Some("h2")
+    match state2.closed.lookup_str("L2") {
+        .Some(cd) => assert cd.how == "checked" && cd.quote is .None,
+        .None => assert false,
+    }
+    assert state2.verdicts.lookup_str("L2.1") is .Some(_)
+    match state2.verdicts.lookup_str("L2.1") {
+        .Some(v) => assert v.pass && v.layer == "L2" && v.by == .Some("verifier"),
+        .None => assert false,
+    }
+}
+
+test "contract helper wrappers" {
+    let c = parse_value(r#"{"goal":"total() also accepts an empty list and rejects text","kind":"code","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[],"questions":[],"sharpened":{"understood":"total() is called with user input; it must not surprise the caller","professional":["check who calls it today","decide what an empty list means"],"raw_material":["app.py","old.py"],"outside_check":"the callers give the same results as before","proposals":["a function for averages"]},"why_no_split":"one function and its guide: the guide waits for the function","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""},{"id":"L1.2","text":"a wrong expectation is caught","must_fail":true,"expect":"AssertionError","check":"python -c \"import app; assert app.total([1,2])==4\""}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide names the empty list","judge":"Does it explain empty input?","watch":["docs/**"]}]}]}"#)?
+    let rules = rules_of(c)
+    assert rules.contains_str("conflicts")
+    assert rules.contains_str("must_fail")
+    assert !rules.contains_str("sources")
+    let ls = layers_of(c)
+    assert ls.len() == 2
+    assert tv_field_str(ls[0], "id") == .Some("L1")
+    assert tasks_of(ls[0]).len() == 0
+    assert tasks_of(ls[1]).len() == 0
+    let ts: Vec<std.json.Value> = [parse_value("{\"id\": \"T\", \"replaces\": [\"A\"]}")?]
+    let rep = replaced(ts)
+    assert rep.len() == 1
+    assert rep.contains_str("A")
+    let rep2 = replaced([parse_value("{\"id\": \"T\", \"replaces\": [\"A\", \"B\"]}")?])
+    assert rep2.contains_str("A") && rep2.contains_str("B")
+    assert plain(".//a\\b/c") == "/a/b/c"
+    assert plain("././x") == "x"
+    assert plain("a\\b\\") == "a/b/"
+    let st = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"make it safe"}},{"n":2,"type":"critic","data":{"contract":"h1","by":"critic","open":1,"findings":[{"claim":"minor thing","severity":"minor","status":"rejected","reason":"no"},{"claim":"open thing","severity":"major","status":"open"}]}},{"n":3,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":4,"type":"task_start","data":{"task":"T1","layer":"L1","base":"b1"}},{"n":5,"type":"task_fail","data":{"task":"T1","layer":"L1","problems":["bad","worse"]}},{"n":6,"type":"task_allow","data":{"task":"T1","files":["z.txt","a.txt","z.txt"]}},{"n":7,"type":"task_sync","data":{"task":"T1","base":"b2","conflicts":{"x":"hx"},"brought":{"y":"hy"}}},{"n":8,"type":"task_handover","data":{"task":"T1","note":"hand1"}},{"n":9,"type":"task_taken","data":{"task":"T1"}},{"n":10,"type":"task_done","data":{"task":"T1","layer":"L1","files":["b.txt","a.txt"],"took":1.234,"weak":true,"open":["todo"],"alone":"me","kept":"kept text","replaces":["OLD"],"shared":["a.txt"],"hashes":{"a.txt":"h"}}},{"n":11,"type":"check","data":{"layer":"L1","ok":true,"counts":true,"results":[{"ok":true}],"guards":[]}},{"n":12,"type":"close","data":{"layer":"L1"}},{"n":13,"type":"reopen","data":{"layer":"L1","why":"broke","counts":true,"stale":false}},{"n":14,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":15,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":16,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"root cause","repair_plan":{"files":["a"]}}},{"n":17,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":false,"observed":"bad"},{"criterion":"L1.3","pass":false,"observed":"doubt bad","doubt":true},{"criterion":"L1.4","pass":true,"observed":"doubt ok","doubt":true,"overrules":"old"},{"criterion":"L1.5","pass":true,"observed":"over","overrules":"old2"}]}},{"n":18,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":true,"observed":"fixed"}]}},{"n":19,"type":"decide","data":{"choice":"accept","quote":"good enough","layer":"L1","unreviewed":false}},{"n":20,"type":"decide","data":{"choice":"stop","quote":"stop now","layer":null,"unreviewed":false}}]"#)?)
+    let t = parse_value("{\"id\": \"T1\", \"writes\": [\"w1\"], \"shares\": [\"s1\"]}")?
+    let none_state: Option<State> = .None
+    assert writes_of(t, none_state) == ["w1", "s1"]
+    assert writes_of(t, .Some(st.clone())) == ["w1", "s1", "a.txt", "z.txt"]
+    let layer = parse_value("{\"id\": \"L1\", \"touch\": [\"t1\"], \"tasks\": [{\"id\": \"T1\", \"writes\": [\"w1\"]}]}")?
+    assert touch_of(layer, none_state) == ["t1", "w1"]
+    assert touch_of(layer, .Some(st.clone())) == ["t1", "w1", "a.txt", "z.txt"]
+}
+
+test "plan_next golden outputs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
+        let c = parse_value(r#"{"goal":"total() also accepts an empty list and rejects text","kind":"code","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[],"questions":[],"sharpened":{"understood":"total() is called with user input; it must not surprise the caller","professional":["check who calls it today","decide what an empty list means"],"raw_material":["app.py","old.py"],"outside_check":"the callers give the same results as before","proposals":["a function for averages"]},"why_no_split":"one function and its guide: the guide waits for the function","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""},{"id":"L1.2","text":"a wrong expectation is caught","must_fail":true,"expect":"AssertionError","check":"python -c \"import app; assert app.total([1,2])==4\""}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide names the empty list","judge":"Does it explain empty input?","watch":["docs/**"]}]}]}"#)?
+        assert bones_first.io.digest(c) == "9a4df18f5ca1cae7"
+        let base = State {}
+        base.request = .Some("make total() safe")
+        let invalid = parse_value("{\"goal\": \"x\"}")?
+        assert plan_next(base, invalid) == "fill in .bones/contract.json, then bones.py status"
+
+        assert plan_next(base, c) == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+        base.look_first = true
+        assert plan_next(base, c) == "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones.py status"
+        base.look_first = false
+
+        base.critic = .Some(CriticReview {
+            contract: .Some("9a4df18f5ca1cae7"),
+            open: true,
+            findings: [],
+            by: .Some("critic"),
+            raw: c.clone(),
+        })
+        assert plan_next(base, c) == "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
+        match base.critic {
+            .Some(cr) => base.critic = .Some(CriticReview {
+                contract: cr.contract.clone(),
+                open: false,
+                findings: cr.findings.clone(),
+                by: cr.by.clone(),
+                raw: cr.raw.clone(),
+            }),
+            .None => {}
+        }
+        assert plan_next(base, c) == "bones.py lock"
+
+        let small = parse_value(r#"{"goal":"small task works","kind":"general","size":"small","rules":[],"in_scope":["*.py"],"out_of_scope":[],"ignore":[],"questions":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""}]}]}"#)?
+        assert bones_first.io.digest(small) == "af1920cff8c8096a"
+        let s2 = State {}
+        s2.request = .Some("make total() safe")
+        assert plan_next(s2, small) == "bones.py lock"
+
+        s2.amends.push(parse_value("{\"reason\": \"why\"}")?)
+        s2.alone = .Some("nobody")
+        assert plan_next(s2, small) == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief critic, save the JSON, bones.py critic FILE"
+
+        let s3 = State {}
+        s3.request = .Some("make total() safe")
+        s3.critic_stalled = true
+        assert plan_next(s3, c) == "show the user the findings and what was tried, then bones.py decide --choice retry|stop --quote \"their words\""
+    }
+}
+
+test "stuck golden messages" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
+        let s = State {}
+        assert stuck(s) is .None
+        s.escalated = .Some("L1")
+        assert stuck(s) == .Some("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\"")
+        s.escalated = .None
+        s.critic_stalled = true
+        assert stuck(s) == .Some("show the user the findings and what was tried, then bones.py decide --choice retry|stop --quote \"their words\"")
+        s.critic_stalled = false
+        s.diagnose = .Some("L1")
+        assert stuck(s) == .Some("stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE")
+        s.alone = .Some("why")
+        assert stuck(s) == .Some("stop repairing. no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief diagnose, save the JSON, bones.py diagnose FILE")
+    }
+}
+
+test "via golden roles config and alone" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
+        assert via("critic") == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+        assert via("verifier") == "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE"
+        assert via("diagnose") == "bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+
+        let s = State {}
+        s.alone = .Some("no fresh context")
+        assert via_for(s, "critic") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief critic, save the JSON, bones.py critic FILE"
+        assert via_for(s, "verifier") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief verifier, save the JSON, bones.py verdict FILE"
+        assert via_for(s, "diagnose") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief diagnose, save the JSON, bones.py diagnose FILE"
+
+        let roles = parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"verifier\": {\"name\": \"Checker\"}}")?
+        bones_first.io.write_json("/roles.json", roles)?
+        std.sys.Env.Test.set("BONES_ROLES", "/roles.json")
+        assert via("critic") == "bones.py ask critic"
+        assert via("verifier") == "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE"
+        assert via("diagnose") == "bones.py ask diagnose --say \"your own view of the cause\""
+        bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"diagnose\": {\"name\": \"Doc\", \"command\": \"doc-cmd\"}}")?)?
+        assert via("diagnose") == "bones.py ask diagnose --say \"your own view of the cause\""
+        bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"X\"}}")?)?
+        assert via("critic") == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+    }
+}
+
+test "require_locked golden failures and success" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
+        let c = parse_value(r#"{"goal":"total() also accepts an empty list and rejects text","kind":"code","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[],"questions":[],"sharpened":{"understood":"total() is called with user input; it must not surprise the caller","professional":["check who calls it today","decide what an empty list means"],"raw_material":["app.py","old.py"],"outside_check":"the callers give the same results as before","proposals":["a function for averages"]},"why_no_split":"one function and its guide: the guide waits for the function","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""},{"id":"L1.2","text":"a wrong expectation is caught","must_fail":true,"expect":"AssertionError","check":"python -c \"import app; assert app.total([1,2])==4\""}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide names the empty list","judge":"Does it explain empty input?","watch":["docs/**"]}]}]}"#)?
+        let empty = State {}
+        let (p0, n0, u0) = lock_problem(empty, c, false)
+        assert p0 == "contract.json was changed after the lock" || p0 == "the contract is not locked"
+        // locked but different contract
+        let s = State {}
+        s.locked = .Some("0000000000000000")
+        let (p1, n1, u1) = lock_problem(s, c, false)
+        assert p1 == "contract.json was changed after the lock"
+        assert n1 == "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\""
+        assert !u1
+
+        // not locked: plan_next returns lock when a matching passed critic exists
+        let s2 = State {}
+        s2.request = .Some("make total() safe")
+        s2.critic = .Some(CriticReview {
+            contract: .Some("9a4df18f5ca1cae7"),
+            open: false,
+            findings: [],
+            by: .Some("critic"),
+            raw: c.clone(),
+        })
+        let (p2, n2, u2) = lock_problem(s2, c, false)
+        assert p2 == "the contract is not locked"
+        assert n2 == "bones.py lock"
+        assert !u2
+
+        // stopped wins
+        let s3 = State {}
+        s3.locked = .Some("9a4df18f5ca1cae7")
+        s3.stopped = .Some(c.clone())
+        let (p3, n3, u3) = lock_problem(s3, c, false)
+        assert p3 == "the user stopped this task"
+        assert n3 == "bones.py archive, then init a new task"
+        assert u3
+
+        // escalated
+        let s4 = State {}
+        s4.locked = .Some("9a4df18f5ca1cae7")
+        s4.escalated = .Some("L1")
+        let (p4, n4, u4) = lock_problem(s4, c, false)
+        assert p4 == "layer L1: 3 searches and 9 repairs did not solve it"
+        assert n4 == "show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\""
+        assert u4
+
+        // diagnose, swings 0
+        let s5 = State {}
+        s5.locked = .Some("9a4df18f5ca1cae7")
+        s5.diagnose = .Some("L1")
+        let (p5, n5, u5) = lock_problem(s5, c, false)
+        assert p5 == "layer L1 failed 3 times: the cause is probably not where you are looking"
+        assert n5 == "stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+        assert !u5
+        assert lock_allows(s5, c, true)
+
+        // diagnose, swings >= 3
+        let s6 = State {}
+        s6.locked = .Some("9a4df18f5ca1cae7")
+        s6.diagnose = .Some("L1")
+        s6.swings = 3
+        let (p6, n6, u6) = lock_problem(s6, c, false)
+        assert p6 == "finished layers broke again 3 times: the layers undo each other's work, or two criteria contradict each other"
+        assert n6 == "stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+        assert !u6
+
+        // success
+        let s7 = State {}
+        s7.locked = .Some("9a4df18f5ca1cae7")
+        assert lock_allows(s7, c, false)
+        assert lock_problem(s7, c, false).0 == ""
+    }
+}
+
+test "native state load require_locked and baseline over tempdir" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-state")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        let c = parse_value(r#"{"goal":"total() also accepts an empty list and rejects text","kind":"code","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[],"questions":[],"sharpened":{"understood":"total() is called with user input; it must not surprise the caller","professional":["check who calls it today","decide what an empty list means"],"raw_material":["app.py","old.py"],"outside_check":"the callers give the same results as before","proposals":["a function for averages"]},"why_no_split":"one function and its guide: the guide waits for the function","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""},{"id":"L1.2","text":"a wrong expectation is caught","must_fail":true,"expect":"AssertionError","check":"python -c \"import app; assert app.total([1,2])==4\""}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide names the empty list","judge":"Does it explain empty input?","watch":["docs/**"]}]}]}"#)?
+        let digest_c: str = bones_first.io.digest(c)
+        let cpath: str = bones_first.io.P(root, ["contract.json"])
+        bones_first.io.write_json(cpath, c)?
+        let base = parse_value("{\"a.txt\": \"ha\", \"b.log\": \"hb\"}")?
+        let bpath: str = bones_first.io.P(root, ["baseline.json"])
+        bones_first.io.write_json(bpath, base)?
+        let init_data = parse_value("{\"worker\": \"w\", \"baseline\": \"038f4b58f081bc68\", \"request\": \"make total() safe\"}")?
+        bones_first.io.record(root, "init", init_data)?
+        let lock_data = parse_value(r#"{"contract": "9a4df18f5ca1cae7", "order": ["L1", "L2"], "defs": {"L1": "d1", "L2": "d2"}, "prepared": {}, "tasks": {"T1": "c1"}, "where": {"T1": "L1"}}"#)?
+        bones_first.io.record(root, "lock", lock_data)?
+        let task_data = parse_value("{\"task\": \"T1\", \"layer\": \"L1\", \"base\": \"b1\"}")?
+        bones_first.io.record(root, "task_start", task_data)?
+
+        let s0 = state(root)?
+        match s0.tasks.lookup_str("T1") {
+            .Some(tv) => assert tv.state == "open",
+            .None => assert false,
+        }
+        let work: str = bones_first.io.P(root, ["work", "T1"])
+        std.sys.Fs.make_dir_all(work)?
+        let s1 = state(root)?
+        match s1.tasks.lookup_str("T1") {
+            .Some(tv) => assert tv.state == "running",
+            .None => assert false,
+        }
+
+        let (s2, c2) = load(root)?
+        assert s2.locked == .Some(digest_c.clone())
+        assert s2.facts is .None
+        assert s2.look_first
+        assert lock_allows(s2, c2, false)
+        let conflicts_path: str = bones_first.io.P(root, ["conflicts.json"])
+        bones_first.io.write_json(conflicts_path, parse_value("{\"items\": []}")?)?
+        let (s3, c3) = load(root)?
+        assert !s3.look_first
+        assert lock_allows(s3, c3, false)
+
+        let base_ok = baseline(root, c2)?
+        assert base_ok.lookup_str("a.txt") == .Some("ha")
+        assert base_ok.lookup_str("b.log") == .Some("hb")
+
+        let bad_contract = parse_value("{\"goal\": \"changed goal after lock\"}")?
+        bones_first.io.write_json(cpath, bad_contract)?
+        let (s4, c4) = load(root)?
+        let (p4, n4, u4) = lock_problem(s4, c4, false)
+        assert p4 == "contract.json was changed after the lock"
+        assert n4 == "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\""
+        assert !u4
+        bones_first.io.write_json(cpath, c)?
+
+        let bad_base = parse_value("{\"a.txt\": \"tampered\"}")?
+        bones_first.io.write_json(bpath, bad_base)?
+        let base_err = match try baseline(root, c) {
+            .Ok(_) => false,
+            .Err(e) => !e.problems.is_empty() && e.problems[0] == "baseline.json was changed by hand",
+        }
+        assert base_err
+
+        let stop_data = parse_value("{\"choice\": \"stop\", \"quote\": \"stop now\", \"layer\": null, \"unreviewed\": false}")?
+        bones_first.io.record(root, "decide", stop_data)?
+        let (s5, c5) = load(root)?
+        let (p5, n5, u5) = lock_problem(s5, c5, false)
+        assert p5 == "the user stopped this task"
+        assert n5 == "bones.py archive, then init a new task"
+        assert u5
+    }
+}
+
+test "native state empty and missing contract errors" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-state-err")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let e0 = match try state(root) {
+            .Ok(_) => false,
+            .Err(e) => !e.problems.is_empty() && e.problems[0] == "the log is empty",
+        }
+        assert e0
+        let e1 = match try state("") {
+            .Ok(_) => false,
+            .Err(e) => !e.problems.is_empty() && e.problems[0] == "no .bones folder here",
+        }
+        assert e1
+        let init_data = parse_value("{\"worker\": \"w\", \"baseline\": \"b\", \"request\": \"r\"}")?
+        std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+        bones_first.io.record(root, "init", init_data)?
+        let e2 = match try load(root) {
+            .Ok(_) => false,
+            .Err(e) => !e.problems.is_empty() && std.text.contains(e.problems[0], "contract"),
+        }
+        assert e2
+    }
+}
+
+test "native roles file via overlay" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-state-roles")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let roles = parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"verifier\": {\"name\": \"Checker\", \"command\": \"verdict-cmd\"}}")?
+        let rpath: str = std.path.join_in(std.path.host_flavor(), root, "roles.json")
+        bones_first.io.write_json(rpath, roles)?
+        // Direct default paths are tested with env layers; here confirm the file reads through read_json.
+        let back = bones_first.io.read_json(rpath, "roles")?
+        assert tv_field_str(back, "context") is .None
+    }
+}

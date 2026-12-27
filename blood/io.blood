@@ -1,0 +1,1342 @@
+namespace bones_first.io
+
+pub const DIR: str = ".bones"
+pub const BIG_FILE: u64 = 20 * 1024 * 1024
+pub const UNREADABLE: str = "unreadable"
+
+@derive(Eq, Copy)
+pub enum ErrorKind {
+    Missing
+    BadJson
+    Io
+    CorruptLog
+    Locked
+}
+
+@derive(Eq)
+pub struct Error {
+    pub kind: ErrorKind
+    pub message: str
+    pub path: str
+}
+
+priv fn join_host(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+priv fn join_rel(base: str, child: str) -> str {
+    if base.is_empty() {
+        child.clone()
+    } else {
+        let out = base.clone()
+        out.push_byte('/')
+        out.push(child)
+        out
+    }
+}
+
+priv fn parent_host(p: str) -> Option<str> {
+    match try std.path.parent_in(std.path.host_flavor(), p) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn error_io(kind: std.sys.IoKind, path: str, what: str) -> Error {
+    let msg = ""
+    msg.push(what)
+    msg.push(": ")
+    msg.push(std.sys.IoKind.message(kind))
+    if !path.is_empty() {
+        msg.push(": ")
+        msg.push(path)
+    }
+    let ek: ErrorKind = if kind is .NotFound { .Missing } else { .Io }
+    Error { kind: ek, message: msg, path: path.clone() }
+}
+
+priv fn error_text(kind: ErrorKind, msg: str, path: str) -> Error {
+    Error { kind: kind, message: msg.clone(), path: path.clone() }
+}
+
+// --------------------------------------------------------------------- JSON/digest
+
+priv fn push_hex4(mut out: std.bytes.Bytes, v: u32) {
+    let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    out.push_byte(digits[((v >> 12) & 15).to_u64()])
+    out.push_byte(digits[((v >> 8) & 15).to_u64()])
+    out.push_byte(digits[((v >> 4) & 15).to_u64()])
+    out.push_byte(digits[(v & 15).to_u64()])
+}
+
+priv fn push_json_string(mut out: std.bytes.Bytes, s: str, ascii_only: bool) {
+    out.push_byte('"')
+    for c in s.chars() {
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == 0x08 {
+            out.push_str("\\b")
+        } else if c == 0x0c {
+            out.push_str("\\f")
+        } else if c == 0x0a {
+            out.push_str("\\n")
+        } else if c == 0x0d {
+            out.push_str("\\r")
+        } else if c == 0x09 {
+            out.push_str("\\t")
+        } else if c < 0x20 || (ascii_only && c >= 0x7f) {
+            if c <= 0xffff {
+                out.push_str("\\u")
+                push_hex4(mut out, c)
+            } else {
+                let u = c - 0x10000
+                let hi = 0xD800 + (u >> 10)
+                let lo = 0xDC00 + (u & 0x3ff)
+                out.push_str("\\u")
+                push_hex4(mut out, hi)
+                out.push_str("\\u")
+                push_hex4(mut out, lo)
+            }
+        } else if c < 0x80 {
+            out.push_byte(c.to_u8())
+        } else {
+            out.push_scalar(c.to_u64().to_u32())
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
+    // s is from std.text.push_f64_shortest: mantissa [e|E] [-|+]digits
+    let ep: u64 = s.len()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 'e' || b == 'E' {
+            ep = i
+            break
+        }
+    }
+    if ep == s.len() {
+        out.push_str(s)
+        return
+    }
+    out.push_str_range(s, 0, ep)
+    out.push_byte('e')
+    let at: u64 = ep + 1
+    let sign: u8 = '+'
+    if at < s.len() {
+        let b = s.byte(at)
+        if b == '-' {
+            sign = '-'
+            at += 1
+        } else if b == '+' {
+            at += 1
+        }
+    }
+    out.push_byte(sign)
+    let ndigits: u64 = s.len() - at
+    if ndigits < 2 {
+        out.push_byte('0')
+    }
+    if at < s.len() {
+        out.push_str_range(s, at, s.len() - at)
+    }
+}
+
+priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
+    let has_dot = std.text.contains(text, ".")
+    let has_e = std.text.contains(text, "e") || std.text.contains(text, "E")
+    if !has_dot && !has_e {
+        if std.text.cmp(text, "-0") == .Equal {
+            out.push_byte('0')
+        } else {
+            out.push_str(text)
+        }
+        return
+    }
+    let f: f64 = std.num.parse_f64(text) ?? 0.0
+    let temp = ""
+    std.text.push_f64_shortest(mut temp, f)
+    push_python_exponent(mut out, temp)
+}
+
+priv fn encode_value_into(mut out: std.bytes.Bytes, v: std.json.Value, sorted: bool, pretty: bool, depth: u64, ascii_only: bool) {
+    match v {
+        .Null => {
+            out.push_str("null")
+        }
+        .Bool(b) => {
+            if b {
+                out.push_str("true")
+            } else {
+                out.push_str("false")
+            }
+        }
+        .Number(num) => {
+            push_python_number(mut out, num.text)
+        }
+        .Str(s) => {
+            push_json_string(mut out, s, ascii_only)
+        }
+        .List(items) => {
+            let n: u64 = items.len()
+            if n == 0 {
+                out.push_str("[]")
+            } else if !pretty {
+                out.push_byte('[')
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(", ")
+                    }
+                    encode_value_into(mut out, std.buf.get(items, i).clone(), sorted, false, depth + 1, ascii_only)
+                }
+                out.push_byte(']')
+            } else {
+                out.push_str("[\n")
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(",\n")
+                    }
+                    push_indent(mut out, depth + 1)
+                    encode_value_into(mut out, std.buf.get(items, i).clone(), sorted, true, depth + 1, ascii_only)
+                }
+                out.push_byte('\n')
+                push_indent(mut out, depth)
+                out.push_byte(']')
+            }
+        }
+        .Object { keys: ks, values: vs } => {
+            let n: u64 = ks.len()
+            if n == 0 {
+                out.push_str("{}")
+            } else {
+                let order: Vec<u64> = []
+                for i in 0..n {
+                    order.push(i)
+                }
+                if sorted {
+                    order.sort_by { a, b =>
+                        std.text.cmp(std.buf.get(ks, a), std.buf.get(ks, b))
+                    }
+                }
+                if !pretty {
+                    out.push_byte('{')
+                    for j in 0..n {
+                        if j > 0 {
+                            out.push_str(", ")
+                        }
+                        let idx: u64 = order[j]
+                        push_json_string(mut out, std.buf.get(ks, idx), ascii_only)
+                        out.push_str(": ")
+                        encode_value_into(mut out, std.buf.get(vs, idx).clone(), sorted, false, depth + 1, ascii_only)
+                    }
+                    out.push_byte('}')
+                } else {
+                    out.push_str("{\n")
+                    for j in 0..n {
+                        if j > 0 {
+                            out.push_str(",\n")
+                        }
+                        let idx: u64 = order[j]
+                        push_indent(mut out, depth + 1)
+                        push_json_string(mut out, std.buf.get(ks, idx), ascii_only)
+                        out.push_str(": ")
+                        encode_value_into(mut out, std.buf.get(vs, idx).clone(), sorted, true, depth + 1, ascii_only)
+                    }
+                    out.push_byte('\n')
+                    push_indent(mut out, depth)
+                    out.push_byte('}')
+                }
+            }
+        }
+    }
+}
+
+priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth {
+        out.push_str("  ")
+    }
+}
+
+fn push_hex_digit(mut s: str, v: u8) {
+    let zero: u8 = '0'
+    let alpha: u8 = 'a'
+    if v < 10 {
+        let c: u8 = zero + v
+        if c < 128 {
+            s.push_byte(c)
+        }
+    } else {
+        let c: u8 = alpha + (v - 10)
+        if c < 128 {
+            s.push_byte(c)
+        }
+    }
+}
+
+priv fn sha256_prefix16(bytes: [u8]) -> str {
+    let d = std.crypto.sha256(bytes)
+    let out = ""
+    for i in 0..8 {
+        let b: u8 = d[i]
+        push_hex_digit(mut out, b >> 4)
+        push_hex_digit(mut out, b & 15)
+    }
+    out
+}
+
+pub fn digest(v: std.json.Value) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    encode_value_into(mut out, v, true, false, 0, true)
+    sha256_prefix16(out.view_of())
+}
+
+pub fn entry_hash(e: std.json.Value) -> str {
+    match e {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if std.text.cmp(k, "hash") != .Equal {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            digest(o.finish())
+        }
+        _ => digest(e),
+    }
+}
+
+priv fn json_bytes(value: std.json.Value, sorted: bool, pretty: bool, ascii_only: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(256)
+    encode_value_into(mut out, value, sorted, pretty, 0, ascii_only)
+    out
+}
+
+pub fn read_json(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: k, path: p } => fail error_io(k, p, what)
+        std.Malformed { .. } => {
+            let msg = ""
+            msg.push(what)
+            msg.push(" is not valid JSON: invalid UTF-8")
+            fail error_text(.BadJson, msg, path.clone())
+        }
+    }
+    let body: view str = if text.starts_with("\u{feff}") { text[3..] } else { text }
+    let v = try { std.json.Value.parse(body)? } catch {
+        e => {
+            let msg = ""
+            msg.push(what)
+            msg.push(" is not valid JSON: ")
+            msg.push(std.json.Bad.format(e))
+            fail error_text(.BadJson, msg, path.clone())
+        }
+    }
+    v
+}
+
+pub fn write_json(path: str, value: std.json.Value) -> () needs { std.sys.Fs } fails { Error } {
+    let out = json_bytes(value, false, true, false)
+    out.push_byte('\n')
+    match try std.sys.Fs.write_atomic(path, out.view_of()) {
+        .Ok(_) => {}
+        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot write JSON")
+    }
+}
+
+pub fn field_value(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                if std.text.cmp(std.buf.get(ks, i), key) == .Equal {
+                    return .Some(std.buf.get(vs, i).clone())
+                }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> Option<str> {
+    match field_value(v, key) {
+        .Some(f) => match f {
+            .Str(s) => .Some(s.clone()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn digest_text(json_text: str) -> str fails { Error } {
+    let v = try { std.json.Value.parse(json_text)? } catch {
+        e => {
+            let msg = ""
+            msg.push("not valid JSON: ")
+            msg.push(std.json.Bad.format(e))
+            fail error_text(.BadJson, msg, "")
+        }
+    }
+    digest(v)
+}
+
+// --------------------------------------------------------------------- paths/files
+
+pub fn P(root: str, parts: [str]) -> str {
+    let out = join_host(root, DIR)
+    for p in parts {
+        out = join_host(out, p)
+    }
+    out
+}
+
+priv fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => match st.kind {
+            .Dir => true,
+            .Symlink => match try std.sys.Fs.list(path) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            },
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+pub fn find_root(start: str) -> Option<str> needs { std.sys.Fs } {
+    let target: str = if start.is_empty() { "." } else { start.clone() }
+    let d: str = match try std.path.resolve(target) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    loop (at: str = d) {
+        if is_dir_path(join_host(at, DIR)) {
+            break .Some(at)
+        }
+        if parent_host(at) is .Some(up) {
+            continue(up)
+        } else {
+            break .None
+        }
+    }
+}
+
+pub fn file_hash(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind: k, path: p } => fail error_io(k, p, "cannot read file")
+    }
+    if data.len() > BIG_FILE {
+        return sha256_prefix16(data)
+    }
+    if std.bytes.find_byte_opt(data, '\0') is .None {
+        let norm: Vec<u8> = []
+        let i: u64 = 0
+        while i < data.len() {
+            if i + 1 < data.len() && data[i] == '\r' && data[i + 1] == '\n' {
+                norm.push_byte('\n')
+                i += 2
+            } else {
+                norm.push_byte(data[i])
+                i += 1
+            }
+        }
+        return sha256_prefix16(norm)
+    }
+    sha256_prefix16(data)
+}
+
+pub fn quick_hash(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    file_hash(path)?
+}
+
+pub fn skip_dir_name(name: str) -> bool {
+    let n = name
+    std.text.cmp(n, ".git") == .Equal || std.text.cmp(n, ".hg") == .Equal || std.text.cmp(n, ".svn") == .Equal
+        || std.text.cmp(n, DIR) == .Equal || std.text.cmp(n, "node_modules") == .Equal
+        || std.text.cmp(n, "__pycache__") == .Equal || std.text.cmp(n, ".venv") == .Equal
+        || std.text.cmp(n, "venv") == .Equal || std.text.cmp(n, ".pytest_cache") == .Equal
+        || std.text.cmp(n, ".mypy_cache") == .Equal || std.text.cmp(n, ".ruff_cache") == .Equal
+        || std.text.cmp(n, ".tox") == .Equal || std.text.cmp(n, ".idea") == .Equal
+        || std.text.cmp(n, ".vscode") == .Equal
+}
+
+pub fn skip_file_name(name: str) -> bool {
+    let n = name
+    std.text.cmp(n, ".DS_Store") == .Equal || std.text.cmp(n, "Thumbs.db") == .Equal
+        || std.text.cmp(n, "desktop.ini") == .Equal || std.text.ends_with(n, ".pyc")
+        || std.text.ends_with(n, ".pyo")
+}
+
+// --------------------------------------------------------------------- glob
+
+@derive(Copy, Eq)
+priv enum GlobTok {
+    Lit(u32)
+    Any
+    Star
+    StarAny
+    StarDir
+}
+
+priv fn push_pattern_tokens(mut toks: Vec<GlobTok>, p: str) {
+    let raw = ""
+    for c in p.chars() {
+        if c == '\\' {
+            raw.push_byte('/')
+        } else {
+            raw.push_scalar(c.to_u64().to_u32())
+        }
+    }
+    let body: view str = if raw.starts_with("./") { raw[2..] } else { raw }
+    let pat = if std.text.ends_with(body, "/") {
+        let y = ""
+        y.push(body)
+        y.push("**")
+        y
+    } else {
+        let y = ""
+        y.push(body)
+        y
+    }
+    let chars: Vec<u32> = []
+    for c in pat.chars() {
+        chars.push(c.to_u64().to_u32())
+    }
+    let i: u64 = 0
+    while i < chars.len() {
+        let c: u32 = chars[i]
+        if c == '*' {
+            if i + 1 < chars.len() && chars[i + 1] == '*' {
+                if i + 2 < chars.len() && chars[i + 2] == '/' {
+                    toks.push(.StarDir)
+                    i += 3
+                } else {
+                    toks.push(.StarAny)
+                    i += 2
+                }
+            } else {
+                toks.push(.Star)
+                i += 1
+            }
+        } else if c == '?' {
+            toks.push(.Any)
+            i += 1
+        } else {
+            toks.push(.Lit(c))
+            i += 1
+        }
+    }
+}
+
+pub fn glob_match(rel: str, pattern: str) -> bool {
+    let toks: Vec<GlobTok> = []
+    push_pattern_tokens(mut toks, pattern)
+    let chars: Vec<u32> = []
+    for c in rel.chars() {
+        chars.push(c.to_u64().to_u32())
+    }
+    let rn: u64 = chars.len()
+    let dp: Vec<u8> = Vec.filled(rn + 1, 0)
+    dp[0] = 1
+    for tok in toks {
+        let next: Vec<u8> = Vec.filled(rn + 1, 0)
+        match tok {
+            .Lit(c) => {
+                for r in 0..rn {
+                    if dp[r] != 0 && chars[r] == c {
+                        next[r + 1] = 1
+                    }
+                }
+            }
+            .Any => {
+                for r in 0..rn {
+                    if dp[r] != 0 && chars[r] != '/' {
+                        next[r + 1] = 1
+                    }
+                }
+            }
+            .Star => {
+                next[0] = dp[0]
+                for r in 1..=rn {
+                    if dp[r] != 0 || (next[r - 1] != 0 && chars[r - 1] != '/') {
+                        next[r] = 1
+                    }
+                }
+            }
+            .StarAny => {
+                next[0] = dp[0]
+                for r in 1..=rn {
+                    if dp[r] != 0 || next[r - 1] != 0 {
+                        next[r] = 1
+                    }
+                }
+            }
+            .StarDir => {
+                let seen: bool = false
+                for r in 0..=rn {
+                    let cur: bool = dp[r] != 0
+                    if cur || (r > 0 && chars[r - 1] == '/' && seen) {
+                        next[r] = 1
+                    }
+                    if cur {
+                        seen = true
+                    }
+                }
+            }
+        }
+        dp = next
+    }
+    dp[rn] != 0
+}
+
+pub fn matches(rel: str, patterns: [str]) -> bool {
+    for p in patterns {
+        if glob_match(rel, p) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn matches_everything(pattern: str) -> bool {
+    let stripped = pattern.trim_matches("./*?")
+    if stripped.is_empty() {
+        return true
+    }
+    glob_match("zq/xq/wq.zzz", pattern) && glob_match("vq/uq.yy", pattern)
+}
+
+// --------------------------------------------------------------------- manifest
+
+priv fn walk_manifest(root: str, rel_dir: str, ignore: [str], mut out: Vec<(str, str)>) needs { std.sys.Fs } {
+    let dir: str = if rel_dir.is_empty() { root.clone() } else { join_host(root, rel_dir) }
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    for e in entries {
+        let nm: str = e.name.clone()
+        match e.kind {
+            .Dir => {
+                if !skip_dir_name(nm) {
+                    walk_manifest(root, join_rel(rel_dir, nm), ignore, mut out)
+                }
+            }
+            .File => {
+                let rel = join_rel(rel_dir, nm.clone())
+                if skip_file_name(nm) || matches(rel, ignore) {
+                    continue
+                }
+                let full = join_host(dir, nm)
+                match try quick_hash(full) {
+                    .Ok(h) => out.push((rel, h)),
+                    .Err(er) => {
+                        if er.kind != .Missing {
+                            out.push((rel, UNREADABLE))
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn manifest(root: str, ignore: [str]) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    walk_manifest(root, "", ignore, mut out)
+    out.sort_by { a, b => std.text.cmp(a.0, b.0) }
+    out
+}
+
+pub fn changed(old: [(str, str)], new: [(str, str)]) -> Vec<str> {
+    let om: Map<str, str> = Map.new()
+    let nm: Map<str, str> = Map.new()
+    for p in old {
+        om.insert(p.0.clone(), p.1.clone())
+    }
+    for p in new {
+        nm.insert(p.0.clone(), p.1.clone())
+    }
+    let seen: Map<str, bool> = Map.new()
+    let out: Vec<str> = []
+    for p in old {
+        seen.insert(p.0.clone(), true)
+        if om.lookup_str(p.0) != nm.lookup_str(p.0) {
+            out.push(p.0.clone())
+        }
+    }
+    for p in new {
+        if !seen.contains_str(p.0) {
+            if om.lookup_str(p.0) != nm.lookup_str(p.0) {
+                out.push(p.0.clone())
+            }
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+pub fn watch_hash(man: [(str, str)], patterns: [str]) -> str {
+    let o = std.json.object()
+    for p in man {
+        if matches(p.0, patterns) {
+            o.push(p.0.clone(), .Str(p.1.clone()))
+        }
+    }
+    digest(o.finish())
+}
+
+pub fn inside(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let base: str = match try std.path.resolve(root) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let joined: str = join_host(root, rel)
+    let full: str = match try std.path.resolve(joined) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    if std.text.cmp(full, base) == .Equal || std.path.is_under_in(std.path.host_flavor(), full, base) {
+        .Some(full)
+    } else {
+        .None
+    }
+}
+
+// --------------------------------------------------------------------- locks/log
+
+pub fn try_lock(path: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { Error } {
+    match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
+        .Ok(fd) => std.sys.Fs.close_quiet(move fd),
+        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot open lock file"),
+    }
+    match try std.sys.Fs.try_lock_path(path) {
+        .Ok(v) => v,
+        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "this disk cannot lock files"),
+    }
+}
+
+pub fn unlock(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+    std.sys.Fs.Lock.release(move lock)
+}
+
+priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    match try_lock(path)? {
+        .Some(l) => l,
+        .None => {
+            let now: u64 = std.sys.Clock.now()
+            if now - start > patience_ms * 1_000_000 {
+                let msg = ""
+                msg.push("another bones command has held the lock for ")
+                msg.push_u64(patience_ms / 1000)
+                msg.push(" seconds")
+                fail error_text(.Locked, msg, path.clone())
+            }
+            std.sys.Clock.sleep(std.time.millis(30))
+            wait_lock(path, start, patience_ms)?
+        }
+    }
+}
+
+pub fn log_lock(root: str, name: str, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    wait_lock(P(root, [name.clone()]), std.sys.Clock.now(), patience_ms)?
+}
+
+pub fn load_log(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Error } {
+    let logpath: str = P(root, ["log.jsonl"])
+    let raw: Vec<u8> = match try std.sys.Fs.read(logpath) {
+        .Ok(v) => v,
+        .Err(std.sys.IoError { kind: k, path: p }) => {
+            if k is .NotFound {
+                return []
+            }
+            fail error_io(k, p, "log.jsonl cannot be read")
+        }
+    }
+    let text: str = match try std.bytes.to_str(raw) {
+        .Ok(v) => v,
+        .Err(_) => fail error_text(.CorruptLog, "log.jsonl is not valid UTF-8", logpath.clone()),
+    }
+    let parts = text.split("\n")
+    if parts.len() > 0 {
+        parts.truncate(parts.len() - 1)
+    }
+    let out: Vec<std.json.Value> = []
+    let prev: str = "0000000000000000"
+    let entry: u64 = 0
+    for line in parts {
+        if line.trim().is_empty() {
+            continue
+        }
+        let bad_msg = ""
+        bad_msg.push("log.jsonl was edited by hand (entry ")
+        bad_msg.push_u64(entry + 1)
+        bad_msg.push(" does not match its hash)")
+        let parsed: std.json.Value = match try std.json.Value.parse(line) {
+            .Ok(v) => v,
+            .Err(_) => fail error_text(.CorruptLog, bad_msg, logpath.clone()),
+        }
+        let n_ok: bool = match field_value(parsed, "n") {
+            .Some(v) => v.as_u64() == .Some(entry + 1),
+            .None => false,
+        }
+        let prev_ok: bool = match field_str(parsed, "prev") {
+            .Some(s) => std.text.cmp(s, prev) == .Equal,
+            .None => false,
+        }
+        let hash_s: Option<str> = field_str(parsed, "hash")
+        let hash_ok: bool = match hash_s {
+            .Some(h) => std.text.cmp(h, entry_hash(parsed)) == .Equal,
+            .None => false,
+        }
+        if !(n_ok && prev_ok && hash_ok) {
+            fail error_text(.CorruptLog, bad_msg, logpath.clone())
+        }
+        prev = hash_s ?? ""
+        out.push(parsed)
+        entry += 1
+    }
+    out
+}
+
+priv fn object_append_field(v: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                o.push(std.buf.get(ks, i).clone(), std.buf.get(vs, i).clone())
+            }
+            o.push(key, val)
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+pub fn record(root: str, kind: str, data: std.json.Value) -> () needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let lock = log_lock(root, "log.lock", 40_000)?
+    defer unlock(move lock)
+    let log = load_log(root)?
+    let n: u64 = log.len() + 1
+    let prev: str = if log.len() > 0 {
+        match field_str(log[log.len() - 1], "hash") {
+            .Some(h) => h,
+            .None => "0000000000000000",
+        }
+    } else {
+        "0000000000000000"
+    }
+    let wall: i64 = std.sys.Clock.wall().ns
+    let sec_ns: i64 = 1_000_000_000
+    let stamp = std.time.Timestamp { ns: (wall / sec_ns) * sec_ns }
+    let time_s: str = std.time.format_rfc3339(stamp)
+    let o = std.json.object()
+    o.push("n", std.json.Value.from_u64(n))
+    o.push("time", .Str(time_s))
+    o.push("type", .Str(kind.clone()))
+    o.push("data", data.clone())
+    o.push("prev", .Str(prev))
+    let base = o.finish()
+    let h: str = entry_hash(base)
+    let full = object_append_field(base, "hash", .Str(h))
+    let line = json_bytes(full, false, false, true)
+    line.push_byte('\n')
+    let logpath: str = P(root, ["log.jsonl"])
+    let existing: Vec<u8> = match try std.sys.Fs.read(logpath) {
+        .Ok(v) => v,
+        .Err(std.sys.IoError { kind: k, path: p }) => {
+            if k is .NotFound {
+                []
+            } else {
+                fail error_io(k, p, "log.jsonl cannot be read")
+            }
+        }
+    }
+    let keep: u64 = 0
+    let i: u64 = existing.len()
+    while i > 0 {
+        i -= 1
+        if existing[i] == '\n' {
+            keep = i + 1
+            break
+        }
+    }
+    let content = std.bytes.Bytes.with_capacity(keep + line.len())
+    if keep > 0 {
+        content.push_bytes(existing[0..keep])
+    }
+    content.push_bytes(line.view_of())
+    match try std.sys.Fs.write_atomic(logpath, content.view_of()) {
+        .Ok(_) => {}
+        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "log.jsonl cannot be written")
+    }
+}
+
+// --------------------------------------------------------------------- commands/output
+
+priv fn exit_code(ex: std.sys.Exit) -> i32 {
+    match ex {
+        .Code(c) => c.to_i32(),
+        .Signal(s) => s.to_i32(),
+        .Unknown => -1,
+    }
+}
+
+pub fn kill_tree(pid: u64) needs { std.sys.Process } {
+    let cmd = std.sys.command("taskkill")
+    std.sys.arg(mut cmd, "/F")
+    std.sys.arg(mut cmd, "/T")
+    std.sys.arg(mut cmd, "/PID")
+    let ps = ""
+    ps.push_u64(pid)
+    std.sys.arg(mut cmd, ps)
+    let r = try std.sys.Process.run_status(cmd)
+    match r {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let envm: Map<str, str> = Map.new()
+    for p in std.sys.Env.vars() {
+        envm.insert(p.0.clone(), p.1.clone())
+    }
+    envm.insert("BONES", "1")
+    envm.insert("PYTHONIOENCODING", "utf-8")
+    envm.insert("PYTHONDONTWRITEBYTECODE", "1")
+    for e in env {
+        if e.1 is .Some(v) {
+            envm.insert(e.0.clone(), v.clone())
+        }
+    }
+    for e in env {
+        if e.1 is .None {
+            let _ = envm.remove(e.0)
+        }
+    }
+    let entries: Vec<str> = Vec.with_capacity(envm.len())
+    let ks = envm.keys_view()
+    let vs = envm.values_view()
+    for i in 0..ks.len() {
+        let line = ""
+        line.push(ks[i])
+        line.push("=")
+        line.push(vs[i])
+        entries.push(line)
+    }
+    let c = std.sys.Command.win_shell("cmd.exe", cmd)
+    if !root.is_empty() {
+        std.sys.in_dir(mut c, root)
+    }
+    c.env = .Some(entries)
+    if timeout_s > 0 {
+        std.sys.timeout(mut c, std.u64.saturating_mul(timeout_s, 1_000_000_000))
+    }
+    let child = try { std.sys.spawn_stdin(c)? } catch {
+        std.sys.IoError { kind: k, path: p } => fail error_io(k, p, "cannot start command")
+    }
+    let write_err: Option<std.sys.IoError> = .None
+    if text_in is .Some(t) {
+        let wr: Result<(), std.sys.IoError> = try child.write_all(std.bytes.of_str(t))
+        match wr {
+            .Ok(_) => {}
+            .Err(e) => {
+                write_err = .Some(e)
+            }
+        }
+    }
+    child.close_stdin()
+    match write_err {
+        .Some(e) => {
+            child.abort()
+            fail error_io(e.kind, e.path, "cannot write command input")
+        }
+        .None => {}
+    }
+    let closed = try child.close()
+    match closed {
+        .Ok(output) => {
+            if output.timed_out {
+                ( .None, "" )
+            } else {
+                let out = ""
+                out.push(output.stdout)
+                out.push(output.stderr)
+                ( .Some(exit_code(output.status)), out )
+            }
+        }
+        .Err(std.sys.IoError { kind: k, path: p }) => {
+            if k is .TimedOut {
+                ( .None, "" )
+            } else {
+                fail error_io(k, p, "command failed to run")
+            }
+        }
+    }
+}
+
+pub fn keep_output(root: str, cmd: str, code: Option<i32>, out: str) -> u64 needs { std.sys.Fs } fails { Error } {
+    let outdir = P(root, ["out"])
+    let _ = try { std.sys.Fs.make_dir_all(outdir)? } catch {
+        std.sys.IoError { kind: k, path: p } => fail error_io(k, p, "cannot create output directory")
+    }
+    let highest: u64 = 0
+    match try std.sys.Fs.list(outdir) {
+        .Ok(entries) => {
+            for e in entries {
+                if std.text.ends_with(e.name, ".txt") {
+                    let stem = e.name[0..e.name.len() - 4]
+                    let num: u64 = std.num.parse_u64(stem) ?? 0
+                    if num > highest && num > 0 {
+                        highest = num
+                    }
+                }
+            }
+        }
+        .Err(_) => {}
+    }
+    let n: u64 = highest + 1
+    let body = ""
+    body.push("$ ")
+    body.push(cmd)
+    body.push("\n[exit ")
+    match code {
+        .Some(c) => body.push_i64(c.to_i64()),
+        .None => body.push("None"),
+    }
+    body.push("]\n")
+    let normalized = normal_newlines(out)
+    body.push(normalized)
+    loop (cur: u64 = n) {
+        let path: str = P(root, ["out", file_number(cur)])
+        let fd_res = try std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)
+        match fd_res {
+            .Ok(fd) => {
+                let w: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str(body))
+                match w {
+                    .Ok(_) => {}
+                    .Err(std.sys.IoError { kind: k, path: p }) => {
+                        std.sys.Fs.close_quiet(move fd)
+                        fail error_io(k, p, "cannot write output")
+                    }
+                }
+                let cl = try std.sys.Fs.close(move fd)
+                match cl {
+                    .Ok(_) => {}
+                    .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot close output"),
+                }
+                break cur
+            }
+            .Err(std.sys.IoError { kind: k, path: p }) => {
+                if k is .Exists {
+                    continue(cur + 1)
+                } else {
+                    fail error_io(k, p, "cannot create output")
+                }
+            }
+        }
+    }
+}
+
+priv fn file_number(n: u64) -> str {
+    let s = ""
+    s.push_u64(n)
+    s.push(".txt")
+    s
+}
+
+priv fn normal_newlines(s: str) -> str {
+    if !std.text.contains(s, "\r") {
+        return s.clone()
+    }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\r' && i + 1 < s.len() && s.byte(i + 1) == '\n' {
+            if i > start {
+                out.push(s[start..i])
+            }
+            out.push("\n")
+            i += 2
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..s.len()])
+    }
+    out
+}
+
+priv fn split_out_lines(out: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < out.len() {
+        let b = out.byte(i)
+        if b == '\n' || b == '\r' {
+            let line = ""
+            if i > start {
+                line.push(out[start..i])
+            }
+            lines.push(line)
+            if b == '\r' && i + 1 < out.len() && out.byte(i + 1) == '\n' {
+                i += 2
+            } else {
+                i += 1
+            }
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < out.len() {
+        let line = ""
+        line.push(out[start..out.len()])
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn truncate_chars(s: str, max_chars: u64) -> str {
+    let count: u64 = 0
+    let out = ""
+    for c in s.chars() {
+        if count >= max_chars {
+            break
+        }
+        out.push_scalar(c.to_u64().to_u32())
+        count += 1
+    }
+    out
+}
+
+priv fn is_word_char(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+}
+
+priv fn lower_ascii(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 'A' && c <= 'Z' {
+            out.push_scalar(c.to_u64().to_u32() + 32)
+        } else if c == 0x141 {
+            out.push_scalar(0x142)
+        } else if c == 0x104 {
+            out.push_scalar(0x105)
+        } else {
+            out.push_scalar(c.to_u64().to_u32())
+        }
+    }
+    out
+}
+
+priv fn noise_line(line: str) -> bool {
+    let low = lower_ascii(line)
+    let word = ""
+    let in_word: bool = false
+    for c in low.chars() {
+        if is_word_char(c.to_u64().to_u32()) {
+            word.push_scalar(c.to_u64().to_u32())
+            in_word = true
+        } else {
+            if in_word && noise_word(word) {
+                return true
+            }
+            word = ""
+            in_word = false
+        }
+    }
+    in_word && noise_word(word)
+}
+
+priv fn noise_word(w: str) -> bool {
+    let x = w
+    std.text.cmp(x, "error") == .Equal || std.text.cmp(x, "fail") == .Equal
+        || std.text.cmp(x, "failed") == .Equal || std.text.cmp(x, "failure") == .Equal
+        || std.text.cmp(x, "exception") == .Equal || std.text.cmp(x, "traceback") == .Equal
+        || std.text.cmp(x, "fatal") == .Equal || std.text.cmp(x, "panic") == .Equal
+        || std.text.cmp(x, "warning") == .Equal || std.text.starts_with(x, "assert")
+        || std.text.cmp(x, "błąd") == .Equal || std.text.cmp(x, "bład") == .Equal
+}
+
+pub fn digest_output(out: str, limit: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for raw in split_out_lines(out) {
+        let clean = std.text.trim_end(raw)
+        if !clean.is_empty() {
+            lines.push(truncate_chars(clean, 240))
+        }
+    }
+    if lines.len() <= limit {
+        return lines
+    }
+    let cand_end: u64 = lines.len() - 5
+    let tail_start: u64 = cand_end
+    let seen: Map<str, bool> = Map.new()
+    let hits_all: Vec<str> = []
+    for i in 0..cand_end {
+        let line = lines[i]
+        if noise_line(line) && !seen.contains_str(line) {
+            seen.insert(line.clone(), true)
+            hits_all.push(line.clone())
+        }
+    }
+    let max_hits: u64 = if limit > 6 { limit - 6 } else { 0 }
+    let hits_start: u64 = if hits_all.len() > max_hits { hits_all.len() - max_hits } else { 0 }
+    let hits: Vec<str> = []
+    for i in hits_start..hits_all.len() {
+        hits.push(hits_all[i].clone())
+    }
+    let result: Vec<str> = []
+    for h in hits {
+        result.push(h.clone())
+    }
+    let more_i: i64 = lines.len().to_i64() - result.len().to_i64() - 5
+    let dots = ""
+    dots.push("... ")
+    dots.push_i64(more_i)
+    dots.push(" more lines ...")
+    result.push(dots)
+    for i in tail_start..lines.len() {
+        result.push(lines[i].clone())
+    }
+    result
+}
+
+pub fn show_output(n: u64, out: str) needs { std.sys.Stdio } fails { Error } {
+    let text = ""
+    for x in digest_output(out, 12) {
+        text.push("  | ")
+        text.push(x)
+        text.push_byte('\n')
+    }
+    if split_out_lines(out).len() > 12 {
+        text.push("  full output: bones.py out ")
+        text.push_u64(n)
+        text.push(" --grep WORD   or   --lines 1-40\n")
+    }
+    match try std.sys.Stdio.write_out(std.bytes.of_str(text)) {
+        .Ok(_) => {}
+        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot write output"),
+    }
+}
+
+priv fn cmd_word(cmd: str) -> str {
+    let start: u64 = 0
+    while start < cmd.len() && is_space_byte(cmd.byte(start)) {
+        start += 1
+    }
+    if start >= cmd.len() {
+        return ""
+    }
+    if cmd.byte(start) == '"' {
+        let i: u64 = start + 1
+        while i < cmd.len() && cmd.byte(i) != '"' {
+            i += 1
+        }
+        let w = ""
+        if i > start + 1 {
+            w.push(cmd[start + 1..i])
+        }
+        return w
+    }
+    let end: u64 = start
+    while end < cmd.len() && !is_space_byte(cmd.byte(end)) {
+        end += 1
+    }
+    let w = ""
+    w.push(cmd[start..end])
+    w
+}
+
+priv fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 11 || b == 12
+}
+
+priv fn cmd_builtin(w: str) -> bool {
+    let lw = lower_ascii(w)
+    std.text.cmp(lw, "dir") == .Equal || std.text.cmp(lw, "type") == .Equal
+        || std.text.cmp(lw, "echo") == .Equal || std.text.cmp(lw, "if") == .Equal
+        || std.text.cmp(lw, "for") == .Equal || std.text.cmp(lw, "exit") == .Equal
+        || std.text.cmp(lw, "cd") == .Equal || std.text.cmp(lw, "copy") == .Equal
+        || std.text.cmp(lw, "del") == .Equal || std.text.cmp(lw, "set") == .Equal
+        || std.text.cmp(lw, "call") == .Equal || std.text.cmp(lw, "ver") == .Equal
+        || std.text.cmp(lw, "vol") == .Equal || std.text.cmp(lw, "findstr") == .Equal
+}
+
+priv fn existing_file(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => match st.kind {
+            .File => true,
+            .Symlink => true,
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn which_found(word: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if std.text.contains(word, "/") || std.text.contains(word, "\\") {
+        return existing_file(word)
+    }
+    let path_opt = std.sys.Env.var("PATH")
+    let path: str = match path_opt {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let ext_opt = std.sys.Env.var("PATHEXT")
+    let exts: str = match ext_opt {
+        .Some(v) => v,
+        .None => ".COM;.EXE;.BAT;.CMD",
+    }
+    let sep: str = if std.sys.host_is_windows() { ";" } else { ":" }
+    for dir in std.text.split(path, sep) {
+        if dir.is_empty() {
+            continue
+        }
+        let exact = join_host(dir, word)
+        if existing_file(exact) {
+            return true
+        }
+        for ext in std.text.split(exts, ";") {
+            if ext.is_empty() {
+                continue
+            }
+            let cand = ""
+            cand.push(word)
+            cand.push(ext)
+            if existing_file(join_host(dir, cand)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn program_missing(cmd: str, code: Option<i32>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    match code {
+        .None => false,
+        .Some(c) => {
+            if c == 126 || c == 127 || c == 9009 {
+                return true
+            }
+            if c == 0 || !std.sys.host_is_windows() {
+                return false
+            }
+            let word = cmd_word(cmd)
+            if word.is_empty() || cmd_builtin(word) {
+                return false
+            }
+            !which_found(word)
+        }
+    }
+}

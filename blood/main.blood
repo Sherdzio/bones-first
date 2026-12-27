@@ -1,0 +1,718 @@
+/// Complete Blood CLI entry point: port of bones.py's main and dispatch.
+namespace bones_first
+
+// --------------------------------------------------------------------- output helpers
+
+priv fn write_stdout_raw(text: str) -> bool needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(text.clone())) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn print_line(line: str) -> bool needs { std.sys.Stdio } {
+    let text = line.clone()
+    text.push_byte('\n')
+    write_stdout_raw(text)
+}
+
+priv fn print_lines(lines: [str]) -> bool needs { std.sys.Stdio } {
+    let text = ""
+    for l in lines {
+        text.push(l.clone())
+        text.push_byte('\n')
+    }
+    write_stdout_raw(text)
+}
+
+priv fn eprint_line(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line.clone())
+}
+
+priv fn eprint_block(text: str) needs { std.sys.Stdio } {
+    if text.is_empty() {
+        return
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            let line: str = if i > start {
+                text[start..i].clone()
+            } else {
+                "".clone()
+            }
+            eprint_line(line)
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() {
+        eprint_line(text[start..text.len()].clone())
+    }
+}
+
+priv fn eprint_lines(lines: [str]) needs { std.sys.Stdio } {
+    for l in lines {
+        eprint_line(l.clone())
+    }
+}
+
+// --------------------------------------------------------------------- user routing in copies
+
+priv fn split_path_parts(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let cur = ""
+    for c in path.chars() {
+        if c == '/' || c == '\\' {
+            if !cur.is_empty() {
+                parts.push(cur.clone())
+                cur = ""
+            }
+        } else {
+            std.text.push_scalar(mut cur, c)
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur)
+    }
+    parts
+}
+
+priv fn outer_task(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    if root.is_empty() {
+        return .None
+    }
+    let parts = split_path_parts(root.clone())
+    let n = parts.len()
+    if n <= 3 {
+        return .None
+    }
+    if std.text.cmp(parts[n - 3].clone(), ".bones") != .Equal
+        || std.text.cmp(parts[n - 2].clone(), "work") != .Equal {
+        return .None
+    }
+    let parent_parts: Vec<str> = []
+    for i in 0..(n - 3) {
+        parent_parts.push(parts[i].clone())
+    }
+    if parent_parts.is_empty() {
+        return .None
+    }
+    let parent = ""
+    let is_abs = std.text.starts_with(root.clone(), "/".clone()) || std.text.starts_with(root.clone(), "\\".clone())
+    if is_abs {
+        parent.push("/")
+    }
+    let sep = if std.text.contains(root.clone(), "\\") {
+        "\\".clone()
+    } else {
+        "/".clone()
+    }
+    for i in 0..parent_parts.len() {
+        if i > 0 {
+            parent.push(sep.clone())
+        }
+        parent.push(parent_parts[i].clone())
+    }
+    let logp = bones_first.io.P(parent.clone(), ["log.jsonl".clone()])
+    let found = match try std.sys.Fs.lstat(logp) {
+        .Ok(st) => match st.kind {
+            .File => true,
+            .Symlink => true,
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+    if !found {
+        return .None
+    }
+    .Some((parent, parts[n - 1].clone()))
+}
+
+pub fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    match outer_task(root.clone()) {
+        .Some(pair) => {
+            let m = bones_first.brief.me(pair.0.clone())
+            "${m} tell ${pair.1} blocked \"what was tried and what has to be decided\", then ${m} inbox ${pair.1} --wait 600; with the answer: ${nxt}"
+        },
+        .None => nxt.clone(),
+    }
+}
+
+// --------------------------------------------------------------------- error reporting
+
+priv fn report_error(root: str, e: bones_first.state.StateError) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    for p in e.problems.clone() {
+        if !print_line("PROBLEM: ${p}") {
+            return 0
+        }
+    }
+    let nxt = if e.user {
+        for_the_user(root.clone(), e.next.clone())
+    } else {
+        e.next.clone()
+    }
+    if !print_line("NEXT: ${nxt}") {
+        return 0
+    }
+    1
+}
+
+// --------------------------------------------------------------------- result dispatch
+
+priv fn process_core(root: str, result: bones_first.commands_core.CommandResult) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !print_lines(result.lines.clone()) {
+        return 0
+    }
+    eprint_lines(result.stderr_lines.clone())
+    match result.error.clone() {
+        .Some(e) => return report_error(root.clone(), e),
+        .None => {},
+    }
+    if result.then_status {
+        match try bones_first.commands_tasks.cmd_status(root.clone()) {
+            .Ok(out) => {
+                if !print_lines(out.lines.clone()) {
+                    return 0
+                }
+                eprint_lines(out.stderr_lines.clone())
+            },
+            .Err(e) => return report_error(root.clone(), e),
+        }
+    }
+    result.exit_code
+}
+
+priv fn process_task_output(root: str, out: bones_first.commands_tasks.CommandOutput) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !print_lines(out.lines.clone()) {
+        return 0
+    }
+    eprint_lines(out.stderr_lines.clone())
+    out.exit_code
+}
+
+priv fn process_lines(lines: [str]) -> i32 needs { std.sys.Stdio } {
+    if !print_lines(lines.clone()) {
+        return 0
+    }
+    0
+}
+
+// --------------------------------------------------------------------- ask integration
+
+priv fn latest_out_number(root: str) -> Option<u64> needs { std.sys.Fs } {
+    let dir = bones_first.io.P(root.clone(), ["out".clone()])
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let best: u64 = 0
+    let found = false
+    for e in entries {
+        if std.text.ends_with(e.name.clone(), ".txt") {
+            let stem = e.name[0..(e.name.len() - 4)].clone()
+            let n: u64 = std.num.parse_u64(stem.clone()) ?? 0
+            if n > 0 && (!found || n > best) {
+                best = n
+                found = true
+            }
+        }
+    }
+    if !found {
+        return .None
+    }
+    .Some(best)
+}
+
+priv fn raw_from_out_file(root: str, n: u64) -> Option<str> needs { std.sys.Fs } {
+    let path = bones_first.io.P(root.clone(), ["out", "${n}.txt".clone()])
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => b,
+        .Err(_) => return .None,
+    }
+    let text = match try std.text.from_utf8_slice(bytes) {
+        .Ok(t) => t.clone(),
+        .Err(_) => return .None,
+    }
+    // Stored file: "$ command\n[exit ...]\n" followed by raw output.
+    let idx = 0
+    let seen_header = false
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            if seen_header {
+                idx = i + 1
+                break
+            }
+            seen_header = true
+        }
+    }
+    if idx == 0 {
+        return .None
+    }
+    .Some(text[idx..text.len()].clone())
+}
+
+priv fn show_latest_output(root: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match latest_out_number(root.clone()) {
+        .Some(n) => match raw_from_out_file(root.clone(), n) {
+            .Some(raw) => {
+                match try bones_first.io.show_output(n, raw) {
+                    .Ok(_) => {},
+                    .Err(_) => {},
+                }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+}
+
+priv fn is_incomplete_review_next(next: str) -> bool {
+    std.text.contains(next.clone(), "submit it again")
+        || std.text.contains(next.clone(), "fix the verdict file")
+        || std.text.contains(next.clone(), "fix the review file")
+        || std.text.contains(next.clone(), "complete the diagnosis")
+}
+
+priv fn review_before(root: str) -> Option<(Vec<(str, str)>, u64)> needs { std.sys.Fs } {
+    let before = bones_first.io.manifest(root.clone(), [])
+    match try bones_first.io.load_log(root) {
+        .Ok(log) => .Some((before, log.len())),
+        .Err(_) => .None,
+    }
+}
+
+priv fn pairs_have(pairs: [(str, str)], key: str) -> bool {
+    for p in pairs {
+        if std.text.cmp(p.0.clone(), key.clone()) == .Equal {
+            return true
+        }
+    }
+    false
+}
+
+priv fn review_extra_line(root: str, before: [(str, str)], start: u64, name: str) -> Option<str> needs { std.sys.Fs } {
+    let after = bones_first.io.manifest(root.clone(), [])
+    let log = match try bones_first.io.load_log(root) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+    let merged: std.Set<str> = std.Set.new()
+    if start < log.len() {
+        for i in start..log.len() {
+            let ev = log[i].clone()
+            let typ: str = match bones_first.contract.field(ev.clone(), "type") {
+                .Some(tv) => bones_first.contract.as_str(tv) ?? "",
+                .None => "",
+            }
+            if std.text.cmp(typ, "task_done") == .Equal {
+                let data = bones_first.contract.field(ev, "data") ?? .Null
+                let files_v = bones_first.contract.field(data, "files") ?? .Null
+                match bones_first.contract.list_items(files_v) {
+                    .Some(items) => {
+                        for x in items {
+                            match bones_first.contract.as_str(x) {
+                                .Some(f) => {
+                                    let _ = merged.insert(f)
+                                },
+                                .None => {},
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        }
+    }
+    let changed = bones_first.io.changed(before.clone(), after)
+    let extra: Vec<str> = []
+    for f in changed {
+        if !merged.contains_str(f.clone()) && !pairs_have(before.clone(), f.clone()) {
+            extra.push(f.clone())
+        }
+    }
+    if extra.is_empty() {
+        return .None
+    }
+    let lim: u64 = if extra.len() < 12 { extra.len() } else { 12 }
+    let joined = ""
+    for i in 0..lim {
+        if i > 0 {
+            joined.push(", ")
+        }
+        joined.push(extra[i].clone())
+    }
+    .Some("New in the project since then: ${joined}. If ${name} left it behind, delete it when the review is in")
+}
+
+priv fn error_not_answered(e: bones_first.state.StateError, name: str) -> bool {
+    for p in e.problems.clone() {
+        if std.text.contains(p.clone(), "${name} did not answer (") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn error_no_json(e: bones_first.state.StateError) -> bool {
+    for p in e.problems.clone() {
+        if std.text.contains(p.clone(), "the answer has no JSON") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn error_only_look(e: bones_first.state.StateError) -> bool {
+    for p in e.problems.clone() {
+        if std.text.contains(p.clone(), "although it only had to look") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn error_shows_output(e: bones_first.state.StateError, name: str) -> bool {
+    error_not_answered(e.clone(), name) || error_no_json(e)
+}
+
+priv fn ask_submit(root: str, role: str, path: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let opts = bones_first.cli.FileOptions { file: path.clone() }
+    if std.text.cmp(role.clone(), "critic") == .Equal {
+        return bones_first.commands_core.cmd_critic(root.clone(), opts)
+    }
+    if std.text.cmp(role.clone(), "verifier") == .Equal {
+        return bones_first.commands_core.cmd_verdict(root.clone(), opts)
+    }
+    if std.text.cmp(role.clone(), "diagnose") == .Equal {
+        return bones_first.commands_core.cmd_diagnose(root.clone(), opts)
+    }
+    bones_first.commands_core.cmd_critic(root, opts)
+}
+
+priv fn wrap_ask_error(root: str, role: str, path: str, result: bones_first.commands_core.CommandResult) -> bones_first.commands_core.CommandResult {
+    let _ = root
+    match result.error.clone() {
+        .Some(e) => if is_incomplete_review_next(e.next.clone()) {
+            let wrapped = bones_first.state.StateError {
+                problems: e.problems.clone(),
+                next: "bones.py ask ${role} again: the answer was incomplete (it is in ${path})",
+                user: false,
+            }
+            bones_first.commands_core.CommandResult {
+                lines: result.lines.clone(),
+                stderr_lines: result.stderr_lines.clone(),
+                then_status: result.then_status,
+                exit_code: result.exit_code,
+                error: .Some(wrapped),
+            }
+        } else {
+            result.clone()
+        },
+        .None => result.clone(),
+    }
+}
+
+priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let role = opts.role.clone()
+    let ask_opts = bones_first.brief.AskOptions {
+        role: role.clone(),
+        layer: opts.layer.clone(),
+        only: opts.only.clone(),
+        say: opts.say.clone(),
+        timeout: opts.timeout,
+    }
+    let name_opt: Option<str> = match try bones_first.brief.role_config(role.clone()) {
+        .Ok(cfg) => .Some(cfg.name.clone()),
+        .Err(_) => .None,
+    }
+    let is_worker = std.text.cmp(role.clone(), "worker") == .Equal
+    let out_before: Option<u64> = if root.is_empty() {
+        .None
+    } else {
+        latest_out_number(root.clone())
+    }
+    let before_opt: Option<(Vec<(str, str)>, u64)> = if is_worker || root.is_empty() {
+        .None
+    } else {
+        review_before(root.clone())
+    }
+    match try bones_first.brief.cmd_ask(root.clone(), ask_opts) {
+        .Ok(res) => {
+            if is_worker {
+                // Asking line, the stored output preview, then the changed/next lines.
+                if !res.lines.is_empty() {
+                    if !print_line(res.lines[0].clone()) {
+                        return 0
+                    }
+                }
+                let mid_end = if res.lines.len() > 1 { res.lines.len() - 1 } else { 1 }
+                let i: u64 = 1
+                while i < mid_end {
+                    if !print_line(res.lines[i].clone()) {
+                        return 0
+                    }
+                    i += 1
+                }
+                match try bones_first.io.show_output(res.output_no, res.output.clone()) {
+                    .Ok(_) => {},
+                    .Err(_) => {},
+                }
+                let j = mid_end
+                while j < res.lines.len() {
+                    if !print_line(res.lines[j].clone()) {
+                        return 0
+                    }
+                    j += 1
+                }
+                if !res.next.is_empty() {
+                    if !print_line(res.next.clone()) {
+                        return 0
+                    }
+                }
+                return 0
+            }
+            if !print_lines(res.lines.clone()) {
+                return 0
+            }
+            let path = res.reply_path ?? "".clone()
+            let submission = ask_submit(root.clone(), role.clone(), path.clone())
+            let wrapped = wrap_ask_error(root.clone(), role, path, submission)
+            process_core(root, wrapped)
+        },
+        .Err(e) => {
+            match name_opt.clone() {
+                .Some(nm) => {
+                    let out_after = latest_out_number(root.clone())
+                    let new_out_seen = match out_after {
+                        .Some(a) => match out_before {
+                            .Some(b) => a > b,
+                            .None => true,
+                        },
+                        .None => false,
+                    }
+                    let not_answered = error_not_answered(e.clone(), nm.clone())
+                    let no_json = error_no_json(e.clone())
+                    let only_look = error_only_look(e.clone())
+                    let command_error = std.text.starts_with(e.next.clone(), "fix the command in ")
+                        || std.text.cmp(e.next.clone(), "check .bones/out") == .Equal
+                    if new_out_seen || not_answered || no_json || only_look || command_error {
+                        if !print_line("Asking ${nm} (${role}) ...") {
+                            return 0
+                        }
+                        if !is_worker && !not_answered {
+                            match before_opt {
+                                .Some(pair) => match review_extra_line(root.clone(), pair.0, pair.1, nm.clone()) {
+                                    .Some(extra_line) => if !print_line(extra_line) {
+                                        return 0
+                                    },
+                                    .None => {},
+                                },
+                                .None => {},
+                            }
+                        }
+                        if error_shows_output(e.clone(), nm.clone()) {
+                            show_latest_output(root.clone())
+                        }
+                    }
+                },
+                .None => {},
+            }
+            report_error(root, e)
+        },
+    }
+}
+
+// --------------------------------------------------------------------- command dispatch
+
+priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let _ = root_arg
+    match inv {
+        .Init(opts) => process_core(root.clone(), bones_first.commands_core.cmd_init(root_arg.clone(), opts)),
+        .Status => match try bones_first.commands_tasks.cmd_status(root.clone()) {
+            .Ok(out) => process_task_output(root, out),
+            .Err(e) => report_error(root, e),
+        },
+        .Brief(opts) => {
+            match try bones_first.brief.cmd_brief(root.clone(), opts.role.clone(), opts.layer.clone(), opts.id.clone(), opts.only.clone()) {
+                .Ok(body) => {
+                    let _ = write_stdout_raw("${body}\n".clone())
+                    0
+                },
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Roles(opts) => {
+            let bopts = bones_first.brief.RolesOptions {
+                set_values: opts.set_values.clone(),
+                context: opts.context.clone(),
+                skip: opts.skip.clone(),
+                quote: opts.quote.clone(),
+                test_flag: opts.test_flag,
+                timeout: opts.timeout,
+            }
+            match try bones_first.brief.cmd_roles(root.clone(), bopts) {
+                .Ok(outcome) => {
+                    if !print_lines(outcome.lines.clone()) {
+                        return 0
+                    }
+                    match outcome.error.clone() {
+                        .Some(e) => report_error(root, e),
+                        .None => 0,
+                    }
+                },
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Ask(opts) => dispatch_ask(root, opts),
+        .Tasks => match try bones_first.commands_tasks.cmd_tasks(root.clone()) {
+            .Ok(out) => process_task_output(root, out),
+            .Err(e) => report_error(root, e),
+        },
+        .Task(opts) => match try bones_first.commands_tasks.cmd_task(root.clone(), opts) {
+            .Ok(out) => process_task_output(root, out),
+            .Err(e) => report_error(root, e),
+        },
+        .Spawn(opts) => match try bones_first.commands_tasks.cmd_spawn(root.clone(), opts) {
+            .Ok(out) => process_task_output(root, out),
+            .Err(e) => report_error(root, e),
+        },
+        .Tell(opts) => {
+            let bopts = bones_first.brief.TellOptions {
+                sender: opts.sender.clone(),
+                message_type: opts.message_type.clone(),
+                text: opts.text.clone(),
+                to: opts.to.clone(),
+            }
+            match try bones_first.brief.cmd_tell(root.clone(), bopts) {
+                .Ok(lines) => process_lines(lines),
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Inbox(opts) => {
+            let bopts = bones_first.brief.InboxOptions { who: opts.who.clone(), wait: opts.wait }
+            match try bones_first.brief.cmd_inbox(root.clone(), bopts) {
+                .Ok(lines) => process_lines(lines),
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Wait(opts) => {
+            let bopts = bones_first.brief.WaitOptions { seconds: opts.seconds }
+            match try bones_first.brief.cmd_wait(root.clone(), bopts) {
+                .Ok(lines) => process_lines(lines),
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Reply(opts) => {
+            let bopts = bones_first.brief.ReplyOptions { n: opts.n.clone(), who: opts.who.clone(), text: opts.text.clone() }
+            match try bones_first.brief.cmd_reply(root.clone(), bopts) {
+                .Ok(lines) => process_lines(lines),
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Critic(opts) => process_core(root.clone(), bones_first.commands_core.cmd_critic(root.clone(), opts)),
+        .Lock => process_core(root.clone(), bones_first.commands_core.cmd_lock(root.clone())),
+        .Amend(opts) => process_core(root.clone(), bones_first.commands_core.cmd_amend(root.clone(), opts)),
+        .Check(opts) => process_core(root.clone(), bones_first.commands_core.cmd_check(root.clone(), opts)),
+        .Verdict(opts) => process_core(root.clone(), bones_first.commands_core.cmd_verdict(root.clone(), opts)),
+        .Diagnose(opts) => process_core(root.clone(), bones_first.commands_core.cmd_diagnose(root.clone(), opts)),
+        .Run(opts) => process_core(root.clone(), bones_first.commands_core.cmd_run(root.clone(), opts)),
+        .Out(opts) => process_core(root.clone(), bones_first.commands_core.cmd_out(root.clone(), opts)),
+        .Reopen(opts) => process_core(root.clone(), bones_first.commands_core.cmd_reopen(root.clone(), opts)),
+        .Decide(opts) => process_core(root.clone(), bones_first.commands_core.cmd_decide(root.clone(), opts)),
+        .Note(opts) => process_core(root.clone(), bones_first.commands_core.cmd_note(root.clone(), opts)),
+        .Alone(opts) => process_core(root.clone(), bones_first.commands_core.cmd_alone(root.clone(), opts)),
+        .Pause(opts) => process_core(root.clone(), bones_first.commands_core.cmd_pause(root.clone(), opts)),
+        .Claims(opts) => process_core(root.clone(), bones_first.commands_core.cmd_claims(root.clone(), opts)),
+        .Cover(opts) => process_core(root.clone(), bones_first.commands_core.cmd_cover(root.clone(), opts)),
+        .Finish => process_core(root.clone(), bones_first.commands_core.cmd_finish(root.clone())),
+        .Report => {
+            match try bones_first.brief.cmd_report(root.clone()) {
+                .Ok(path) => {
+                    let _ = print_line(path.clone())
+                    0
+                },
+                .Err(e) => report_error(root, e),
+            }
+        },
+        .Gate(opts) => process_core(root.clone(), bones_first.commands_core.cmd_gate(root.clone(), opts)),
+        .HookStop => process_core(root.clone(), bones_first.commands_core.cmd_hook_stop(root.clone())),
+        .Archive(opts) => process_core(root.clone(), bones_first.commands_core.cmd_archive(root.clone(), opts)),
+        .Help(_) => 0,
+        .Version => 0,
+    }
+}
+
+/// Run the CLI with arguments after the program name.
+pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let parsed = match bones_first.cli.parse(argv) {
+        .Ok(p) => p,
+        .Err(e) => {
+            eprint_block(e.diagnostic.clone())
+            return e.exit_code
+        },
+    }
+    // Help and version exit during argument parsing in Python argparse.
+    match parsed.invocation.clone() {
+        .Help(target) => {
+            let text = match target {
+                .Some(c) => bones_first.cli.help_for(c),
+                .None => bones_first.cli.help_text(),
+            }
+            let _ = write_stdout_raw(text)
+            return 0
+        },
+        .Version => {
+            let _ = write_stdout_raw(bones_first.cli.version_text())
+            return 0
+        },
+        _ => {},
+    }
+    let cmd_name = bones_first.cli.ParsedCommand.command_name(parsed.clone())
+    let is_init = std.text.cmp(cmd_name.clone(), "init") == .Equal
+    let root_arg = parsed.root.clone()
+    let root: str = if is_init {
+        "".clone()
+    } else {
+        let start: str = match root_arg.clone() {
+            .Some(r) => r,
+            .None => "".clone(),
+        }
+        match bones_first.io.find_root(start) {
+            .Some(r) => r,
+            .None => "".clone(),
+        }
+    }
+    let dry = match parsed.clone().dry() {
+        .Some(v) => v,
+        .None => false,
+    }
+    let do_op = match parsed.clone().do() {
+        .Some(v) => v,
+        .None => "".clone(),
+    }
+    let ids_opt = parsed.clone().ids()
+    let ids: Vec<str> = match ids_opt {
+        .Some(v) => v,
+        .None => [],
+    }
+    match try bones_first.brief.only_the_lead(root.clone(), cmd_name.clone(), dry, do_op, ids) {
+        .Ok(_) => {},
+        .Err(e) => return report_error(root.clone(), e),
+    }
+    dispatch(root_arg, root, parsed.invocation)
+}
+
+/// Program entry point: `std.os.args()` starts at the first argument (no argv[0]).
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let code = run(args)
+        if code < 0 || code > 255 {
+            1
+        } else {
+            code.to_u8()
+        }
+    }
+}

@@ -108,7 +108,7 @@ Before the first task the agent asks you who plays which role: which model, from
 
 ## Files
 
-[SKILL.md](SKILL.md) is what the agent reads. [blood/](blood/) is the native Blood gatekeeper (445 Blood tests; `blood check` and `blood test`). The original Python reference in [scripts/](scripts/), [tests/](tests/) and [bench/](bench/) remains as oracle until removal; it is not yet proven at full conformance with the Blood port. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) is the legacy benchmark harness used to compare it with a single agent on 24 real issues.
+[SKILL.md](SKILL.md) is what the agent reads. [blood/](blood/) is the native Blood gatekeeper (454 Blood tests; `blood check` and `blood test`). The original Python reference in [scripts/](scripts/), [tests/](tests/) and [bench/](bench/) remains as oracle until removal; it is not yet proven at full conformance with the Blood port. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) is the legacy benchmark harness used to compare it with a single agent on 24 real issues.
 
 ```bash
 cd blood

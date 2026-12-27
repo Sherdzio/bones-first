@@ -44,7 +44,7 @@ Models know what good work looks like and still skip steps, polish too early, ru
 
 | Part | State |
 |---|---|
-| Blood package, references, adapters | Native Blood port in `blood/` with 445 Blood tests (`blood check`, `blood test`; CI builds and tests it on Linux). The Python reference in `scripts/`, `tests/` and `bench/` remains the oracle until removal; full conformance of the port has not yet been shown |
+| Blood package, references, adapters | Native Blood port in `blood/` with 454 Blood tests (`blood check`, `blood test`; CI builds and tests it on Linux). The Python reference in `scripts/`, `tests/` and `bench/` remains the oracle until removal; full conformance of the port has not yet been shown |
 | Reviews | Two critics on 2.0, four rounds on 2.1. Then four critics and a newcomer worked through this file, the benchmark kit and the last changes of the script; what they found is repaired in 2.2.0. After those repairs **no further critic** has looked, and the last one still found a blocking fault. A random walker, with which the third one found his, is now part of the tests |
 | Behaviour with real models | Tried with Claude models only. A full run succeeded on a code search. Three large runs were stopped by the user before they were finished |
 | **Proof that it helps** | **Missing.** Not one comparison shows yet that one agent with this skill beats the same agent without it. This is the most important open point |
@@ -66,7 +66,7 @@ blood check
 blood test
 ```
 
-On Windows build with `-o bones.exe` instead of `-o bones`. The native package is in `blood/`; `blood check` checks it and `blood test` runs the 445 Blood tests. The original Python reference oracle, kept until removal, is separate:
+On Windows build with `-o bones.exe` instead of `-o bones`. The native package is in `blood/`; `blood check` checks it and `blood test` runs the 454 Blood tests. The original Python reference oracle, kept until removal, is separate:
 
 ```bash
 cd REPO
@@ -223,7 +223,7 @@ references/                  contract, split, order, request, models, structure,
 blood/package.blood          native Blood package manifest (entry bones_first.main)
 blood/main.blood             CLI entry and command dispatch
 blood/*.blood                the native gatekeeper modules: contract, state, io, checks, evidence, brief, commands_core,
-                             commands_tasks, tasks, taskgraph, textmerge, cli; blood/*_tests.blood holds the 445 Blood tests
+                             commands_tasks, tasks, taskgraph, textmerge, cli; blood/*_tests.blood holds the 454 Blood tests
 adapters/                    stop hook and sub-agent files for one harness, git pre-push, CI, text for AGENTS.md
 scripts/, tests/, bench/     legacy Python reference oracle, kept until removal (254 tests, walker, benchmark kit)
 ```
@@ -391,7 +391,7 @@ Each of these happened. The first column is what to try against any change of yo
 
 ### 8.1 Tests of the script
 
-Current native Blood suite: 445 tests in `blood/*_tests.blood`, run by `blood test`; `blood check` checks the package and CI builds and tests it on Linux (`.github/workflows/test.yml`). Full conformance of the Blood port against the legacy Python oracle has not yet been shown.
+Current native Blood suite: 454 tests in `blood/*_tests.blood`, run by `blood test`; `blood check` checks the package and CI builds and tests it on Linux (`.github/workflows/test.yml`). Full conformance of the Blood port against the legacy Python oracle has not yet been shown.
 
 Legacy Python oracle (kept until removal, 254 tests in `tests/`, originally run on every push to `main` and every pull request on 3 systems × 2 Python versions): they play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the legacy gatekeeper one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of the gatekeeper, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
 

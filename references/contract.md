@@ -13,12 +13,12 @@
 | `allow_self_review` | `true` only if the user agrees to go without an independent critic and verifier. The report says so |
 | `ignore` | Generated files that do not count as changes: `dist/**` |
 | `read_fully` | Files that must be read line by line; they count in full when the size of a task is estimated |
-| `skip_topics` | Topics to leave out unless the user asks. `init` fills it from `bones.py roles --skip` |
+| `skip_topics` | Topics to leave out unless the user asks. `init` fills it from `bones roles --skip` |
 | `max_unverified_share` | How many claims may stay unverified, 0 to 1. Default 0.2, and all of them are listed in the report |
 | `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "...", "blocking": false}` |
 | `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria`, and `tasks` if the work is cut: [split.md](split.md) |
 | `why_no_split` | Needed when a layer after the first has no tasks: which one, and why one agent has to do all of it |
-| `context_limit` | Tokens one agent may need. Only lower than what the user allows (100000, or his own number: `bones.py roles --context N --quote "his words"`), never higher |
+| `context_limit` | Tokens one agent may need. Only lower than what the user allows (100000, or his own number: `bones roles --context N --quote "his words"`), never higher |
 | `max_parallel` | Tasks at the same time, default 32. Changing it after the lock needs a new review |
 
 The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
@@ -83,7 +83,7 @@ Areas: `dependents` (who relies on it), `dependencies` (what it relies on), `nam
 
 ## `.bones/claims.json`
 
-The facts the lead uses. Tasks hand in their own with `bones.py claims --from T1 --add FILE`; `status` and the brief say when. The verifier compares claims with their sources.
+The facts the lead uses. Tasks hand in their own with `bones claims --from T1 --add FILE`; `status` and the brief say when. The verifier compares claims with their sources.
 
 ```json
 {"claims": [
@@ -98,7 +98,7 @@ A second research round must bring at least one new source.
 ## `.bones/coverage.json`
 
 ```json
-{"notes.txt": {"hash": "from: bones.py cover --hashes", "parts": [{"lines": "1-40", "note": "what these lines say"}]}}
+{"notes.txt": {"hash": "from: bones cover --hashes", "parts": [{"lines": "1-40", "note": "what these lines say"}]}}
 ```
 
 At most 80 lines per part, a different note for each, no gaps.

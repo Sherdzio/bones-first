@@ -1,7 +1,7 @@
 namespace bones_first.commands_core
 
-pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
-pub const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
+pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
+pub const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
 
 @derive(Eq)
 pub struct CommandResult {
@@ -641,7 +641,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
         .Err(_) => raw_root.clone(),
     }
     if path_is_file(bones_first.io.P(root, ["log.jsonl"])) {
-        fail st_one("a task is already open here", "bones.py status, or bones.py archive to put it away")
+        fail st_one("a task is already open here", "bones status, or bones archive to put it away")
     }
     let small: bool = std.text.cmp(opts.size.clone(), "small") == .Equal
     let request_opt: Option<str> = opts.request.clone()
@@ -662,7 +662,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
                 }
             }
         }
-        lines.push("Roles: ${join_chars(chosen_names, ", ")}. Tell the user; to change one: bones.py roles --set ROLE NAME [COMMAND]")
+        lines.push("Roles: ${join_chars(chosen_names, ", ")}. Tell the user; to change one: bones roles --set ROLE NAME [COMMAND]")
         let request = ""
         let mut_from_file: bool = false
         if opts.request_file is .Some(rf) {
@@ -676,7 +676,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
                         } else {
                             "cannot read the request: ${k.message()}: ${p}"
                         }
-                        fail st_one(msg, "bones.py init --request-file FILE")
+                        fail st_one(msg, "bones init --request-file FILE")
                     }
                 }
                 match try std.text.from_utf8_slice(bytes) {
@@ -684,7 +684,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
                         let body: str = if t.starts_with("\u{feff}") { t[3..].clone() } else { t.clone() }
                         request = body
                     }
-                    .Err(_) => fail st_one("cannot read the request: invalid UTF-8", "bones.py init --request-file FILE"),
+                    .Err(_) => fail st_one("cannot read the request: invalid UTF-8", "bones init --request-file FILE"),
                 }
             }
         }
@@ -697,7 +697,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
             }
         }
         if !bones_first.contract.text(.Str(use_req.clone()), 5) {
-            fail st_one("the user's request is missing", "bones.py init --request \"the user's own words, complete and unchanged\" (or --request-file FILE)")
+            fail st_one("the user's request is missing", "bones init --request \"the user's own words, complete and unchanged\" (or --request-file FILE)")
         }
         request_opt = .Some(use_req)
     }
@@ -799,7 +799,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
         lines.push("The request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.")
     }
     lines.push("Replace every TODO. Drop layers you do not need, keep the order from big picture to detail.")
-    lines.push("NEXT: fill in .bones/contract.json, then bones.py status")
+    lines.push("NEXT: fill in .bones/contract.json, then bones status")
 }
 
 pub fn cmd_init(root_arg: Option<str>, opts: bones_first.cli.InitOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -847,7 +847,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     let s = loaded.0
     let c = loaded.1
     if s.locked is .Some(_) {
-        fail st_one("the contract is already locked", "bones.py status")
+        fail st_one("the contract is already locked", "bones status")
     }
     if s.critic_stalled {
         let msg = "the contract has failed critic review "
@@ -862,7 +862,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     }
     let r = read_json_cmd(opts.file.clone(), "critic review")?
     if !std.json.Value.is_object(r) {
-        fail st_one("review must be a JSON object", "bones.py brief critic")
+        fail st_one("review must be a JSON object", "bones brief critic")
     }
     let dg = bones_first.io.digest(c.clone())
     let e: Vec<str> = []
@@ -1080,15 +1080,13 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
         } else if n < bones_first.state.MAX_ROUNDS * bones_first.state.MAX_ANALYSES {
             "patching does not settle it: rethink the first layer (outcome, limits, assumptions), then review again".clone()
         } else {
-            "show the findings to the user, then bones.py decide --choice retry|stop --quote \"their words\"".clone()
+            "show the findings to the user, then bones decide --choice retry|stop --quote \"their words\"".clone()
         }
-        let msg = "open"
         let open_msg = "${open_fs.len()} serious finding(s) are open (review round ${n})"
-        let _ = msg
         fail state_error([open_msg], nxt, n >= bones_first.state.MAX_ROUNDS * bones_first.state.MAX_ANALYSES)
     }
     lines.push("Review accepted.".clone())
-    lines.push("NEXT: bones.py lock".clone())
+    lines.push("NEXT: bones lock".clone())
 }
 
 pub fn cmd_critic(root: str, opts: bones_first.cli.FileOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -1105,14 +1103,14 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     let s = loaded.0
     let c = loaded.1
     if s.stopped is .Some(_) {
-        fail st_one("the user stopped this task", "bones.py archive")
+        fail st_one("the user stopped this task", "bones archive")
     }
     if s.critic_stalled {
         let next = bones_first.state.stuck(s.clone()) ?? ""
         fail state_error(["the contract is blocked by the critic loop: the user has to decide".clone()], next, true)
     }
     if s.locked is .Some(_) {
-        fail st_one("already locked", "bones.py status")
+        fail st_one("already locked", "bones status")
     }
     let e0 = critic_problems_and_size(root.clone(), c.clone(), s.request ?? "")
     if !e0.is_empty() {
@@ -1339,7 +1337,7 @@ priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines:
         fail st_one("the contract is not locked, just edit it", next)
     }
     if s.escalated is .Some(_) || s.stopped is .Some(_) {
-        let next = bones_first.state.stuck(s.clone()) ?? "bones.py archive".clone()
+        let next = bones_first.state.stuck(s.clone()) ?? "bones archive".clone()
         fail state_error(["the decision belongs to the user first".clone()], next, true)
     }
     let man = manifest_map(root.clone(), [])
@@ -1367,7 +1365,7 @@ priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines:
     }
     let reason_trim = std.text.trim(opts.reason.clone())
     if std.text.char_count(reason_trim) < 15 {
-        fail st_one("say why the contract has to change", "bones.py amend --reason \"...\"")
+        fail st_one("say why the contract has to change", "bones amend --reason \"...\"")
     }
     let rec = std.json.object()
     rec.push("reason", .Str(opts.reason.clone()))
@@ -1398,7 +1396,7 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
     let cur_opt = bones_first.state.current(s.clone())
     let cur: str = match cur_opt {
         .Some(v) => v.clone(),
-        .None => fail st_one("all layers are closed", "bones.py finish"),
+        .None => fail st_one("all layers are closed", "bones finish"),
     }
     let name: str = match bones_first.checks.layer_of(c.clone(), cur.clone()) {
         .Some(x) => fstr_or(x, "name", ""),
@@ -1437,9 +1435,9 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
                 problems.push(m.clone())
             }
             let next: str = if !left.is_empty() {
-                "bones.py tasks".clone()
+                "bones tasks".clone()
             } else {
-                "bones.py reply N lead \"...\"".clone()
+                "bones reply N lead \"...\"".clone()
             }
             fail state_error(problems, next, false)
         }
@@ -1468,13 +1466,13 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
         lines.push("Rehearsal only: nothing was recorded.".clone())
         if !ev.broken.is_empty() || !g.is_empty() {
             let count = ev.broken.len() + g.len()
-            fail st_one("${count} problem(s)", "fix them, then bones.py check")
+            fail st_one("${count} problem(s)", "fix them, then bones check")
         }
         if !ev.need.is_empty() {
             let next = bones_first.state.via_for(s.clone(), "verifier")
             lines.push("NEXT: ${next}")
         } else {
-            lines.push("NEXT: bones.py check".clone())
+            lines.push("NEXT: bones check".clone())
         }
         return
     }
@@ -1547,7 +1545,7 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
         let left: u64 = if used >= bones_first.state.MAX_ROUNDS { 0 } else { bones_first.state.MAX_ROUNDS - used }
         for r in ev.results.clone() {
             if !r.ok && !r.tail.is_empty() {
-                lines.push("  ${r.criterion} printed (full: bones.py out ${r.out}):")
+                lines.push("  ${r.criterion} printed (full: bones out ${r.out}):")
                 let parts = split_lf(r.tail.clone())
                 for part in parts {
                     lines.push("  | ${part}")
@@ -1995,7 +1993,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     }
     lines.push("Verdict accepted for ${lid}.")
     let next_cmd: str = if cur_opt is .Some(_) { "check".clone() } else { "finish".clone() }
-    lines.push("NEXT: bones.py ${next_cmd}")
+    lines.push("NEXT: bones ${next_cmd}")
 }
 
 pub fn submit_verdict(root: str, r: std.json.Value) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -2013,7 +2011,7 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     let r = read_json_cmd(opts.file.clone(), "verdict")?
     if !std.json.Value.is_object(r.clone()) {
-        fail st_one("verdict must be a JSON object", "bones.py brief verifier")
+        fail st_one("verdict must be a JSON object", "bones brief verifier")
     }
     let owner: Map<str, str> = Map.new()
     for x in bones_first.state.layers_of(c.clone()) {
@@ -2106,7 +2104,7 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
         }
     }
     if bones_first.state.current(s.clone()) is .Some(_) {
-        fail st_one("layer \"all\" is for the end, when every layer is closed", "bones.py brief verifier")
+        fail st_one("layer \"all\" is for the end, when every layer is closed", "bones brief verifier")
     }
     let vsv = fget(r.clone(), "verdicts")
     let mut_vs_ok: bool = std.json.Value.is_array(vsv.clone())
@@ -2197,15 +2195,18 @@ pub fn cmd_verdict(root: str, opts: bones_first.cli.FileOptions) -> CommandResul
 
 priv enum ReNode {
     Empty
-    Lit { cp: u32 }
+    Lit { cp: u32, ci: bool }
     Any
-    Class { neg: bool, ranges: Vec<(u32, u32)> }
+    Class { neg: bool, ranges: Vec<(u32, u32)>, ci: bool }
     Start
     End
     WordB
     NotWordB
     Concat { items: Vec<ReItem> }
     Alt { branches: Vec<u64> }
+    Group { idx: u64, inner: u64 }
+    Look { inner: u64, neg: bool }
+    Backref { idx: u64, ci: bool }
 }
 
 priv struct ReItem {
@@ -2219,6 +2220,20 @@ priv struct ReParser {
     pos: u64
     nodes: Vec<ReNode>
     err: Option<str>
+    groups: u64
+    ci: bool
+}
+
+@derive(Copy, Eq)
+priv struct ReCap {
+    start: u64
+    end: u64
+    set: bool
+}
+
+priv struct ReState {
+    pos: u64
+    caps: Vec<ReCap>
 }
 
 priv fn re_push_node(mut p: ReParser, node: ReNode) -> u64 {
@@ -2243,6 +2258,107 @@ priv fn re_char_at(p: ReParser, at: u64) -> u32 {
 
 priv fn re_is_ascii_digit_cp(c: u32) -> bool {
     c >= 48 && c <= 57
+}
+
+priv fn re_hex_digit(c: u32) -> Option<u32> {
+    if c >= 48 && c <= 57 {
+        .Some(c - 48)
+    } else if c >= 65 && c <= 70 {
+        .Some(c - 55)
+    } else if c >= 97 && c <= 102 {
+        .Some(c - 87)
+    } else {
+        .None
+    }
+}
+
+priv fn re_bad_escape(mut p: ReParser, e: u32, start_pos: u64) {
+    let msg = "bad escape \\"
+    std.text.push_scalar(mut msg, e)
+    msg.push(" at position ")
+    msg.push_u64(start_pos)
+    re_fail(mut p, msg)
+}
+
+priv fn re_parse_hex_run(mut p: ReParser, e: u32, start_pos: u64, count: u64) -> Option<u32> {
+    if p.pos + count > p.pat.len() {
+        let msg = "incomplete escape \\"
+        std.text.push_scalar(mut msg, e)
+        msg.push(" at position ")
+        msg.push_u64(start_pos)
+        re_fail(mut p, msg)
+        return .None
+    }
+    let val: u32 = 0
+    for _ in 0..count {
+        match re_hex_digit(p.pat[p.pos]) {
+            .Some(h) => {
+                val = val * 16 + h
+                p.pos += 1
+            },
+            .None => {
+                re_bad_escape(mut p, e, start_pos)
+                return .None
+            },
+        }
+    }
+    if val > 1114111 {
+        re_bad_escape(mut p, e, start_pos)
+        return .None
+    }
+    .Some(val)
+}
+
+priv fn re_parse_escaped_scalar(mut p: ReParser, start_pos: u64, e: u32, in_class: bool) -> Option<u32> {
+    if e == 110 {
+        return .Some(10)
+    }
+    if e == 116 {
+        return .Some(9)
+    }
+    if e == 114 {
+        return .Some(13)
+    }
+    if e == 102 {
+        return .Some(12)
+    }
+    if e == 118 {
+        return .Some(11)
+    }
+    if e == 97 {
+        return .Some(7)
+    }
+    if in_class && e == 98 {
+        return .Some(8)
+    }
+    if e == 120 {
+        return re_parse_hex_run(mut p, e, start_pos, 2)
+    }
+    if e == 117 {
+        return re_parse_hex_run(mut p, e, start_pos, 4)
+    }
+    if e == 85 {
+        return re_parse_hex_run(mut p, e, start_pos, 8)
+    }
+    if e >= 48 && e <= 55 {
+        let val: u32 = e - 48
+        let mut_n: u64 = 1
+        while mut_n < 3 && p.pos < p.pat.len() && p.pat[p.pos] >= 48 && p.pat[p.pos] <= 55 {
+            let next_val: u32 = val * 8 + (p.pat[p.pos] - 48)
+            if next_val > 255 {
+                break
+            }
+            val = next_val
+            p.pos += 1
+            mut_n += 1
+        }
+        return .Some(val)
+    }
+    if (e >= 48 && e <= 57) || (e >= 65 && e <= 90) || (e >= 97 && e <= 122) {
+        re_bad_escape(mut p, e, start_pos)
+        return .None
+    }
+    .Some(e)
 }
 
 priv fn re_parse_alt(mut p: ReParser) -> u64 {
@@ -2389,6 +2505,114 @@ priv fn re_parse_seq(mut p: ReParser) -> u64 {
     re_push_node(mut p, .Concat { items: items })
 }
 
+priv fn re_parse_flags(mut p: ReParser, start_pos: u64) -> u64 {
+    let mut_ci: bool = p.ci
+    let mut_off: bool = false
+    let mut_ok: bool = true
+    while p.pos < p.pat.len() && p.pat[p.pos] != ')' && p.pat[p.pos] != ':' {
+        let f = p.pat[p.pos]
+        if f == '-' {
+            mut_off = true
+        } else if f == 'i' {
+            mut_ci = !mut_off
+        } else if !(f == 'a' || f == 'L' || f == 'm' || f == 's' || f == 'u' || f == 'x') {
+            mut_ok = false
+            break
+        }
+        p.pos += 1
+    }
+    if !mut_ok {
+        let msg = "unsupported group extension at position "
+        msg.push_u64(start_pos)
+        re_fail(mut p, msg)
+        return re_push_node(mut p, .Empty)
+    }
+    if p.pos >= p.pat.len() {
+        let msg = "missing ), unterminated subpattern at position "
+        msg.push_u64(start_pos)
+        re_fail(mut p, msg)
+        return re_push_node(mut p, .Empty)
+    }
+    if p.pat[p.pos] == ')' {
+        p.pos += 1
+        p.ci = mut_ci
+        return re_push_node(mut p, .Empty)
+    }
+    p.pos += 1
+    let saved: bool = p.ci
+    p.ci = mut_ci
+    let inner = re_parse_alt(mut p)
+    p.ci = saved
+    if p.err is .None {
+        if p.pos < p.pat.len() && p.pat[p.pos] == ')' {
+            p.pos += 1
+            return inner
+        }
+        let msg = "missing ), unterminated subpattern at position "
+        msg.push_u64(start_pos)
+        re_fail(mut p, msg)
+    }
+    inner
+}
+
+priv fn re_parse_group(mut p: ReParser) -> u64 {
+    let start_pos = p.pos
+    p.pos += 1
+    if p.pos < p.pat.len() && p.pat[p.pos] == '?' {
+        p.pos += 1
+        if p.pos >= p.pat.len() {
+            let msg = "missing ), unterminated subpattern at position "
+            msg.push_u64(start_pos)
+            re_fail(mut p, msg)
+            return re_push_node(mut p, .Empty)
+        }
+        let k = p.pat[p.pos]
+        if k == ':' {
+            p.pos += 1
+            let inner = re_parse_alt(mut p)
+            if p.err is .None {
+                if p.pos < p.pat.len() && p.pat[p.pos] == ')' {
+                    p.pos += 1
+                    return inner
+                }
+                let msg = "missing ), unterminated subpattern at position "
+                msg.push_u64(start_pos)
+                re_fail(mut p, msg)
+            }
+            return inner
+        }
+        if k == '=' || k == '!' {
+            let neg = k == '!'
+            p.pos += 1
+            let inner = re_parse_alt(mut p)
+            if p.err is .None {
+                if p.pos < p.pat.len() && p.pat[p.pos] == ')' {
+                    p.pos += 1
+                    return re_push_node(mut p, .Look { inner: inner, neg: neg })
+                }
+                let msg = "missing ), unterminated subpattern at position "
+                msg.push_u64(start_pos)
+                re_fail(mut p, msg)
+            }
+            return inner
+        }
+        return re_parse_flags(mut p, start_pos)
+    }
+    let idx = p.groups + 1
+    p.groups = idx
+    let inner = re_parse_alt(mut p)
+    if p.err is .None {
+        if p.pos < p.pat.len() && p.pat[p.pos] == ')' {
+            p.pos += 1
+            return re_push_node(mut p, .Group { idx: idx, inner: inner })
+        }
+        let msg = "missing ), unterminated subpattern at position "
+        msg.push_u64(start_pos)
+        re_fail(mut p, msg)
+    }
+    inner
+}
+
 priv fn re_parse_atom(mut p: ReParser) -> u64 {
     let c = p.pat[p.pos]
     if c == '*' || c == '+' || c == '?' {
@@ -2410,27 +2634,7 @@ priv fn re_parse_atom(mut p: ReParser) -> u64 {
         return re_push_node(mut p, .Any)
     }
     if c == '(' {
-        let start_pos = p.pos
-        p.pos += 1
-        if p.pos + 1 < p.pat.len() && p.pat[p.pos] == '?' && p.pat[p.pos + 1] == ':' {
-            p.pos += 2
-        } else if p.pos < p.pat.len() && p.pat[p.pos] == '?' {
-            let msg = "unsupported group extension at position "
-            msg.push_u64(start_pos)
-            re_fail(mut p, msg)
-            return re_push_node(mut p, .Empty)
-        }
-        let inner = re_parse_alt(mut p)
-        if p.err is .None {
-            if p.pos < p.pat.len() && p.pat[p.pos] == ')' {
-                p.pos += 1
-                return inner
-            }
-            let msg = "missing ), unterminated subpattern at position "
-            msg.push_u64(start_pos)
-            re_fail(mut p, msg)
-        }
-        return inner
+        return re_parse_group(mut p)
     }
     if c == '[' {
         return re_parse_class(mut p)
@@ -2439,12 +2643,14 @@ priv fn re_parse_atom(mut p: ReParser) -> u64 {
         return re_parse_escape(mut p)
     }
     p.pos += 1
-    re_push_node(mut p, .Lit { cp: c })
+    let ci = p.ci
+    re_push_node(mut p, .Lit { cp: c, ci: ci })
 }
 
 priv fn re_add_digits(mut ranges: Vec<(u32, u32)>) {
     ranges.push((48, 57))
 }
+
 priv fn re_add_word(mut ranges: Vec<(u32, u32)>) {
     ranges.push((48, 57))
     ranges.push((65, 90))
@@ -2452,9 +2658,33 @@ priv fn re_add_word(mut ranges: Vec<(u32, u32)>) {
     ranges.push((97, 122))
     ranges.push((128, 1114111))
 }
+
 priv fn re_add_space(mut ranges: Vec<(u32, u32)>) {
     ranges.push((9, 13))
     ranges.push((32, 32))
+}
+
+priv fn re_add_shorthand(mut ranges: Vec<(u32, u32)>, e: u32) {
+    if e == 100 {
+        re_add_digits(mut ranges)
+    } else if e == 68 {
+        ranges.push((0, 47))
+        ranges.push((58, 1114111))
+    } else if e == 119 {
+        re_add_word(mut ranges)
+    } else if e == 87 {
+        ranges.push((0, 47))
+        ranges.push((58, 64))
+        ranges.push((91, 94))
+        ranges.push((96, 96))
+        ranges.push((123, 127))
+    } else if e == 115 {
+        re_add_space(mut ranges)
+    } else if e == 83 {
+        ranges.push((0, 8))
+        ranges.push((14, 31))
+        ranges.push((33, 1114111))
+    }
 }
 
 priv fn re_parse_escape(mut p: ReParser) -> u64 {
@@ -2468,39 +2698,53 @@ priv fn re_parse_escape(mut p: ReParser) -> u64 {
     }
     let e = p.pat[p.pos]
     p.pos += 1
-    if e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S' {
+    if e == 100 || e == 68 || e == 119 || e == 87 || e == 115 || e == 83 {
         let ranges: Vec<(u32, u32)> = []
-        let neg: bool = e == 'D' || e == 'W' || e == 'S'
-        if e == 'd' || e == 'D' {
-            re_add_digits(mut ranges)
-        } else if e == 'w' || e == 'W' {
-            re_add_word(mut ranges)
-        } else {
-            re_add_space(mut ranges)
-        }
-        return re_push_node(mut p, .Class { neg: neg, ranges: ranges })
+        re_add_shorthand(mut ranges, e)
+        let neg: bool = false
+        let ci = p.ci
+        return re_push_node(mut p, .Class { neg: neg, ranges: ranges, ci: ci })
     }
-    if e == 'b' {
+    if e == 98 {
         return re_push_node(mut p, .WordB)
     }
-    if e == 'B' {
+    if e == 66 {
         return re_push_node(mut p, .NotWordB)
     }
-    if e == 'A' {
+    if e == 65 {
         return re_push_node(mut p, .Start)
     }
-    if e == 'Z' {
+    if e == 90 {
         return re_push_node(mut p, .End)
     }
-    if (e >= 48 && e <= 57) || (e >= 65 && e <= 90) || (e >= 97 && e <= 122) {
-        let msg = "bad escape \\"
-        msg.push_scalar(e)
-        msg.push(" at position ")
-        msg.push_u64(start_pos)
-        re_fail(mut p, msg)
-        return re_push_node(mut p, .Empty)
+    if e >= 49 && e <= 57 {
+        let mut_num: u64 = (e - 48).to_u64()
+        while p.pos < p.pat.len() && re_is_ascii_digit_cp(p.pat[p.pos]) {
+            let nd = p.pat[p.pos]
+            let cand = mut_num * 10 + (nd - 48).to_u64()
+            if cand <= p.groups {
+                mut_num = cand
+                p.pos += 1
+            } else {
+                break
+            }
+        }
+        if mut_num > p.groups {
+            let msg = "invalid group reference "
+            msg.push_u64(mut_num)
+            msg.push(" at position ")
+            msg.push_u64(start_pos)
+            re_fail(mut p, msg)
+            return re_push_node(mut p, .Empty)
+        }
+        let ci = p.ci
+        return re_push_node(mut p, .Backref { idx: mut_num, ci: ci })
     }
-    re_push_node(mut p, .Lit { cp: e })
+    let ci = p.ci
+    match re_parse_escaped_scalar(mut p, start_pos, e, false) {
+        .Some(cp) => re_push_node(mut p, .Lit { cp: cp, ci: ci }),
+        .None => re_push_node(mut p, .Empty),
+    }
 }
 
 priv fn re_parse_class(mut p: ReParser) -> u64 {
@@ -2517,7 +2761,8 @@ priv fn re_parse_class(mut p: ReParser) -> u64 {
         let c = p.pat[p.pos]
         if c == ']' && !mut_first {
             p.pos += 1
-            return re_push_node(mut p, .Class { neg: mut_neg, ranges: ranges })
+            let ci = p.ci
+            return re_push_node(mut p, .Class { neg: mut_neg, ranges: ranges, ci: ci })
         }
         mut_first = false
         let mut_one: u32 = c
@@ -2534,44 +2779,44 @@ priv fn re_parse_class(mut p: ReParser) -> u64 {
             }
             let e = p.pat[p.pos]
             p.pos += 1
-            if e == 'd' {
-                re_add_digits(mut ranges)
-                mut_first = true
+            if e == 100 || e == 68 || e == 119 || e == 87 || e == 115 || e == 83 {
+                re_add_shorthand(mut ranges, e)
+                mut_first = false
                 continue
-            } else if e == 'w' {
-                re_add_word(mut ranges)
-                mut_first = true
-                continue
-            } else if e == 's' {
-                re_add_space(mut ranges)
-                mut_first = true
-                continue
-            } else if (e >= 48 && e <= 57) || (e >= 65 && e <= 90) || (e >= 97 && e <= 122) {
-                let msg = "bad escape \\"
-                msg.push_scalar(e)
-                msg.push(" at position ")
-                msg.push_u64(esc_start)
-                re_fail(mut p, msg)
-                return re_push_node(mut p, .Empty)
             }
-            mut_one = e
+            match re_parse_escaped_scalar(mut p, esc_start, e, true) {
+                .Some(cp) => mut_one = cp,
+                .None => return re_push_node(mut p, .Empty),
+            }
         } else {
             p.pos += 1
         }
         if p.pos + 1 < p.pat.len() && p.pat[p.pos] == '-' && p.pat[p.pos + 1] != ']' {
             p.pos += 1
-            let mut_hi: u32 = p.pat[p.pos]
-            if mut_hi == '\\' {
+            let mut_hi: u32 = 0
+            if p.pat[p.pos] == '\\' {
+                let esc_start = p.pos
                 p.pos += 1
                 if p.pos >= p.pat.len() {
                     let msg = "bad escape (end of pattern) at position "
-                    msg.push_u64(p.pos - 1)
+                    msg.push_u64(esc_start)
                     re_fail(mut p, msg)
                     return re_push_node(mut p, .Empty)
                 }
-                mut_hi = p.pat[p.pos]
+                let he = p.pat[p.pos]
                 p.pos += 1
+                if he == 100 || he == 68 || he == 119 || he == 87 || he == 115 || he == 83 {
+                    let msg = "bad character range at position "
+                    msg.push_u64(start_pos)
+                    re_fail(mut p, msg)
+                    return re_push_node(mut p, .Empty)
+                }
+                match re_parse_escaped_scalar(mut p, esc_start, he, true) {
+                    .Some(cp) => mut_hi = cp,
+                    .None => return re_push_node(mut p, .Empty),
+                }
             } else {
+                mut_hi = p.pat[p.pos]
                 p.pos += 1
             }
             if mut_hi < mut_one {
@@ -2591,21 +2836,30 @@ priv fn re_parse_class(mut p: ReParser) -> u64 {
     re_push_node(mut p, .Empty)
 }
 
-
 priv fn re_lower_cp(c: u32) -> u32 {
-    if c >= 65 && c <= 90 {
-        c + 32
-    } else {
-        c
+    let s = std.text.lower(std.text.from_scalar(c))
+    for ch in s.chars() {
+        return ch.to_u64().to_u32()
     }
+    c
 }
 
 priv fn re_upper_cp(c: u32) -> u32 {
-    if c >= 97 && c <= 122 {
-        c - 32
-    } else {
-        c
+    let s = std.text.upper(std.text.from_scalar(c))
+    for ch in s.chars() {
+        return ch.to_u64().to_u32()
     }
+    c
+}
+
+priv fn re_cp_eq(a: u32, b: u32, ci: bool) -> bool {
+    if a == b {
+        return true
+    }
+    if !ci {
+        return false
+    }
+    re_lower_cp(a) == re_lower_cp(b) || re_upper_cp(a) == re_upper_cp(b)
 }
 
 priv fn re_is_word(c: u32) -> bool {
@@ -2627,218 +2881,230 @@ priv fn re_in_ranges(c: u32, ranges: [(u32, u32)]) -> bool {
 
 priv fn re_class_match(neg: bool, ranges: Vec<(u32, u32)>, c: u32, ci: bool) -> bool {
     let hit = re_in_ranges(c, ranges.clone())
-        || (ci && (re_in_ranges(re_lower_cp(c), ranges.clone()) || re_in_ranges(re_upper_cp(c), ranges)))
-    if neg { !hit } else { hit }
+        || (ci && (re_in_ranges(re_lower_cp(c), ranges.clone()) || re_in_ranges(re_upper_cp(c), ranges.clone())))
+    if neg {
+        !hit
+    } else {
+        hit
+    }
 }
 
-priv fn re_add_unique(mut xs: Vec<u64>, v: u64) {
-    for x in xs.clone() {
-        if x == v {
+priv fn re_state_same(a: ReState, b: ReState) -> bool {
+    if a.pos != b.pos || a.caps.len() != b.caps.len() {
+        return false
+    }
+    for i in 0..a.caps.len() {
+        let x = a.caps[i]
+        let y = b.caps[i]
+        if x.start != y.start || x.end != y.end || x.set != y.set {
+            return false
+        }
+    }
+    true
+}
+
+priv fn re_state_lists_same(a: Vec<ReState>, b: Vec<ReState>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for x in a.clone() {
+        let found: bool = false
+        for y in b.clone() {
+            if re_state_same(x.clone(), y.clone()) {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+priv fn re_add_state(mut xs: Vec<ReState>, st: ReState) {
+    for i in 0..xs.len() {
+        if re_state_same(xs[i].clone(), st.clone()) {
             return
         }
     }
-    xs.push(v)
+    xs.push(st.clone())
 }
 
-priv fn re_atom_single(nodes: [ReNode], idx: u64) -> bool {
-    match nodes[idx].clone() {
-        .Lit { .. } => true,
-        .Any => true,
-        .Class { .. } => true,
-        _ => false,
+priv fn re_repeat(nodes: [ReNode], idx: u64, min: u64, max: Option<u64>, chars: [u32], start: ReState) -> Vec<ReState> {
+    let out: Vec<ReState> = []
+    if min == 0 {
+        re_add_state(mut out, start.clone())
     }
-}
-
-priv fn re_atom_end(nodes: [ReNode], idx: u64, chars: [u32], pos: u64, ci: bool) -> Option<u64> {
-    if pos >= chars.len() {
-        return .None
-    }
-    let c = chars[pos]
-    match nodes[idx].clone() {
-        .Lit { cp } => {
-            let ok = if ci {
-                re_lower_cp(c) == re_lower_cp(cp)
-            } else {
-                c == cp
-            }
-            if ok { .Some(pos + 1) } else { .None }
-        },
-        .Any => if c == 10 {
-            .None
+    let frontier: Vec<ReState> = []
+    frontier.push(start.clone())
+    let cap: u64 = match max {
+        .Some(m) => if m < 1000000 {
+            m
         } else {
-            .Some(pos + 1)
+            1000000
         },
-        .Class { neg, ranges } => if re_class_match(neg, ranges, c, ci) {
-            .Some(pos + 1)
-        } else {
-            .None
-        },
-        _ => .None,
-    }
-}
-
-priv fn re_node_ends(nodes: [ReNode], idx: u64, chars: [u32], pos: u64, ci: bool) -> Vec<u64> {
-    let out: Vec<u64> = []
-    match nodes[idx].clone() {
-        .Empty => out.push(pos),
-        .Lit { cp } => {
-            if pos < chars.len() {
-                let c = chars[pos]
-                let ok = if ci { re_lower_cp(c) == re_lower_cp(cp) } else { c == cp }
-                if ok {
-                    out.push(pos + 1)
-                }
-            }
-        },
-        .Any => {
-            if pos < chars.len() && chars[pos] != 10 {
-                out.push(pos + 1)
-            }
-        },
-        .Class { neg, ranges } => {
-            if pos < chars.len() && re_class_match(neg, ranges, chars[pos], ci) {
-                out.push(pos + 1)
-            }
-        },
-        .Start => {
-            if pos == 0 {
-                out.push(pos)
-            }
-        },
-        .End => {
-            if pos == chars.len() {
-                out.push(pos)
-            }
-        },
-        .WordB => {
-            let before = pos > 0 && re_is_word(chars[pos - 1])
-            let after = pos < chars.len() && re_is_word(chars[pos])
-            if before != after {
-                out.push(pos)
-            }
-        },
-        .NotWordB => {
-            let before = pos > 0 && re_is_word(chars[pos - 1])
-            let after = pos < chars.len() && re_is_word(chars[pos])
-            if before == after {
-                out.push(pos)
-            }
-        },
-        .Alt { branches } => {
-            for b in branches {
-                for e in re_node_ends(nodes, b, chars, pos, ci) {
-                    re_add_unique(mut out, e)
-                }
-            }
-        },
-        .Concat { items } => {
-            let mut_cur: Vec<u64> = []
-            mut_cur.push(pos)
-            for it in items {
-                let mut_next: Vec<u64> = []
-                for cp_pos in mut_cur.clone() {
-                    for e in re_item_ends(nodes, it.clone(), chars, cp_pos, ci) {
-                        re_add_unique(mut mut_next, e)
-                    }
-                }
-                mut_cur = mut_next
-                if mut_cur.is_empty() {
-                    break
-                }
-            }
-            for e in mut_cur {
-                re_add_unique(mut out, e)
-            }
-        },
-    }
-    out
-}
-
-priv fn re_item_ends(nodes: [ReNode], it: ReItem, chars: [u32], start: u64, ci: bool) -> Vec<u64> {
-    let out: Vec<u64> = []
-    if re_atom_single(nodes, it.node) {
-        if it.min == 0 {
-            out.push(start)
-        }
-        let p: u64 = start
-        let mut_n: u64 = 0
-        loop {
-            if it.max is .Some(mx) && mut_n >= mx {
-                break
-            }
-            match re_atom_end(nodes, it.node, chars, p, ci) {
-                .Some(np) => {
-                    p = np
-                    mut_n += 1
-                    if mut_n >= it.min {
-                        re_add_unique(mut out, p)
-                    }
-                },
-                .None => break,
-            }
-        }
-        return out
-    }
-    if it.min == 0 {
-        out.push(start)
-    }
-    let mut_frontier: Vec<u64> = []
-    mut_frontier.push(start)
-    let cap_opt: Option<u64> = match it.max {
-        .Some(m) => if m < it.min { .Some(it.min) } else { .Some(m) },
-        .None => .None,
-    }
-    let cap: u64 = match cap_opt {
-        .Some(m) => m,
-        .None => chars.len() + 2,
+        .None => chars.len() + 4,
     }
     let mut_k: u64 = 0
-    while mut_k < cap && !mut_frontier.is_empty() {
-        let mut_next: Vec<u64> = []
-        for p in mut_frontier.clone() {
-            for e in re_node_ends(nodes, it.node, chars, p, ci) {
-                re_add_unique(mut mut_next, e)
+    while mut_k < cap && !frontier.is_empty() {
+        let next: Vec<ReState> = []
+        for s in frontier.clone() {
+            for e in re_run(nodes, idx, chars, s.clone()) {
+                re_add_state(mut next, e)
             }
         }
         mut_k += 1
-        if mut_k >= it.min {
-            for e in mut_next.clone() {
-                re_add_unique(mut out, e)
+        if mut_k >= min {
+            for e in next.clone() {
+                re_add_state(mut out, e)
             }
         }
-        let mut_same: bool = mut_next.len() == mut_frontier.len()
-        if mut_same {
-            for x in mut_next.clone() {
-                let mut_hit: bool = false
-                for y in mut_frontier.clone() {
-                    if x == y {
-                        mut_hit = true
-                        break
-                    }
-                }
-                if !mut_hit {
-                    mut_same = false
-                    break
-                }
-            }
-        }
-        mut_frontier = mut_next
-        if mut_same && mut_k >= it.min {
+        let same = re_state_lists_same(frontier.clone(), next.clone())
+        frontier = next
+        if same && mut_k >= min {
             break
         }
     }
     out
 }
 
+priv fn re_run(nodes: [ReNode], idx: u64, chars: [u32], st: ReState) -> Vec<ReState> {
+    let out: Vec<ReState> = []
+    match nodes[idx].clone() {
+        .Empty => {
+            re_add_state(mut out, st.clone())
+        },
+        .Lit { cp, ci } => {
+            if st.pos < chars.len() && re_cp_eq(chars[st.pos], cp, ci) {
+                let ns = st.clone()
+                ns.pos = st.pos + 1
+                re_add_state(mut out, ns)
+            }
+        },
+        .Any => {
+            if st.pos < chars.len() && chars[st.pos] != 10 {
+                let ns = st.clone()
+                ns.pos = st.pos + 1
+                re_add_state(mut out, ns)
+            }
+        },
+        .Class { neg, ranges, ci } => {
+            if st.pos < chars.len() && re_class_match(neg, ranges, chars[st.pos], ci) {
+                let ns = st.clone()
+                ns.pos = st.pos + 1
+                re_add_state(mut out, ns)
+            }
+        },
+        .Start => {
+            if st.pos == 0 {
+                re_add_state(mut out, st.clone())
+            }
+        },
+        .End => {
+            if st.pos == chars.len() {
+                re_add_state(mut out, st.clone())
+            }
+        },
+        .WordB => {
+            let before = st.pos > 0 && re_is_word(chars[st.pos - 1])
+            let after = st.pos < chars.len() && re_is_word(chars[st.pos])
+            if before != after {
+                re_add_state(mut out, st.clone())
+            }
+        },
+        .NotWordB => {
+            let before = st.pos > 0 && re_is_word(chars[st.pos - 1])
+            let after = st.pos < chars.len() && re_is_word(chars[st.pos])
+            if before == after {
+                re_add_state(mut out, st.clone())
+            }
+        },
+        .Backref { idx: ref_idx, ci } => {
+            if ref_idx >= 1 && ref_idx <= st.caps.len() {
+                let cap = st.caps[ref_idx - 1]
+                if cap.set && cap.end >= cap.start {
+                    let plen = cap.end - cap.start
+                    if st.pos + plen <= chars.len() {
+                        let ok = true
+                        for k in 0..plen {
+                            if !re_cp_eq(chars[st.pos + k], chars[cap.start + k], ci) {
+                                ok = false
+                                break
+                            }
+                        }
+                        if ok {
+                            let ns = st.clone()
+                            ns.pos = st.pos + plen
+                            re_add_state(mut out, ns)
+                        }
+                    }
+                }
+            }
+        },
+        .Alt { branches } => {
+            for b in branches {
+                for e in re_run(nodes, b, chars, st.clone()) {
+                    re_add_state(mut out, e)
+                }
+            }
+        },
+        .Concat { items } => {
+            let frontier: Vec<ReState> = []
+            frontier.push(st.clone())
+            for it in items {
+                let next: Vec<ReState> = []
+                for s in frontier.clone() {
+                    for e in re_repeat(nodes, it.node, it.min, it.max, chars, s.clone()) {
+                        re_add_state(mut next, e)
+                    }
+                }
+                frontier = next
+                if frontier.is_empty() {
+                    break
+                }
+            }
+            for e in frontier {
+                re_add_state(mut out, e)
+            }
+        },
+        .Group { idx: group_idx, inner } => {
+            let outcomes = re_run(nodes, inner, chars, st.clone())
+            for o in outcomes {
+                let ns = o.clone()
+                if group_idx >= 1 && group_idx <= ns.caps.len() {
+                    ns.caps[group_idx - 1] = ReCap { start: st.pos, end: o.pos, set: true }
+                }
+                re_add_state(mut out, ns)
+            }
+        },
+        .Look { inner, neg } => {
+            let outcomes = re_run(nodes, inner, chars, st.clone())
+            if neg {
+                if outcomes.is_empty() {
+                    re_add_state(mut out, st.clone())
+                }
+            } else if !outcomes.is_empty() {
+                for o in outcomes {
+                    let ns = o.clone()
+                    ns.pos = st.pos
+                    re_add_state(mut out, ns)
+                }
+            }
+        },
+    }
+    out
+}
+
 priv fn re_search(pat: str, line: str, ci: bool) -> Result<bool, str> {
-    let p = ReParser { pat: [], pos: 0, nodes: [], err: .None }
+    let p = ReParser { pat: [], pos: 0, nodes: [], err: .None, groups: 0, ci: ci }
     for c in pat.chars() {
         p.pat.push(c.to_u64().to_u32())
     }
     let root = re_parse_alt(mut p)
     match p.err {
         .Some(msg) => return .Err(msg),
-        .None => {}
+        .None => {},
     }
     if p.pos < p.pat.len() {
         let msg = "unbalanced parenthesis at position "
@@ -2851,7 +3117,12 @@ priv fn re_search(pat: str, line: str, ci: bool) -> Result<bool, str> {
     }
     let n = chars.len()
     for start in 0..(n + 1) {
-        let ends = re_node_ends(p.nodes.clone(), root, chars.clone(), start, ci)
+        let caps: Vec<ReCap> = []
+        for _ in 0..p.groups {
+            caps.push(ReCap { start: 0, end: 0, set: false })
+        }
+        let st = ReState { pos: start, caps: caps }
+        let ends = re_run(p.nodes.clone(), root, chars.clone(), st)
         if !ends.is_empty() {
             return .Ok(true)
         }
@@ -2869,13 +3140,13 @@ priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut line
         .Some(v) => if !v.is_empty() {
             v.clone()
         } else {
-            fail st_one("no layer needs a wider search now", "bones.py status")
+            fail st_one("no layer needs a wider search now", "bones status")
         },
-        .None => fail st_one("no layer needs a wider search now", "bones.py status"),
+        .None => fail st_one("no layer needs a wider search now", "bones status"),
     }
     let r = read_json_cmd(opts.file.clone(), "diagnosis")?
     if !std.json.Value.is_object(r.clone()) {
-        fail st_one("diagnosis must be a JSON object", "bones.py brief diagnose")
+        fail st_one("diagnosis must be a JSON object", "bones brief diagnose")
     }
     let before: Vec<bones_first.state.Diagnosis> = match s.analyses.lookup_str(lid.clone()) {
         .Some(ds) => ds.clone(),
@@ -3237,7 +3508,7 @@ priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec
         }
     }
     if words.is_empty() {
-        fail st_one("no command given", "bones.py run COMMAND")
+        fail st_one("no command given", "bones run COMMAND")
     }
     let cmd: str = if words.len() == 1 {
         words[0].clone()
@@ -3281,7 +3552,7 @@ priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec
         lines.push("  | ${x}")
     }
     if split_lines_count(out.clone()) > 12 {
-        lines.push("  full output: bones.py out ${n} --grep WORD   or   --lines 1-40")
+        lines.push("  full output: bones out ${n} --grep WORD   or   --lines 1-40")
     }
     mut_exit
 }
@@ -3339,7 +3610,7 @@ priv fn cmd_out_impl(root: str, opts: bones_first.cli.OutOptions, mut lines: Vec
     let _ = bones_first.state.load(root.clone())?
     let path = bones_first.io.P(root.clone(), ["out", "${opts.n}.txt"])
     if !path_is_file(path.clone()) {
-        fail st_one("no output ${opts.n}", "bones.py run COMMAND")
+        fail st_one("no output ${opts.n}", "bones run COMMAND")
     }
     let bytes = match try std.sys.Fs.read(path.clone()) {
         .Ok(b) => b,
@@ -3366,7 +3637,7 @@ priv fn cmd_out_impl(root: str, opts: bones_first.cli.OutOptions, mut lines: Vec
                     .Ok(hit) => if hit {
                         pick.push(i)
                     },
-                    .Err(msg) => fail st_one("--grep is not a valid pattern: ${msg}", "bones.py out N --grep WORD"),
+                    .Err(msg) => fail st_one("--grep is not a valid pattern: ${msg}", "bones out N --grep WORD"),
                 }
             }
         },
@@ -3388,7 +3659,7 @@ priv fn cmd_out_impl(root: str, opts: bones_first.cli.OutOptions, mut lines: Vec
                         }
                     }
                 },
-                .None => fail st_one("--lines must look like 1-40", "bones.py out N --lines 1-40"),
+                .None => fail st_one("--lines must look like 1-40", "bones out N --lines 1-40"),
             }
         },
     }
@@ -3420,10 +3691,10 @@ priv fn cmd_reopen_impl(root: str, opts: bones_first.cli.ReopenOptions, mut line
         fail st_one("unknown layer ${opts.layer}", "use one of ${repr_list(s.order.clone())}")
     }
     if !s.closed.contains_str(opts.layer.clone()) {
-        fail st_one("${opts.layer} is not closed", "bones.py status")
+        fail st_one("${opts.layer} is not closed", "bones status")
     }
     if std.text.char_count(std.text.trim(opts.why.clone())) < 10 {
-        fail st_one("say what is wrong with it", "bones.py reopen LAYER --why \"...\"")
+        fail st_one("say what is wrong with it", "bones reopen LAYER --why \"...\"")
     }
     let rec = std.json.object()
     rec.push("layer", .Str(opts.layer.clone()))
@@ -3447,7 +3718,7 @@ priv fn cmd_decide_impl(root: str, opts: bones_first.cli.DecideOptions, mut line
     let s = loaded.0
     let c = loaded.1
     if std.text.char_count(std.text.trim(opts.quote.clone())) < 3 {
-        fail st_one("quote the user's words", "bones.py decide --choice ... --quote \"...\"")
+        fail st_one("quote the user's words", "bones decide --choice ... --quote \"...\"")
     }
     let unrev = unreviewed(s.clone())
     let done_truthy: bool = match s.done.clone() {
@@ -3456,10 +3727,10 @@ priv fn cmd_decide_impl(root: str, opts: bones_first.cli.DecideOptions, mut line
     }
     let seen_by_nobody = std.text.cmp(opts.choice.clone(), "accept") == .Equal && !unrev.is_empty() && done_truthy
     if s.critic_stalled && s.locked is .None && !(opts.choice == "retry" || opts.choice == "stop") {
-        fail state_error(["before the lock only retry or stop makes sense".clone()], "bones.py decide --choice retry|stop --quote \"their words\"", true)
+        fail state_error(["before the lock only retry or stop makes sense".clone()], "bones decide --choice retry|stop --quote \"their words\"", true)
     }
     if std.text.cmp(opts.choice.clone(), "stop") != .Equal && s.escalated is .None && !s.critic_stalled && !seen_by_nobody {
-        fail st_one("there is nothing to decide: no layer is escalated", "bones.py status")
+        fail st_one("there is nothing to decide: no layer is escalated", "bones status")
     }
     let rec = std.json.object()
     rec.push("choice", .Str(opts.choice.clone()))
@@ -3503,7 +3774,7 @@ pub fn cmd_note(root: str, opts: bones_first.cli.NoteOptions) -> CommandResult n
 priv fn cmd_pause_impl(root: str, opts: bones_first.cli.PauseOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let _ = bones_first.state.load(root.clone())?
     if std.text.char_count(std.text.trim(opts.waiting_for.clone())) < 8 {
-        fail st_one("say what you are waiting for", "bones.py pause --waiting-for \"...\"")
+        fail st_one("say what you are waiting for", "bones pause --waiting-for \"...\"")
     }
     let rec = std.json.object()
     rec.push("waiting_for", .Str(opts.waiting_for.clone()))
@@ -3531,7 +3802,7 @@ priv fn cmd_claims_impl(root: str, opts: bones_first.cli.ClaimsOptions, mut line
                 .None => false,
             }
             if done_truthy {
-                fail st_one("the task is finished, its facts were compared with their sources", "bones.py reopen LAYER --why \"which fact is wrong\", then hand the claims in again")
+                fail st_one("the task is finished, its facts were compared with their sources", "bones reopen LAYER --why \"which fact is wrong\", then hand the claims in again")
             }
             let items = match bones_first.evidence.claims_in(add_path.clone()) {
                 .Ok(v) => v,
@@ -3549,7 +3820,7 @@ priv fn cmd_claims_impl(root: str, opts: bones_first.cli.ClaimsOptions, mut line
                 }
             }
             if !mut_known {
-                fail st_one("unknown task ${who}", "bones.py claims --from T1 --add FILE")
+                fail st_one("unknown task ${who}", "bones claims --from T1 --add FILE")
             }
             let running: bool = match s.tasks.lookup_str(who.clone()) {
                 .Some(tv) => std.text.cmp(tv.state.clone(), "running") == .Equal,
@@ -3593,7 +3864,7 @@ priv fn cmd_claims_impl(root: str, opts: bones_first.cli.ClaimsOptions, mut line
                 lines.push("claims ${ci.claims}, unsupported ${ci.unsupported}, unverified ${ci.unverified.len()}")
             }
             if !pair.0.is_empty() {
-                fail state_error(pair.0, "repair the source or the claim: the lead's own in .bones/claims.json, those of a task with bones.py claims --from T1 --add FILE", false)
+                fail state_error(pair.0, "repair the source or the claim: the lead's own in .bones/claims.json, those of a task with bones claims --from T1 --add FILE", false)
             }
         },
         .Err(er) => fail claim_error_state(er),
@@ -3662,10 +3933,10 @@ priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.
         .None => false,
     }
     if done_truthy {
-        fail st_one("already finished", "bones.py gate")
+        fail st_one("already finished", "bones gate")
     }
     match bones_first.state.current(s.clone()) {
-        .Some(cur) => fail st_one("${cur} is still open", "bones.py check"),
+        .Some(cur) => fail st_one("${cur} is still open", "bones check"),
         .None => {}
     }
     emit_line("Final check of every layer".clone())?
@@ -3698,7 +3969,7 @@ priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.
         let next: str = if !fr.need.is_empty() {
             bones_first.state.via_for(s.clone(), "verifier")
         } else {
-            "fix these, then bones.py finish".clone()
+            "fix these, then bones finish".clone()
         }
         fail state_error(problems, next, false)
     }
@@ -3747,7 +4018,7 @@ priv fn cmd_alone_impl(root: str, opts: bones_first.cli.AloneOptions, mut lines:
         .None => false,
     }
     if mut_alone {
-        fail st_one("already recorded", "bones.py status")
+        fail st_one("already recorded", "bones status")
     }
     let has: Vec<str> = []
     for role in ["critic".clone(), "verifier".clone()] {
@@ -3760,10 +4031,10 @@ priv fn cmd_alone_impl(root: str, opts: bones_first.cli.AloneOptions, mut lines:
         for r in has.clone() {
             problems.push("${r} has a command of its own")
         }
-        fail state_error(problems, "bones.py ask ${has[0]}", false)
+        fail state_error(problems, "bones ask ${has[0]}", false)
     }
     if std.text.char_count(std.text.trim(opts.why.clone())) < 30 {
-        fail st_one("say in at least 30 characters what you tried to get a fresh context, and why the user cannot help", "bones.py alone --why \"...\"")
+        fail st_one("say in at least 30 characters what you tried to get a fresh context, and why the user cannot help", "bones alone --why \"...\"")
     }
     let rec = std.json.object()
     rec.push("why", .Str(opts.why.clone()))
@@ -3799,7 +4070,7 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
             .Some(cl) => "layer ${cl}",
             .None => "finish is missing".clone(),
         }
-        fail st_one("not finished (${what})", "bones.py status")
+        fail st_one("not finished (${what})", "bones status")
     }
     let unrev = unreviewed(s.clone())
     let unreviewed_ok: bool = match s.unreviewed_ok.clone() {
@@ -3857,7 +4128,7 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
         let done_val = done_opt ?? .Null
         match fopt(done_val.clone(), "claims") {
             .Some(cv) => if !is_str_value(cv, claims_dg.clone()) {
-                fail st_one("claims changed after the task was finished", "bones.py reopen LAYER --why \"...\"")
+                fail st_one("claims changed after the task was finished", "bones reopen LAYER --why \"...\"")
             },
             .None => {}
         }
@@ -3869,7 +4140,7 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
             .None => mut_files_ok = false,
         }
         if !mut_files_ok {
-            fail st_one("files changed after the task was finished", "bones.py reopen LAYER --why \"...\"")
+            fail st_one("files changed after the task was finished", "bones reopen LAYER --why \"...\"")
         }
     }
     lines.push("GATE PASSED".clone())
@@ -3982,7 +4253,7 @@ pub fn cmd_hook_stop(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env
         .Err(er) => return failed_after([], io_write_error(er, "check .bones/hook.json")),
     }
     CommandResult {
-        stderr_lines: ["bones-first: the task is not finished. Run `bones.py status` and do the NEXT step. If you need the user, run `bones.py pause --waiting-for \"...\"` and ask.".clone()],
+        stderr_lines: ["bones-first: the task is not finished. Run `bones status` and do the NEXT step. If you need the user, run `bones pause --waiting-for \"...\"` and ask.".clone()],
         exit_code: 2,
     }
 }
@@ -4028,7 +4299,7 @@ priv fn cmd_archive_impl(root: str, opts: bones_first.cli.ArchiveOptions, mut li
         .None => false,
     }
     if !done_truthy && !stopped_truthy && !opts.unfinished {
-        fail st_one("the task is not finished", "finish it, or bones.py archive --unfinished")
+        fail st_one("the task is not finished", "finish it, or bones archive --unfinished")
     }
     let stamp = local_stamp()
     let first_path = bones_first.io.P(root.clone(), ["archive", stamp.clone()])

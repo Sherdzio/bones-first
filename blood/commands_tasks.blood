@@ -1,6 +1,6 @@
 namespace bones_first.commands_tasks
 
-pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
+pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
 
 @derive(Eq)
 pub struct CommandOutput {
@@ -282,7 +282,7 @@ priv fn outer_task(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
     .Some((mut_parent, parts[n - 1].clone()))
 }
 
-priv fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env } {
+priv fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     match outer_task(root.clone()) {
         .Some(pair) => {
             let m = bones_first.brief.me(pair.0.clone())
@@ -311,12 +311,16 @@ priv fn done_changed(root: str, s: bones_first.state.State, c: std.json.Value, d
     for f in bones_first.contract.object_keys(work.clone()) ?? [] {
         let h = fget(work.clone(), f.clone())
         let man_opt = man_map.lookup_str(f.clone())
-        let h_ok = match bones_first.contract.as_str(h.clone()) {
-            .Some(hs) => match man_opt {
-                .Some(m) => std.text.cmp(hs, m) == .Equal,
+        let h_ok = if bones_first.contract.is_null(h.clone()) {
+            man_opt is .None
+        } else {
+            match bones_first.contract.as_str(h.clone()) {
+                .Some(hs) => match man_opt {
+                    .Some(m) => std.text.cmp(hs, m) == .Equal,
+                    .None => false,
+                },
                 .None => false,
-            },
-            .None => false,
+            }
         }
         if h_ok {
             continue
@@ -385,7 +389,7 @@ priv fn wants_verdict(root: str, s: bones_first.state.State, cur: str, x: std.js
 }
 
 
-pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -426,7 +430,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
         let done_v = done_opt.clone() ?? .Null
         if done_changed(root.clone(), s.clone(), c.clone(), done_v) {
             lines.push("STATE: was finished, but files were changed since then".clone())
-            lines.push("NEXT: bones.py reopen LAYER --why \"...\" for the layer they belong to, or undo the change. New work that has nothing to do with this task: bones.py archive, then init".clone())
+            lines.push("NEXT: bones reopen LAYER --why \"...\" for the layer they belong to, or undo the change. New work that has nothing to do with this task: bones archive, then init".clone())
             return output(lines)
         }
     }
@@ -449,7 +453,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
             lines.push("NEXT: when it is there, go on with:")
             if mut_done {
                 lines.push("STATE: done".clone())
-                lines.push("NEXT: bones.py gate, then report to the user from .bones/REPORT.md".clone())
+                lines.push("NEXT: bones gate, then report to the user from .bones/REPORT.md".clone())
                 return output(lines)
             }
         },
@@ -457,7 +461,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
     }
     if mut_done {
         lines.push("STATE: done".clone())
-        lines.push("NEXT: bones.py gate, then report to the user from .bones/REPORT.md".clone())
+        lines.push("NEXT: bones gate, then report to the user from .bones/REPORT.md".clone())
         return output(lines)
     }
     if s.locked is .None && !stopped_on {
@@ -489,7 +493,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
             }
         }
         let nxt: str = if !p.is_empty() {
-            "fill in .bones/contract.json, then bones.py status".clone()
+            "fill in .bones/contract.json, then bones status".clone()
         } else {
             bones_first.state.plan_next(s.clone(), c.clone())
         }
@@ -535,7 +539,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
             }
             lines.push("STATE: all layers closed".clone())
             let nxt: str = if due.is_empty() {
-                "bones.py finish".clone()
+                "bones finish".clone()
             } else {
                 let via_s = bones_first.state.via_for(s.clone(), "verifier".clone())
                 let due_txt = join_str(due, ", ")
@@ -621,10 +625,10 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
             let typ = bones_first.contract.py_str_opt(fopt(m.clone(), "type"))
             let from = bones_first.contract.py_str_opt(fopt(m.clone(), "from"))
             let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
-            lines.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones.py reply ${n} lead \"...\"")
+            lines.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones reply ${n} lead \"...\"")
         }
         if !lead_msgs.is_empty() {
-            lines.push("NEXT: answer the messages to you, then bones.py check".clone())
+            lines.push("NEXT: answer the messages to you, then bones check".clone())
             return output(lines)
         }
     }
@@ -633,7 +637,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
         let worker_via = bones_first.brief.via_command("worker".clone())
         let verifier_via = bones_first.state.via_for(s.clone(), "verifier".clone())
         if worker_via && !s.worker_done {
-            lines.push("NEXT: bones.py ask worker (his brief says what is wrong), then ${verifier_via}")
+            lines.push("NEXT: bones ask worker (his brief says what is wrong), then ${verifier_via}")
         } else {
             let doubts_here = false
             for k in flist(x.clone(), "criteria") {
@@ -665,14 +669,14 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
     }
     let worker_via = bones_first.brief.via_command("worker".clone())
     if worker_via && s.worker_done {
-        lines.push("NEXT: read what the worker has changed, then bones.py check (check --dry to rehearse)".clone())
+        lines.push("NEXT: read what the worker has changed, then bones check (check --dry to rehearse)".clone())
         return output(lines)
     }
     if worker_via {
-        lines.push("NEXT: bones.py ask worker, read what it changed, then bones.py check (check --dry to rehearse)".clone())
+        lines.push("NEXT: bones ask worker, read what it changed, then bones check (check --dry to rehearse)".clone())
         return output(lines)
     }
-    lines.push("NEXT: do the work of this layer only, then bones.py check (check --dry to rehearse)".clone())
+    lines.push("NEXT: do the work of this layer only, then bones check (check --dry to rehearse)".clone())
     if fstr_or(c.clone(), "size", "") != "small" {
         let m = bones_first.brief.me(root.clone())
         lines.push("  If the user wants a separate worker, its whole prompt is: Run `${m} brief worker` and do exactly what it says.")
@@ -681,7 +685,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
 }
 
 
-pub fn cmd_tasks(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn cmd_tasks(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -717,7 +721,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         let ready = ready_pair.0
         let chosen: Vec<str> = if ids.is_empty() { ready.clone() } else { ids.clone() }
         if chosen.is_empty() {
-            fail st_err("no task is ready", "bones.py tasks")
+            fail st_err("no task is ready", "bones tasks")
         }
         let wrong: Vec<str> = []
         for x in chosen.clone() {
@@ -741,7 +745,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
                     .None => false,
                 }
                 if running {
-                    fail st_err("${x} is already running", "bones.py tasks")
+                    fail st_err("${x} is already running", "bones tasks")
                 }
             }
             let problems: Vec<str> = []
@@ -751,7 +755,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
             if problems.is_empty() {
                 problems.push("the same task twice".clone())
             }
-            fail st_errs(problems, "bones.py tasks (nothing was started)", false)
+            fail st_errs(problems, "bones tasks (nothing was started)", false)
         }
         for tid in chosen.clone() {
             bones_first.tasks.start_task(root.clone(), tid.clone())?
@@ -762,7 +766,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         for tid in chosen {
             lines.push(bones_first.brief.prompt_line(root.clone(), tid))
         }
-        lines.push("  (Then bones.py wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)".clone())
+        lines.push("  (Then bones wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)".clone())
         return output(lines)
     }
     if std.text.cmp(action.clone(), "allow") == .Equal {
@@ -770,7 +774,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         return output([])
     }
     if ids.len() != 1 {
-        let nxt = "bones.py task ${action} ID"
+        let nxt = "bones task ${action} ID"
         fail st_err("task ${action} needs one task id", nxt)
     }
     let tid = ids[0].clone()
@@ -792,13 +796,13 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         for l in slines {
             lines.push(l.clone())
         }
-        lines.push("NEXT: see what this means for your work, then bones.py task done ${tid}".clone())
+        lines.push("NEXT: see what this means for your work, then bones task done ${tid}".clone())
         return output(lines)
     }
     if std.text.cmp(action.clone(), "handover") == .Equal {
         let _ = bones_first.tasks.running_task(root.clone(), tid.clone())?
         if std.text.char_count(std.text.trim(note.clone())) < 40 {
-            let nxt = "bones.py task handover ${tid} --note \"...\""
+            let nxt = "bones task handover ${tid} --note \"...\""
             fail st_err("the next agent knows nothing: say what is done, what is missing and what you learned", nxt)
         }
         let data = std.json.object()
@@ -814,16 +818,16 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         return output(lines)
     }
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
-    let (lid, unused_t) = bones_first.tasks.card_of(c.clone(), tid.clone())?
+    let lid = bones_first.tasks.card_of(c.clone(), tid.clone())?.0
     if std.text.char_count(std.text.trim(why.clone())) < 10 {
-        let nxt = "bones.py task again ${tid} --why \"...\""
+        let nxt = "bones task again ${tid} --why \"...\""
         fail st_err("say what is wrong with it", nxt)
     }
     let cur_opt = bones_first.state.current(s.clone())
     if !opt_eq_str(cur_opt.clone(), lid.clone()) {
         let lid_closed = s.closed.contains_str(lid.clone())
         let nxt: str = if lid_closed {
-            "bones.py reopen ${lid} --why \"...\""
+            "bones reopen ${lid} --why \"...\""
         } else {
             "finish ${py_opt_str(cur_opt)} first"
         }
@@ -831,7 +835,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
     }
     match s.retired.lookup_str(tid.clone()) {
         .Some(corrected) => {
-            let nxt = "bones.py task again ${corrected} --why \"...\""
+            let nxt = "bones task again ${corrected} --why \"...\""
             fail st_err("${tid} was corrected by ${corrected}, whose check counts now", nxt)
         },
         .None => {},
@@ -841,7 +845,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         .None => "".clone(),
     }
     if std.text.cmp(st.clone(), "done") != .Equal && std.text.cmp(st, "running") != .Equal {
-        fail st_err("${tid} has not been started", "bones.py tasks")
+        fail st_err("${tid} has not been started", "bones tasks")
     }
     let data = std.json.object()
     data.push("task", jstr(tid.clone()))
@@ -902,115 +906,134 @@ priv fn record_or_stop(root: str, kind: str, data: std.json.Value) needs { std.s
     }
 }
 
-priv fn work_task(root: str, lid: str, timeout: i64, tid: str, name: str, command: str, env: Vec<(str, Option<str>)>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
-    let out_lines: Vec<str> = []
-    let s0 = bones_first.state.state(root.clone())?
-    let mine_since: Option<u64> = match s0.tasks.lookup_str(tid.clone()) {
-        .Some(tv) => tv.started,
-        .None => .None,
+priv struct RunState {
+    pub turn: u64 = 1
+    pub mine_since: Option<u64> = .None
+    pub refused: Vec<str> = []
+    pub need_launch: bool = true
+    pub active: bool = false
+}
+
+priv fn run_keys(m: Map<str, RunState>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in m.keys_view() {
+        out.push(k.clone())
     }
-    let refused: Vec<str> = []
-    let mut_refused = refused
-    let mut_tid = tid.clone()
-    for turn in 1..=6 {
-        let prompt = bones_first.brief.task_brief(root.clone(), .Some(mut_tid.clone()))?
-        out_lines.push("  ${mut_tid}: ${name} works (turn ${turn})")
-        let ws = bones_first.tasks.W(root.clone(), [mut_tid.clone()])
-        let envs = env_for_worker(env.clone(), mut_tid.clone(), root.clone())
-        let timeout_s: u64 = if timeout > 0 { timeout.to_u64() } else { 0 }
-        let res = match try bones_first.io.run_command(command.clone(), ws.clone(), timeout_s, .Some(prompt.clone()), envs) {
-            .Ok(v) => v,
-            .Err(e) => fail from_io(e, "check the worker command in the roles file"),
-        }
-        let code = res.0
-        let out = res.1.clone()
-        let n = match try bones_first.io.keep_output(root.clone(), "task ${mut_tid}: ${name}", code, out.clone()) {
-            .Ok(v) => v,
-            .Err(e) => fail from_io(e, "check .bones/out"),
-        }
-        let s = bones_first.state.state(root.clone())?
-        if task_not_mine(s.clone(), mut_tid.clone(), mine_since) {
-            out_lines.push("  ${mut_tid}: the lead has changed its card")
-            return out_lines.clone()
-        }
-        let state_done = match s.tasks.lookup_str(mut_tid.clone()) {
-            .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
-            .None => false,
-        }
-        if state_done {
-            out_lines.push("  ${mut_tid}: done and merged")
-            return out_lines.clone()
-        }
-        if code != .Some(0) {
-            let why = match code {
-                .None => "a timeout".clone(),
-                .Some(c) => "exit code ${c}",
+    out
+}
+
+priv fn spawn_path(root: str) -> str {
+    bones_first.io.P(root.clone(), ["spawn.json".clone()])
+}
+
+priv fn stop_path(root: str) -> str {
+    bones_first.io.P(root.clone(), ["spawn.stop".clone()])
+}
+
+priv fn spawn_children(root: str) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let path = spawn_path(root.clone())
+    let raw = match try std.sys.Fs.read(path) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let text = std.text.from_utf8_lossy(raw)
+    let v = match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let kids = fget(v, "children")
+    match kids {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i).clone()
+                let val = std.buf.get(vs, i)
+                if bones_first.contract.as_str(val) is .Some(s) {
+                    out.insert(k, s)
+                } else if bones_first.contract.truthy(val) {
+                    out.insert(k, "1".clone())
+                }
             }
-            out_lines.push("  ${mut_tid}: ${name} ended with ${why} (bones.py out ${n})")
         }
-        match try bones_first.tasks.finish_task(root.clone(), mut_tid.clone(), "".clone()) {
-            .Ok(flines) => {
-                let first = if flines.is_empty() { "".clone() } else { flines[0].clone() }
-                out_lines.push("  ${first}")
-                return out_lines.clone().clone()
-            },
-            .Err(e) => {
-                let p0 = if e.problems.is_empty() { "".clone() } else { e.problems[0].clone() }
-                out_lines.push("  ${mut_tid}: ${prefix_chars(first_line(p0.clone()), 200)}")
-                let s2 = bones_first.state.state(root.clone())?
-                mut_refused = e.problems.clone()
-                if !s2.broken.is_empty() && std.text.contains(p0.clone(), "not your fault") {
-                    let data = std.json.object()
-                    data.push("task", jstr(mut_tid.clone()))
-                    data.push("note", jstr("Complete, but not merged yet: ${prefix_chars(p0.clone(), 300)}. Hand it in again".clone()))
-                    record_or_stop(root.clone(), "task_handover", data.finish())?
-                    let broken_txt = join_str(s2.broken.clone(), ", ")
-                    out_lines.push("  ${mut_tid}: complete; waits until ${broken_txt} is repaired")
-                    return out_lines.clone().clone()
-                }
-                if task_not_mine(s2.clone(), mut_tid.clone(), mine_since) {
-                    out_lines.push("  ${mut_tid}: the lead has changed its card")
-                    return out_lines.clone().clone()
-                }
-                let fcount = task_fails(s2.clone(), mut_tid.clone())
-                let diagnose_here = opt_eq_str(s2.diagnose.clone(), lid.clone())
-                if fcount >= 3 || (diagnose_here && fcount > 0) {
-                    out_lines.push("  ${mut_tid}: stopped, the cause has to be searched")
-                    return out_lines.clone().clone()
-                }
-                let probs_txt = prefix_chars(join_str(e.problems.clone(), "; "), 900)
-                let note = "Not accepted yet: ${probs_txt} | next: ${e.next}"
-                let data = std.json.object()
-                data.push("task", jstr(mut_tid.clone()))
-                data.push("note", jstr(note))
-                record_or_stop(root.clone(), "task_handover", data.finish())?
-            },
+        _ => {}
+    }
+    out
+}
+
+priv fn spawn_store(root: str, m: Map<str, str>) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let o = std.json.object()
+    for k in m.keys_view() {
+        if m.lookup_str(k.clone()) is .Some(v) {
+            o.push(k.clone(), .Str(v))
         }
     }
-    let problems: Vec<str> = []
-    problems.push("no accepted hand-in after 6 turns".clone())
-    for p in mut_refused.clone() {
-        problems.push(p.clone())
+    let top = std.json.object()
+    top.push("children", o.finish())
+    match try bones_first.io.write_json(spawn_path(root.clone()), top.finish()) {
+        .Ok(_) => {}
+        .Err(e) => fail from_io(e, "check .bones/spawn.json"),
     }
-    let limit: u64 = if problems.len() > 6 { 6 } else { problems.len() }
-    let kept_problems: Vec<str> = []
-    for i in 0..limit {
-        kept_problems.push(problems[i].clone())
+}
+
+priv fn pid_text(pid: u64) -> str {
+    let s = ""
+    s.push_u64(pid)
+    s
+}
+
+priv fn spawn_add(root: str, pid: u64) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let m = spawn_children(root.clone())
+    m.insert(pid_text(pid), "1".clone())
+    spawn_store(root, m)?
+}
+
+priv fn spawn_remove_quiet(root: str, pid: u64) needs { std.sys.Fs } {
+    let m = spawn_children(root.clone())
+    let _ = m.remove(pid_text(pid))
+    match try spawn_store(root, m) {
+        .Ok(_) => {}
+        .Err(_) => {}
     }
-    let fail_data = std.json.object()
-    fail_data.push("task", jstr(mut_tid.clone()))
-    fail_data.push("layer", jstr(lid.clone()))
-    fail_data.push("problems", jlist_str(kept_problems))
-    record_or_stop(root.clone(), "task_fail", fail_data.finish())?
-    let last_ref = prefix_chars(join_str(mut_refused, "; "), 600)
-    let tell_data = std.json.object()
-    tell_data.push("from", jstr(mut_tid.clone()))
-    tell_data.push("type", jstr("blocked".clone()))
-    tell_data.push("to", jlist_str(["lead".clone()]))
-    tell_data.push("text", jstr("6 turns without an accepted hand-in. The last refusal: ${last_ref}".clone()))
-    record_or_stop(root.clone(), "tell", tell_data.finish())?
-    out_lines.push("  ${mut_tid}: no result after 6 turns")
-    out_lines.clone()
+}
+
+priv fn cleanup_orphans(root: str) needs { std.sys.Fs, std.sys.Process } {
+    let m = spawn_children(root.clone())
+    for k in m.keys_view() {
+        let pid: u64 = std.num.parse_u64(k.clone()) ?? 0
+        if pid > 0 {
+            bones_first.io.kill_tree(pid)
+        }
+    }
+    let empty: Map<str, str> = Map.new()
+    match try spawn_store(root, empty) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.remove_tree(path) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn fail_active(move active: Vec<bones_first.io.Job>, lines: Vec<str>, e: bones_first.state.StateError) -> bones_first.state.StateError needs { std.sys.Process, std.sys.Stdio } {
+    bones_first.io.abort_jobs(move active)
+    let partial = ""
+    for line in lines {
+        partial.push(line)
+        partial.push_byte('\n')
+    }
+    write_partial_stdout(partial)
+    e.clone()
 }
 
 priv fn write_partial_stdout(text: str) needs { std.sys.Stdio } {
@@ -1028,29 +1051,71 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     let lines: Vec<str> = []
     let given_up: std.Set<str> = std.Set.new()
     let mut_mine: Vec<str> = []
+    let active: Vec<bones_first.io.Job> = []
+    let active_ids: std.Set<str> = std.Set.new()
+    let states: Map<str, RunState> = Map.new()
+    let stopm = stop_path(root.clone())
+    remove_quiet(stopm.clone())
     while true {
-        let loaded = bones_first.tasks.load_tasks(root.clone())?
+        if (active.len() > 0 || states.keys_view().len() > 0) && path_exists(stopm.clone()) {
+            let problems: Vec<str> = []
+            for i in 0..active.len() {
+                let tid = active[i].meta.id.clone()
+                lines.push("  ${tid}: stopped; its copy stays")
+                problems.push("${tid} is not done")
+            }
+            for sid in run_keys(states.clone()) {
+                if !active_ids.contains_str(sid.clone()) {
+                    problems.push("${sid} is not done")
+                }
+            }
+            remove_quiet(stopm.clone())
+            let partial = ""
+            for line in lines.clone() {
+                partial.push(line)
+                partial.push_byte('\n')
+            }
+            write_partial_stdout(partial)
+            bones_first.io.abort_jobs(move active)
+            fail st_errs(problems, "bones tasks", false)
+        }
+        let loaded = match try bones_first.tasks.load_tasks(root.clone()) {
+            .Ok(v) => v,
+            .Err(e) => fail fail_active(move active, lines.clone(), e),
+        }
         let s = loaded.0
         let c = loaded.1
+        let mut_limit: u64 = match fopt(c.clone(), "max_parallel") {
+            .Some(mv) => match bones_first.contract.as_int(mv) {
+                .Some(n) => if n > 0 { n.to_u64() } else { 1 },
+                .None => bones_first.tasks.MAX_PARALLEL,
+            },
+            .None => bones_first.tasks.MAX_PARALLEL,
+        }
+        if mut_limit == 0 {
+            mut_limit = 1
+        }
         let mine: Vec<str> = []
         match bones_first.checks.layer_of(c.clone(), lid.clone()) {
             .Some(x) => {
                 for t in bones_first.state.tasks_of(x) {
                     mine.push(fstr_or(t, "id", ""))
                 }
-            },
-            .None => {},
+            }
+            .None => {}
         }
         mut_mine = mine.clone()
-        let busy: Vec<str> = []
-        let left: Vec<str> = []
         for k in mine.clone() {
             let running = match s.tasks.lookup_str(k.clone()) {
-                .Some(tv) => std.text.cmp(tv.state, "running") == .Equal,
+                .Some(tv) => tv.state == "running",
                 .None => false,
             }
-            if running && !list_has(busy.clone(), k.clone()) && !given_up.contains_str(k.clone()) {
-                left.push(k.clone())
+            if running && !given_up.contains_str(k.clone()) && !active_ids.contains_str(k.clone()) && !states.contains_str(k.clone()) {
+                let started: Option<u64> = match s.tasks.lookup_str(k.clone()) {
+                    .Some(tv) => tv.started,
+                    .None => .None,
+                }
+                states.insert(k.clone(), RunState { turn: 1, mine_since: started, refused: [], need_launch: true, active: false })
             }
         }
         let locked_ok = match s.locked.clone() {
@@ -1061,50 +1126,227 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
             && opt_eq_str(bones_first.state.current(s.clone()), lid.clone())
             && s.diagnose is .None && s.escalated is .None
         if can_start {
-            let ready = bones_first.tasks.ready_tasks(s.clone(), c.clone())?.0
-            for tid in ready {
-                if list_has(busy.clone(), tid.clone()) {
+            let ready_res = match try bones_first.tasks.ready_tasks(s.clone(), c.clone()) {
+                .Ok(v) => v,
+                .Err(e) => fail fail_active(move active, lines.clone(), e),
+            }
+            for tid in ready_res.0 {
+                if active_ids.contains_str(tid.clone()) || states.contains_str(tid.clone()) {
                     continue
                 }
                 match try bones_first.tasks.start_task(root.clone(), tid.clone()) {
-                    .Ok(_) => busy.push(tid.clone()),
+                    .Ok(_) => {
+                        let s_after = match try bones_first.state.state(root.clone()) {
+                            .Ok(v) => v,
+                            .Err(e) => fail fail_active(move active, lines.clone(), e),
+                        }
+                        let started: Option<u64> = match s_after.tasks.lookup_str(tid.clone()) {
+                            .Some(tv) => tv.started,
+                            .None => .None,
+                        }
+                        states.insert(tid.clone(), RunState { turn: 1, mine_since: started, refused: [], need_launch: true, active: false })
+                    }
                     .Err(e) => {
                         let probs_txt = join_str(e.problems, "; ")
                         lines.push("  ${tid}: ${probs_txt}")
                         let _ = given_up.insert(tid.clone())
-                    },
+                    }
                 }
             }
         }
-        for tid in left {
-            busy.push(tid.clone())
+        let state_keys = run_keys(states.clone())
+        for tid in state_keys {
+            let rs = states.lookup_str(tid.clone()) ?? RunState {}
+            if !rs.need_launch || active.len() >= mut_limit {
+                continue
+            }
+            let prompt = match try bones_first.brief.task_brief(root.clone(), .Some(tid.clone())) {
+                .Ok(v) => v,
+                .Err(e) => fail fail_active(move active, lines.clone(), e),
+            }
+            lines.push("  ${tid}: ${name} works (turn ${rs.turn})")
+            let ws = bones_first.tasks.W(root.clone(), [tid.clone()])
+            let envs = env_for_worker(env.clone(), tid.clone(), root.clone())
+            let timeout_s: u64 = if timeout > 0 { timeout.to_u64() } else { 0 }
+            let spec = bones_first.io.JobSpec {
+                id: tid.clone(),
+                cmd: command.clone(),
+                root: ws,
+                timeout_s: timeout_s,
+                text_in: .Some(prompt),
+                env: envs,
+                uses: [],
+            }
+            match try bones_first.io.start_job(spec) {
+                .Ok(job) => {
+                    job.meta.started_ns = std.sys.Clock.now()
+                    match try spawn_add(root.clone(), job.meta.pid.to_u64()) {
+                        .Ok(_) => {}
+                        .Err(e) => {
+                            bones_first.io.abort_job(move job)
+                            fail fail_active(move active, lines.clone(), e)
+                        }
+                    }
+                    active.push(job)
+                    let _ = active_ids.insert(tid.clone())
+                    states.insert(tid.clone(), RunState { turn: rs.turn, mine_since: rs.mine_since, refused: rs.refused, need_launch: false, active: true })
+                }
+                .Err(e) => {
+                    lines.push("  ${tid}: ${prefix_chars(e.message, 200)}")
+                    let _ = given_up.insert(tid.clone())
+                    let _ = states.remove(tid.clone())
+                }
+            }
         }
-        if busy.is_empty() {
+        if active.len() == 0 {
             break
         }
-        let this_busy = busy.clone()
-        for tid in this_busy {
-            match try work_task(root.clone(), lid.clone(), timeout, tid.clone(), name.clone(), command.clone(), env.clone()) {
-                .Ok(produced) => {
-                    for l in produced {
-                        lines.push(l.clone())
+        let now = std.sys.Clock.now()
+        let mut_progress: bool = false
+        let idx: u64 = 0
+        while idx < active.len() {
+            let st = bones_first.io.poll_job(mut active[idx], now)
+            if st is .Running {
+                idx += 1
+            } else {
+                let job = match try active.remove(idx) {
+                    .Ok(v) => v,
+                    .Err(_) => fail fail_active(move active, lines.clone(), st_err("running command vanished", "bones tasks")),
+                }
+                let tid = job.meta.id.clone()
+                let pidv: u64 = job.meta.pid.to_u64()
+                let res = bones_first.io.finish_job(move job)
+                let _ = active_ids.remove(tid.clone())
+                spawn_remove_quiet(root.clone(), pidv)
+                mut_progress = true
+                let n = match try bones_first.io.keep_output(root.clone(), "task ${tid}: ${name}", res.code, res.out.clone()) {
+                    .Ok(v) => v,
+                    .Err(e) => fail fail_active(move active, lines.clone(), from_io(e, "check .bones/out")),
+                }
+                let rs_now = states.lookup_str(tid.clone()) ?? RunState {}
+                let mine_since = rs_now.mine_since
+                let turn = rs_now.turn
+                let s1 = match try bones_first.state.state(root.clone()) {
+                    .Ok(v) => v,
+                    .Err(e) => fail fail_active(move active, lines.clone(), e),
+                }
+                if task_not_mine(s1.clone(), tid.clone(), mine_since) {
+                    lines.push("  ${tid}: the lead has changed its card")
+                    let _ = states.remove(tid.clone())
+                    let _ = given_up.insert(tid.clone())
+                } else {
+                    let state_done = match s1.tasks.lookup_str(tid.clone()) {
+                        .Some(tv) => tv.state == "done",
+                        .None => false,
                     }
-                },
-                .Err(e) => {
-                    let probs_txt = join_str(e.problems, "; ")
-                    lines.push("  ${tid}: ${probs_txt}")
-                },
-            }
-            let sr = bones_first.state.state(root.clone())?
-            let done_now = match sr.tasks.lookup_str(tid.clone()) {
-                .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
-                .None => false,
-            }
-            if !done_now {
-                let _ = given_up.insert(tid.clone());
+                    if state_done {
+                        lines.push("  ${tid}: done and merged")
+                        let _ = states.remove(tid.clone())
+                    } else {
+                        if res.code != .Some(0) {
+                            let why = match res.code {
+                                .None => "a timeout".clone(),
+                                .Some(c) => "exit code ${c}",
+                            }
+                            lines.push("  ${tid}: ${name} ended with ${why} (bones out ${n})")
+                        }
+                        match try bones_first.tasks.finish_task(root.clone(), tid.clone(), "".clone()) {
+                            .Ok(flines) => {
+                                let first = if flines.is_empty() { "".clone() } else { flines[0].clone() }
+                                lines.push("  ${first}")
+                                let _ = states.remove(tid.clone())
+                            }
+                            .Err(e) => {
+                                let p0 = if e.problems.is_empty() { "".clone() } else { e.problems[0].clone() }
+                                lines.push("  ${tid}: ${prefix_chars(first_line(p0.clone()), 200)}")
+                                let s2 = match try bones_first.state.state(root.clone()) {
+                                    .Ok(v) => v,
+                                    .Err(e2) => fail fail_active(move active, lines.clone(), e2),
+                                }
+                                let mut_refused = e.problems.clone()
+                                let s2_broken = !s2.broken.is_empty() && std.text.contains(p0.clone(), "not your fault")
+                                if s2_broken {
+                                    let data = std.json.object()
+                                    data.push("task", jstr(tid.clone()))
+                                    data.push("note", jstr("Complete, but not merged yet: ${prefix_chars(p0.clone(), 300)}. Hand it in again".clone()))
+                                    match try record_or_stop(root.clone(), "task_handover", data.finish()) {
+                                        .Ok(_) => {}
+                                        .Err(e2) => fail fail_active(move active, lines.clone(), e2),
+                                    }
+                                    let broken_txt = join_str(s2.broken.clone(), ", ")
+                                    lines.push("  ${tid}: complete; waits until ${broken_txt} is repaired")
+                                    let _ = states.remove(tid.clone())
+                                    let _ = given_up.insert(tid.clone())
+                                } else if task_not_mine(s2.clone(), tid.clone(), mine_since) {
+                                    lines.push("  ${tid}: the lead has changed its card")
+                                    let _ = states.remove(tid.clone())
+                                    let _ = given_up.insert(tid.clone())
+                                } else {
+                                    let fcount = task_fails(s2.clone(), tid.clone())
+                                    let diagnose_here = opt_eq_str(s2.diagnose.clone(), lid.clone())
+                                    if fcount >= 3 || (diagnose_here && fcount > 0) {
+                                        lines.push("  ${tid}: stopped, the cause has to be searched")
+                                        let _ = states.remove(tid.clone())
+                                        let _ = given_up.insert(tid.clone())
+                                    } else {
+                                        let probs_txt = prefix_chars(join_str(e.problems.clone(), "; "), 900)
+                                        let note = "Not accepted yet: ${probs_txt} | next: ${e.next}"
+                                        let data = std.json.object()
+                                        data.push("task", jstr(tid.clone()))
+                                        data.push("note", jstr(note))
+                                        match try record_or_stop(root.clone(), "task_handover", data.finish()) {
+                                            .Ok(_) => {}
+                                            .Err(e2) => fail fail_active(move active, lines.clone(), e2),
+                                        }
+                                        if turn >= 6 {
+                                            let problems: Vec<str> = []
+                                            problems.push("no accepted hand-in after 6 turns".clone())
+                                            for p in mut_refused.clone() {
+                                                problems.push(p.clone())
+                                            }
+                                            let limit: u64 = if problems.len() > 6 { 6 } else { problems.len() }
+                                            let kept_problems: Vec<str> = []
+                                            for i in 0..limit {
+                                                kept_problems.push(problems[i].clone())
+                                            }
+                                            let fail_data = std.json.object()
+                                            fail_data.push("task", jstr(tid.clone()))
+                                            fail_data.push("layer", jstr(lid.clone()))
+                                            fail_data.push("problems", jlist_str(kept_problems))
+                                            match try record_or_stop(root.clone(), "task_fail", fail_data.finish()) {
+                                                .Ok(_) => {}
+                                                .Err(e2) => fail fail_active(move active, lines.clone(), e2),
+                                            }
+                                            let last_ref = prefix_chars(join_str(mut_refused.clone(), "; "), 600)
+                                            let tell_data = std.json.object()
+                                            tell_data.push("from", jstr(tid.clone()))
+                                            tell_data.push("type", jstr("blocked".clone()))
+                                            tell_data.push("to", jlist_str(["lead".clone()]))
+                                            tell_data.push("text", jstr("6 turns without an accepted hand-in. The last refusal: ${last_ref}".clone()))
+                                            match try record_or_stop(root.clone(), "tell", tell_data.finish()) {
+                                                .Ok(_) => {}
+                                                .Err(e2) => fail fail_active(move active, lines.clone(), e2),
+                                            }
+                                            lines.push("  ${tid}: no result after 6 turns")
+                                            let _ = states.remove(tid.clone())
+                                            let _ = given_up.insert(tid.clone())
+                                        } else {
+                                            states.insert(tid.clone(), RunState { turn: turn + 1, mine_since: mine_since, refused: mut_refused, need_launch: true, active: false })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+        if mut_progress {
+            continue
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
     }
+    bones_first.io.abort_jobs(move active)
     let loaded = bones_first.tasks.load_tasks(root.clone())?
     let s = loaded.0
     let bad: Vec<str> = []
@@ -1124,7 +1366,7 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
         }
         let next = match bones_first.state.stuck(s.clone()) {
             .Some(v) => v,
-            .None => "bones.py tasks".clone(),
+            .None => "bones tasks".clone(),
         }
         let partial = ""
         for line in lines.clone() {
@@ -1134,7 +1376,7 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
         write_partial_stdout(partial)
         fail st_errs(problems, next, false)
     }
-    lines.push("NEXT: bones.py check".clone())
+    lines.push("NEXT: bones check".clone())
     output(lines)
 }
 
@@ -1146,7 +1388,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     let cur_opt = bones_first.state.current(s.clone())
     let cur: str = match cur_opt.clone() {
         .Some(v) => v,
-        .None => fail st_err("this layer has no tasks", "bones.py status"),
+        .None => fail st_err("this layer has no tasks", "bones status"),
     }
     let layer_opt = bones_first.checks.layer_of(c.clone(), cur.clone())
     let has_tasks = match layer_opt {
@@ -1154,7 +1396,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
         .None => false,
     }
     if !has_tasks {
-        fail st_err("this layer has no tasks", "bones.py status")
+        fail st_err("this layer has no tasks", "bones status")
     }
     let asked: Vec<str> = []
     for m in bones_first.checks.waiting_for(s.clone(), "lead".clone()) {
@@ -1164,7 +1406,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
         asked.push("message ${n} from ${who}: ${txt}")
     }
     if !asked.is_empty() {
-        fail st_errs(asked, "bones.py reply N lead \"...\", then bones.py spawn", false)
+        fail st_errs(asked, "bones reply N lead \"...\", then bones spawn", false)
     }
     let _ = bones_first.tasks.role_config("worker".clone())?
     let lock_path = bones_first.io.P(root.clone(), ["spawn.lock".clone()])
@@ -1174,14 +1416,64 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     }
     let lock: std.sys.Fs.Lock = match lock_opt {
         .Some(l) => l,
-        .None => fail st_err("bones.py spawn is already at work here", "bones.py tasks"),
+        .None => fail st_err("bones spawn is already at work here", "bones tasks"),
     }
     defer bones_first.io.unlock(move lock)
+    cleanup_orphans(root.clone())
+    remove_quiet(stop_path(root.clone()))
     let timeout = opts.timeout
     let out = run_graph(root.clone(), cur, timeout)?
     out
 }
 
-pub fn on_term() -> i32 {
+priv fn fallback_spawn_json() -> Option<str> needs { std.sys.Fs } {
+    match bones_first.io.find_root(".".clone()) {
+        .Some(root) => .Some(spawn_path(root)),
+        .None => .None,
+    }
+}
+
+pub fn on_term() -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let from_env: Option<str> = match std.sys.Env.var("BONES_SPAWN_JSON".clone()) {
+        .Some(p) => if p.is_empty() { fallback_spawn_json() } else { .Some(p.clone()) },
+        .None => fallback_spawn_json(),
+    }
+    match from_env {
+        .Some(path) => {
+            let raw = match try std.sys.Fs.read(path.clone()) {
+                .Ok(v) => v,
+                .Err(_) => [],
+            }
+            let text = std.text.from_utf8_lossy(raw)
+            if !text.is_empty() {
+                let v = match try std.json.Value.parse(text) {
+                    .Ok(v) => v,
+                    .Err(_) => std.json.Value.Null,
+                }
+                let kids = fget(v, "children")
+                let kid_keys = bones_first.contract.object_keys(kids.clone()) ?? []
+                let is_kids_obj = std.json.Value.is_object(kids.clone())
+                if is_kids_obj {
+                    for i in 0..kid_keys.len() {
+                        let pid: u64 = std.num.parse_u64(kid_keys[i].clone()) ?? 0
+                        if pid > 0 {
+                            bones_first.io.kill_tree(pid)
+                        }
+                    }
+                    let stop = match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+                        .Ok(parent) => std.path.join_in(std.path.host_flavor(), parent, "spawn.stop".clone()),
+                        .Err(_) => "".clone(),
+                    }
+                    if !stop.is_empty() {
+                        match try std.sys.Fs.write_atomic(stop, std.bytes.of_str("stop\n")) {
+                            .Ok(_) => {}
+                            .Err(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
     143
 }

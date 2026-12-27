@@ -303,32 +303,17 @@ priv fn touch_with_state(x: std.json.Value, s: bones_first.state.State) -> Vec<s
 }
 
 
-pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
-    let cmd: str = fstr_or(k, "check", "")
-    let timeout: u64 = match fopt(k, "timeout") {
+priv fn timeout_of(k: std.json.Value) -> u64 {
+    match fopt(k, "timeout") {
         .Some(tv) => match bones_first.contract.as_int(tv) {
             .Some(n) => if n > 0 { n.to_u64() } else { DEFAULT_TIMEOUT },
             .None => DEFAULT_TIMEOUT,
         },
         .None => DEFAULT_TIMEOUT,
     }
-    let noenv: [(str, Option<str>)] = []
-    let run_res = match try bones_first.io.run_command(cmd.clone(), root, timeout, .None, noenv) {
-        .Ok(v) => v,
-        .Err(e) => fail from_io(e),
-    }
-    let code: Option<i32> = run_res.0
-    let out: str = run_res.1
-    let keep_root: str = match keep_in {
-        .Some(p) => {
-            if p.is_empty() {
-                root.clone()
-            } else {
-                p.clone()
-            }
-        }
-        .None => root.clone(),
-    }
+}
+
+priv fn criterion_outcome(k: std.json.Value, keep_root: str, cmd: str, timeout: u64, code: Option<i32>, out: str) -> CriterionResult needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let kept: u64 = match try bones_first.io.keep_output(keep_root, cmd.clone(), code, out.clone()) {
         .Ok(v) => v,
         .Err(e) => fail from_io(e),
@@ -401,12 +386,72 @@ pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> Crit
     }
 }
 
+pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+    let cmd: str = fstr_or(k, "check", "")
+    let timeout: u64 = timeout_of(k)
+    let noenv: [(str, Option<str>)] = []
+    let run_res = match try bones_first.io.run_command(cmd.clone(), root, timeout, .None, noenv) {
+        .Ok(v) => v,
+        .Err(e) => fail from_io(e),
+    }
+    let keep_root: str = match keep_in {
+        .Some(p) => {
+            if p.is_empty() {
+                root.clone()
+            } else {
+                p.clone()
+            }
+        }
+        .None => root.clone(),
+    }
+    criterion_outcome(k, keep_root, cmd, timeout, run_res.0, run_res.1)?
+}
+
+priv fn cpu_guess() -> u64 needs { std.sys.Env } {
+    match std.sys.Env.var("NUMBER_OF_PROCESSORS") {
+        .Some(v) => std.num.parse_u64(v) ?? 1,
+        .None => 1,
+    }
+}
+
 pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
     let out: Map<str, CriterionResult> = Map.new()
+    let n: u64 = cards.len()
+    if n == 0 {
+        return out
+    }
+    let cpus: u64 = cpu_guess()
+    let base: u64 = if cpus > TOGETHER { cpus } else { TOGETHER }
+    let capped: u64 = if base > 8 { 8 } else { base }
+    let many: u64 = if capped > n { n } else { capped }
+    let specs: Vec<bones_first.io.JobSpec> = []
     for k in cards {
-        let r = run_criterion(k, root, .None)?
-        if r.ok {
-            out.insert(fstr_or(k, "id", ""), r)
+        let empt: Vec<(str, Option<str>)> = []
+        specs.push(bones_first.io.JobSpec {
+            id: fstr_or(k, "id", ""),
+            cmd: fstr_or(k, "check", ""),
+            root: root.clone(),
+            timeout_s: timeout_of(k),
+            text_in: .None,
+            env: empt.clone(),
+            uses: f_str_list(k, "uses"),
+        })
+    }
+    let results = match try bones_first.io.run_batch(specs, many) {
+        .Ok(v) => v,
+        .Err(e) => fail from_io(e),
+    }
+    let by_id: Map<str, std.json.Value> = Map.new()
+    for k in cards {
+        by_id.insert(fstr_or(k, "id", ""), k.clone())
+    }
+    for r in results {
+        let k = by_id.lookup_str(r.id.clone()) ?? std.json.Value.Null
+        let cmd: str = fstr_or(k.clone(), "check", "")
+        let timeout: u64 = timeout_of(k.clone())
+        let res = criterion_outcome(k, root.clone(), cmd, timeout, r.code, r.out)?
+        if res.ok {
+            out.insert(res.criterion.clone(), res)
         }
     }
     out

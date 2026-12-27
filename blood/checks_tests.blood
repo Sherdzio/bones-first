@@ -25,6 +25,22 @@ priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
     o.finish()
 }
 
+priv fn exit_cmd_t(code: i64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "exit /b ${code}"
+    } else {
+        "exit ${code}"
+    }
+}
+
+priv fn sleep_cmd_t(seconds: u64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "ping -n ${seconds + 1} 127.0.0.1 > nul"
+    } else {
+        "sleep ${seconds}"
+    }
+}
+
 priv fn str_list_val(xs: [str]) -> std.json.Value {
     let b: buf<std.json.Value> = std.buf.new()
     for x in xs {
@@ -146,10 +162,12 @@ test "run_criterion golden common outcomes" {
         let r1 = run_criterion(parse_j("{\"id\": \"C_OK\", \"text\": \"ok command\", \"check\": \"echo ok\"}")?, root, .None)?
         assert r1.criterion == "C_OK" && r1.ok && r1.why == "exit code 0" && r1.out == 1 && r1.tail == "ok"
 
-        let r2 = run_criterion(parse_j("{\"id\": \"C_EXIT\", \"text\": \"nonzero command\", \"check\": \"exit /b 4\"}")?, root, .None)?
+        let r2 = run_criterion(parse_j("{\"id\": \"C_EXIT\", \"text\": \"nonzero command\", \"check\": \"${exit_cmd_t(4)}\"}")?, root, .None)?
         assert r2.criterion == "C_EXIT" && !r2.ok && r2.why == "exit code 4" && r2.out == 2 && r2.tail == ""
 
-        let r3 = run_criterion(parse_j("{\"id\": \"C_MFOK\", \"text\": \"must fail\", \"check\": \"echo fail happened & exit /b 1\", \"must_fail\": true, \"expect\": \"fail\"}")?, root, .None)?
+        let fail_line = if std.sys.host_is_windows() { "echo fail happened & exit /b 1" } else { "echo fail happened; exit 1" }
+        let mfok = "{\"id\": \"C_MFOK\", \"text\": \"must fail\", \"check\": \"${fail_line}\", \"must_fail\": true, \"expect\": \"fail\"}"
+        let r3 = run_criterion(parse_j(mfok)?, root, .None)?
         assert r3.criterion == "C_MFOK" && r3.ok && r3.why == "failed as it must" && r3.out == 3 && r3.tail == "fail happened"
 
         let r4 = run_criterion(parse_j("{\"id\": \"C_MFBAD\", \"text\": \"must fail but passes\", \"check\": \"echo passed\", \"must_fail\": true}")?, root, .None)?
@@ -162,7 +180,8 @@ test "run_criterion golden common outcomes" {
         assert r6.criterion == "C_MISSING" && !r6.ok && r6.why == "the command could not be run" && r6.out == 6
         assert std.text.contains(r6.tail, "not recognized")
 
-        let r7 = run_criterion(parse_j("{\"id\": \"C_TIMEOUT\", \"text\": \"slow\", \"check\": \"ping -n 8 127.0.0.1 > nul\", \"timeout\": 1}")?, root, .None)?
+        let slow = "{\"id\": \"C_TIMEOUT\", \"text\": \"slow\", \"check\": \"${sleep_cmd_t(7)}\", \"timeout\": 1}"
+        let r7 = run_criterion(parse_j(slow)?, root, .None)?
         assert r7.criterion == "C_TIMEOUT" && !r7.ok && r7.why == "timed out after 1 s" && r7.out == 7 && r7.tail == ""
     }
 }
@@ -194,7 +213,7 @@ test "run_together keeps only passing cards and runs all of them" {
         put_text(root, "docs/guide.md", "guide\n")?
         let cards = [
             parse_j("{\"id\": \"K1\", \"text\": \"first passes\", \"check\": \"echo together-one\"}")?,
-            parse_j("{\"id\": \"K2\", \"text\": \"second fails\", \"check\": \"exit /b 7\"}")?,
+            parse_j("{\"id\": \"K2\", \"text\": \"second fails\", \"check\": \"${exit_cmd_t(7)}\"}")?,
             parse_j("{\"id\": \"K3\", \"text\": \"third passes\", \"check\": \"echo together-three\"}")?,
         ]
         let got = run_together(cards, root)?
@@ -217,6 +236,66 @@ test "run_together keeps only passing cards and runs all of them" {
     }
 }
 
+
+test "run_together runs independent criteria at the same time" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-together-par")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c1 = if std.sys.host_is_windows() {
+            "echo s1 > s1.txt & ping -n 2 127.0.0.1 > nul & echo done1".clone()
+        } else {
+            "echo s1 > s1.txt; sleep 1; echo done1".clone()
+        }
+        let c2 = if std.sys.host_is_windows() {
+            "echo s2 > s2.txt & ping -n 2 127.0.0.1 > nul & echo done2".clone()
+        } else {
+            "echo s2 > s2.txt; sleep 1; echo done2".clone()
+        }
+        let cards = [
+            parse_j("{\"id\": \"P1\", \"text\": \"first slow\", \"check\": \"${c1}\", \"uses\": [\"r1\"]}")?,
+            parse_j("{\"id\": \"P2\", \"text\": \"second slow\", \"check\": \"${c2}\", \"uses\": [\"r2\"]}")?,
+        ]
+        let t0 = std.sys.Clock.now()
+        let got = run_together(cards, root.clone())?
+        let t1 = std.sys.Clock.now()
+        assert got.len() == 2
+        assert got.contains_str("P1")
+        assert got.contains_str("P2")
+        let elapsed_ms: u64 = (t1 - t0) / 1_000_000
+        assert elapsed_ms < 1700
+        assert std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), root.clone(), "s1.txt"))?
+        assert std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), root.clone(), "s2.txt"))?
+    }
+}
+
+test "run_together serializes criteria sharing uses" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-together-uses")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let c1 = if std.sys.host_is_windows() {
+            "ping -n 2 127.0.0.1 > nul & echo one".clone()
+        } else {
+            "sleep 1; echo one".clone()
+        }
+        let c2 = if std.sys.host_is_windows() {
+            "ping -n 2 127.0.0.1 > nul & echo two".clone()
+        } else {
+            "sleep 1; echo two".clone()
+        }
+        let cards = [
+            parse_j("{\"id\": \"U1\", \"text\": \"first shared\", \"check\": \"${c1}\", \"uses\": [\"shared\", \"a\"]}")?,
+            parse_j("{\"id\": \"U2\", \"text\": \"second shared\", \"check\": \"${c2}\", \"uses\": [\"shared\", \"b\"]}")?,
+        ]
+        let t0 = std.sys.Clock.now()
+        let got = run_together(cards, root)?
+        let t1 = std.sys.Clock.now()
+        assert got.len() == 2
+        let elapsed_ms: u64 = (t1 - t0) / 1_000_000
+        assert elapsed_ms >= 1700
+    }
+}
 
 test "verdict_state golden missing failed stale fresh doubts facts" {
     provide { std.sys.Host } {
@@ -348,7 +427,9 @@ test "evaluate golden commands cards criteria verdict missing" {
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
         put_text(root, "docs/guide.md", "guide\n")?
-        let c = parse_j(r#"{"goal":"evaluate fixture one","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"out_of_scope":[],"questions":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task goal text","check":"echo task-ok","writes":["src/**"]},{"id":"T2","goal":"replaced goal text","check":"exit /b 9","writes":["src/**"]},{"id":"T3","goal":"replacement goal text","check":"echo replacement","writes":["src/**"],"replaces":["T2"]}],"criteria":[{"id":"C1","text":"first check passes","check":"echo ok"},{"id":"C2","text":"second check fails","check":"exit /b 5"},{"id":"J1","text":"judged by eye","judge":"Does guide read well?","watch":["docs/guide.md"]}]}]}"#)?
+        let c_raw = r#"{"goal":"evaluate fixture one","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"out_of_scope":[],"questions":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task goal text","check":"echo task-ok","writes":["src/**"]},{"id":"T2","goal":"replaced goal text","check":"exit /b 9","writes":["src/**"]},{"id":"T3","goal":"replacement goal text","check":"echo replacement","writes":["src/**"],"replaces":["T2"]}],"criteria":[{"id":"C1","text":"first check passes","check":"echo ok"},{"id":"C2","text":"second check fails","check":"exit /b 5"},{"id":"J1","text":"judged by eye","judge":"Does guide read well?","watch":["docs/guide.md"]}]}]}"#
+        let c_fixed = std.text.replace(std.text.replace(c_raw, "exit /b 9", exit_cmd_t(9).clone()), "exit /b 5", exit_cmd_t(5).clone())
+        let c = parse_j(c_fixed)?
         let s = bones_first.state.State {}
         let ev = evaluate(root, s, c, "L1", false)?
         assert std.sys.Stdio.Capture.stdout_text()? == "  ok   T1: task goal text (exit code 0)\n  ok   T3: replacement goal text (exit code 0)\n  ok   C1: first check passes (exit code 0)\n  FAIL C2: second check fails (exit code 5)\n  WAIT J1: judged by eye (verdict missing)\n"
@@ -372,7 +453,8 @@ test "evaluate reruns failing task check alone" {
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
         put_text(root, "docs/guide.md", "guide\n")?
-        let c = parse_j(r#"{"goal":"evaluate failing task fixture","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task fails","check":"exit /b 3","writes":["src/**"]}],"criteria":[]}]}"#)?
+        let c_raw = r#"{"goal":"evaluate failing task fixture","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["**"],"tasks":[{"id":"T1","goal":"task fails","check":"exit /b 3","writes":["src/**"]}],"criteria":[]}]}"#
+        let c = parse_j(std.text.replace(c_raw, "exit /b 3", exit_cmd_t(3).clone()))?
         let s = bones_first.state.State {}
         let ev = evaluate(root, s, c, "L1", false)?
         assert std.sys.Stdio.Capture.stdout_text()? == "  FAIL T1: task fails (exit code 3)\n"

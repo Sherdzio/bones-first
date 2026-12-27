@@ -127,7 +127,7 @@ priv fn outer_task(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
     .Some((parent, parts[n - 1].clone()))
 }
 
-pub fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     match outer_task(root.clone()) {
         .Some(pair) => {
             let m = bones_first.brief.me(pair.0.clone())
@@ -138,7 +138,7 @@ pub fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env 
 }
 
 
-priv fn report_error(root: str, e: bones_first.state.StateError) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn report_error(root: str, e: bones_first.state.StateError) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     for p in e.problems.clone() {
         if !print_line("PROBLEM: ${p}") {
             return 0
@@ -384,13 +384,12 @@ priv fn ask_submit(root: str, role: str, path: str) -> bones_first.commands_core
     bones_first.commands_core.cmd_critic(root, opts)
 }
 
-priv fn wrap_ask_error(root: str, role: str, path: str, result: bones_first.commands_core.CommandResult) -> bones_first.commands_core.CommandResult {
-    let _ = root
+priv fn wrap_ask_error(role: str, path: str, result: bones_first.commands_core.CommandResult) -> bones_first.commands_core.CommandResult {
     match result.error.clone() {
         .Some(e) => if is_incomplete_review_next(e.next.clone()) {
             let wrapped = bones_first.state.StateError {
                 problems: e.problems.clone(),
-                next: "bones.py ask ${role} again: the answer was incomplete (it is in ${path})",
+                next: "bones ask ${role} again: the answer was incomplete (it is in ${path})",
                 user: false,
             }
             bones_first.commands_core.CommandResult {
@@ -434,11 +433,6 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
     match try bones_first.brief.cmd_ask(root.clone(), ask_opts) {
         .Ok(res) => {
             if is_worker {
-                if !res.lines.is_empty() {
-                    if !print_line(res.lines[0].clone()) {
-                        return 0
-                    }
-                }
                 let mid_end = if res.lines.len() > 1 { res.lines.len() - 1 } else { 1 }
                 let i: u64 = 1
                 while i < mid_end {
@@ -465,12 +459,16 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
                 }
                 return 0
             }
-            if !print_lines(res.lines.clone()) {
-                return 0
+            let i: u64 = 1
+            while i < res.lines.len() {
+                if !print_line(res.lines[i].clone()) {
+                    return 0
+                }
+                i += 1
             }
             let path = res.reply_path ?? "".clone()
             let submission = ask_submit(root.clone(), role.clone(), path.clone())
-            let wrapped = wrap_ask_error(root.clone(), role, path, submission)
+            let wrapped = wrap_ask_error(role, path, submission)
             process_core(root, wrapped)
         },
         .Err(e) => {
@@ -490,9 +488,6 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
                     let command_error = std.text.starts_with(e.next.clone(), "fix the command in ")
                         || std.text.cmp(e.next.clone(), "check .bones/out") == .Equal
                     if new_out_seen || not_answered || no_json || only_look || command_error {
-                        if !print_line("Asking ${nm} (${role}) ...") {
-                            return 0
-                        }
                         if !is_worker && !not_answered {
                             match before_opt {
                                 .Some(pair) => match review_extra_line(root.clone(), pair.0, pair.1, nm.clone()) {
@@ -518,7 +513,6 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
 
 
 priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    let _ = root_arg
     match inv {
         .Init(opts) => process_core(root.clone(), bones_first.commands_core.cmd_init(root_arg.clone(), opts)),
         .Status => match try bones_first.commands_tasks.cmd_status(root.clone()) {
@@ -630,8 +624,18 @@ priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocati
         .Gate(opts) => process_core(root.clone(), bones_first.commands_core.cmd_gate(root.clone(), opts)),
         .HookStop => process_core(root.clone(), bones_first.commands_core.cmd_hook_stop(root.clone())),
         .Archive(opts) => process_core(root.clone(), bones_first.commands_core.cmd_archive(root.clone(), opts)),
-        .Help(_) => 0,
-        .Version => 0,
+        .Help(target) => {
+            let text = match target {
+                .Some(c) => bones_first.cli.help_for(c),
+                .None => bones_first.cli.help_text(),
+            }
+            let _ = write_stdout_raw(text)
+            0
+        },
+        .Version => {
+            let _ = write_stdout_raw(bones_first.cli.version_text())
+            0
+        },
     }
 }
 
@@ -644,18 +648,8 @@ pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process,
         },
     }
     match parsed.invocation.clone() {
-        .Help(target) => {
-            let text = match target {
-                .Some(c) => bones_first.cli.help_for(c),
-                .None => bones_first.cli.help_text(),
-            }
-            let _ = write_stdout_raw(text)
-            return 0
-        },
-        .Version => {
-            let _ = write_stdout_raw(bones_first.cli.version_text())
-            return 0
-        },
+        .Help(_) => return dispatch(parsed.root.clone(), "".clone(), parsed.invocation.clone()),
+        .Version => return dispatch(parsed.root.clone(), "".clone(), parsed.invocation.clone()),
         _ => {},
     }
     let cmd_name = bones_first.cli.ParsedCommand.command_name(parsed.clone())

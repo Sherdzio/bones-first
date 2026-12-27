@@ -2,7 +2,7 @@ namespace bones_first.state
 
 pub const MAX_ROUNDS: u64 = 3
 pub const MAX_ANALYSES: u64 = 3
-pub const ASK_ROLES: str = "ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - by you as a fresh subagent, or by a command of its own? Then bones.py roles --set ROLE NAME [COMMAND] for each, bones.py roles --test, and init again. Details: references/models.md"
+pub const ASK_ROLES: str = "ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - by you as a fresh subagent, or by a command of its own? Then bones roles --set ROLE NAME [COMMAND] for each, bones roles --test, and init again. Details: references/models.md"
 
 @derive(Eq)
 pub struct StateError {
@@ -1195,7 +1195,7 @@ pub fn state(root: str) -> State needs { std.sys.Fs } fails { StateError } {
     if root.is_empty() {
         fail StateError {
             problems: ["no .bones folder here"],
-            next: "bones.py init --request \"the user's own words\" --kind general|code|research",
+            next: "bones init --request \"the user's own words\" --kind general|code|research",
             user: false,
         }
     }
@@ -1213,7 +1213,7 @@ pub fn state(root: str) -> State needs { std.sys.Fs } fails { StateError } {
     if log.is_empty() {
         fail StateError {
             problems: ["the log is empty"],
-            next: "bones.py init --request \"the user's own words\" --kind general|code|research",
+            next: "bones init --request \"the user's own words\" --kind general|code|research",
             user: false,
         }
     }
@@ -1388,9 +1388,9 @@ priv fn via_impl(role: str, alone: bool) -> str needs { std.sys.Env, std.sys.Fs 
         } else {
             verb.push(role)
         }
-        let out = "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief "
+        let out = "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief "
         out.push(role)
-        out.push(", save the JSON, bones.py ")
+        out.push(", save the JSON, bones ")
         out.push(verb)
         out.push(" FILE")
         return out
@@ -1398,7 +1398,7 @@ priv fn via_impl(role: str, alone: bool) -> str needs { std.sys.Env, std.sys.Fs 
     match role_command(role) {
         .Some(cmd) => {
             if !cmd.is_empty() {
-                let out = "bones.py ask "
+                let out = "bones ask "
                 out.push(role)
                 if std.text.cmp(role, "diagnose") == .Equal {
                     out.push(" --say \"your own view of the cause\"")
@@ -1409,11 +1409,11 @@ priv fn via_impl(role: str, alone: bool) -> str needs { std.sys.Env, std.sys.Fs 
         .None => {}
     }
     if std.text.cmp(role, "critic") == .Equal {
-        "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE".clone()
+        "bones brief critic -> give it to a fresh reviewer -> bones critic FILE".clone()
     } else if std.text.cmp(role, "verifier") == .Equal {
-        "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE".clone()
+        "bones brief verifier -> give it to a fresh context -> bones verdict FILE".clone()
     } else if std.text.cmp(role, "diagnose") == .Equal {
-        "bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE".clone()
+        "bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE".clone()
     } else {
         ""
     }
@@ -1433,10 +1433,10 @@ pub fn via_for(s: State, role: str) -> str needs { std.sys.Env, std.sys.Fs } {
 
 pub fn stuck(s: State) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if s.escalated is .Some(_) {
-        return .Some("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\"".clone())
+        return .Some("show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"".clone())
     }
     if s.critic_stalled {
-        return .Some("show the user the findings and what was tried, then bones.py decide --choice retry|stop --quote \"their words\"".clone())
+        return .Some("show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\"".clone())
     }
     if s.diagnose is .Some(_) {
         let out = "stop repairing. "
@@ -1450,7 +1450,7 @@ pub fn require_locked(s: State, c: std.json.Value, diagnosing: bool) needs { std
     if s.stopped is .Some(_) {
         fail StateError {
             problems: ["the user stopped this task"],
-            next: "bones.py archive, then init a new task",
+            next: "bones archive, then init a new task",
             user: true,
         }
     }
@@ -1458,7 +1458,7 @@ pub fn require_locked(s: State, c: std.json.Value, diagnosing: bool) needs { std
         if std.text.cmp(bones_first.io.digest(c), lk) != .Equal {
             fail StateError {
                 problems: ["contract.json was changed after the lock"],
-                next: "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\"",
+                next: "restore .bones/contract.locked.json, or bones amend --reason \"why the goal posts move\"",
                 user: false,
             }
         }
@@ -1503,14 +1503,14 @@ pub fn require_locked(s: State, c: std.json.Value, diagnosing: bool) needs { std
 
 pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
     if s.critic_stalled {
-        return stuck(s) ?? "bones.py decide --choice retry|stop --quote \"their words\""
+        return stuck(s) ?? "bones decide --choice retry|stop --quote \"their words\""
     }
     let request: str = match s.request {
         .Some(r) => r.clone(),
         .None => "",
     }
     if !bones_first.contract.contract_problems(c, request).is_empty() {
-        return "fill in .bones/contract.json, then bones.py status"
+        return "fill in .bones/contract.json, then bones status"
     }
     let size_small: bool = match fstr(c, "size") {
         .Some(sz) => std.text.cmp(sz, "small") == .Equal,
@@ -1528,7 +1528,7 @@ pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sy
         }
         if !reviewed_same {
             if s.look_first {
-                return "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones.py status"
+                return "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones status"
             }
             return via_for(s, "critic")
         }
@@ -1540,5 +1540,5 @@ pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sy
     if critic_open {
         return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
     }
-    "bones.py lock"
+    "bones lock"
 }

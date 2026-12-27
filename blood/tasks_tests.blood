@@ -42,6 +42,14 @@ priv fn exists_at(root: str, rel: str) -> bool needs { std.sys.Fs } fails { std.
     std.sys.Fs.exists(join_path_t(root, rel))?
 }
 
+priv fn exit_cmd_s(code: i64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "exit /b ${code}"
+    } else {
+        "exit ${code}"
+    }
+}
+
 priv fn card_json(tid: str, writes: [str], shares: [str], check: str, own_lead: bool) -> std.json.Value {
     let goal = "part ${tid} exists and returns its value"
     let gives = "${tid} exists"
@@ -78,14 +86,14 @@ priv fn make_contract(cards: Vec<std.json.Value>) -> std.json.Value {
         ("scale", std.json.Value.from_u64(1)),
         ("name", jstr("Frame".clone())),
         ("touch", jlist_str(["app.py"])),
-        ("criteria", jlist_values([criterion_json("L1.1", "app has total", "exit /b 0")])),
+        ("criteria", jlist_values([criterion_json("L1.1", "app has total", "echo ok")])),
     ])
     let l2 = jobj_pairs([
         ("id", jstr("L2".clone())),
         ("scale", std.json.Value.from_u64(3)),
         ("name", jstr("Parts".clone())),
         ("tasks", jlist_values(cards)),
-        ("criteria", jlist_values([criterion_json("L2.1", "layer checks pass", "exit /b 0")])),
+        ("criteria", jlist_values([criterion_json("L2.1", "layer checks pass", "echo ok")])),
     ])
     jobj_pairs([
         ("goal", jstr("all parts exist and work together")),
@@ -210,6 +218,20 @@ test "copy_project keep_base origin and drop_copy golden" {
         assert !exists_at(W(root, []), "T1.0123456789abcdef.json")?
         assert !exists_at(W(root, []), "T1.theirs")?
         assert exists_at(root.clone(), "node_modules/pkg/index.js")?
+    }
+}
+
+test "link_dir links a folder on every host" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-link")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root.clone(), "real/a.txt", "linked\n")?
+        let src = join_path_t(root.clone(), "real")
+        let dst = join_path_t(root.clone(), "link")
+        link_dir(src, dst.clone())?
+        assert read_text_at(root.clone(), "link/a.txt")? == "linked\n"
+        assert std.sys.Fs.exists(dst)?
     }
 }
 
@@ -364,8 +386,8 @@ test "start task finish task sync task golden scenario" {
         let t = std.test.TempDir.with_prefix("bones-tasks-flow")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1.clone(), c2.clone()], .None)?
         start_task(root.clone(), "T1".clone())?
         start_task(root.clone(), "T2".clone())?
@@ -426,8 +448,8 @@ test "sync and finish conflict golden scenario" {
         let t = std.test.TempDir.with_prefix("bones-tasks-conflict")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1.clone(), c2.clone()], .Some("a\nb\nc\n".clone()))?
         start_task(root.clone(), "T1".clone())?
         start_task(root.clone(), "T2".clone())?
@@ -499,8 +521,8 @@ test "clean line by line join and failed check undo" {
             big.push_u64(i)
             big.push("\n\n\n")
         }
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1, c2], .Some(big.clone()))?
         start_task(root.clone(), "T1".clone())?
         start_task(root.clone(), "T2".clone())?
@@ -531,8 +553,8 @@ test "failed check records task_fail and keeps running copy" {
         let t = std.test.TempDir.with_prefix("bones-tasks-fail")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], "exit /b 1", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(1), false)
         setup_project(root.clone(), [c1, c2], .None)?
         start_task(root.clone(), "T1".clone())?
         start_task(root.clone(), "T2".clone())?
@@ -564,8 +586,8 @@ test "nested problems and changed outside writes" {
         let t = std.test.TempDir.with_prefix("bones-tasks-nested")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", true)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), true)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1.clone(), c2], .None)?
         start_task(root.clone(), "T1".clone())?
         let p1 = nested_problems(root.clone(), c1.clone(), "T1".clone())?
@@ -598,8 +620,8 @@ test "allow files spawning and show tasks" {
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
         put_text(root, "parts/extra.py", "EXTRA=0\n")?
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/extra.py"], [], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/extra.py"], [], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1, c2], .None)?
         let lock_path = bones_first.io.P(root.clone(), ["spawn.lock"])
         let maybe = bones_first.io.try_lock(lock_path)?
@@ -661,8 +683,8 @@ test "finish changed nothing and primes runners" {
         let t = std.test.TempDir.with_prefix("bones-tasks-emptychange")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", false)
-        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], "exit /b 0", false)
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
         setup_project(root.clone(), [c1, c2], .None)?
         let contract = bones_first.io.read_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), "locked contract")?
         let s = bones_first.state.state(root.clone())?

@@ -56,7 +56,7 @@ Do exactly one layer: `do_now`. The layers above it are not your concern yet, ev
 - Read what exists before you change it.
 - Change only files listed in `may_change`, and only as much as this layer needs.
 - Do the whole piece yourself, including its checks. Do not hand half of it on.
-- Rehearse with `bones.py check --dry`.
+- Rehearse with `bones check --dry`.
 - Do not judge your own work and do not weaken a criterion.
 - `known_causes` were proven after earlier failures. Do not repeat what failed.
 
@@ -105,12 +105,12 @@ Three attempts failed. The cause is probably not where everyone was looking, so 
 2. Leave the failing spot. Look at three or more places around it: the layer below, the inputs, the assumption in the contract, the check itself, the tools, what changed last.
 3. Collect at least two explanations: the surviving cause and at least one alternative. Find an experiment that would come out differently for each. Rule the alternative(s) out in `ruled_out`.
 4. If the work jumps back and forth between layers, compare their criteria: do two of them demand opposite things? Then the contract is the cause.
-5. Prove the cause that is left with a command whose output shows it, or with files that show it. The script runs your command. `bones.py check --dry` and `bones.py run` are free for experiments.
+5. Prove the cause that is left with a command whose output shows it, or with files that show it. The script runs your command. `bones check --dry` and `bones run` are free for experiments.
 6. Ask in which layer the cause **sits**. It is often below the one that fails. Name it in `layer_at_fault`; the work goes back there.
 7. Plan a repair that differs from everything tried so far.
 
 `earlier_causes_that_did_not_help` are not the cause. Look somewhere new.
-If the check or the contract itself is wrong, say so: that is a cause too, and the way out is `bones.py amend`.
+If the check or the contract itself is wrong, say so: that is a cause too, and the way out is `bones amend`.
 
 Answer with this JSON and nothing else:
 
@@ -533,32 +533,42 @@ pub fn pretty_json(v: std.json.Value) -> str {
 }
 
 
-pub fn python_name() -> str {
-    "python".clone()
+priv fn self_script() -> str needs { std.sys.Process } {
+    match try std.sys.Process.self_path() {
+        .Ok(v) => v,
+        .Err(_) => "bones".clone(),
+    }
 }
 
-pub fn script_file() -> str needs { std.sys.Env } {
+pub fn script_file() -> str needs { std.sys.Env, std.sys.Process } {
     match std.sys.Env.var("BONES_SCRIPT") {
         .Some(v) => if !v.is_empty() {
             v
         } else {
-            "scripts/bones.py".clone()
+            self_script()
         },
-        .None => "scripts/bones.py".clone(),
+        .None => self_script(),
     }
 }
 
-pub fn me(root: str) -> str needs { std.sys.Env } {
+pub fn me(root: str) -> str needs { std.sys.Env, std.sys.Process } {
     let sp = script_file()
-    let out = "${python_name()} \""
+    let quote = std.text.contains(sp.clone(), " ")
+    let out = ""
+    if quote {
+        out.push("\"")
+    }
     out.push(sp)
-    out.push("\" --root \"")
+    if quote {
+        out.push("\"")
+    }
+    out.push(" --root \"")
     out.push(root)
     out.push("\"")
     out
 }
 
-pub fn prompt_line(root: str, tid: str) -> str needs { std.sys.Env } {
+pub fn prompt_line(root: str, tid: str) -> str needs { std.sys.Env, std.sys.Process } {
     "  Run `${me(root)} brief task ${tid}` and do exactly what it says."
 }
 
@@ -713,7 +723,7 @@ pub fn role_config(role: str) -> RoleConfig needs { std.sys.Fs, std.sys.Env } fa
             if cmd.is_empty() {
                 fail bones_first.state.StateError {
                     problems: ["${name} (${role}) has no command of its own"],
-                    next: "bones.py brief ${role}, and give it to a fresh context of ${name}",
+                    next: "bones brief ${role}, and give it to a fresh context of ${name}",
                     user: false,
                 }
             }
@@ -754,7 +764,7 @@ pub fn role_config(role: str) -> RoleConfig needs { std.sys.Fs, std.sys.Env } fa
                 .Some(keys) => {
                     for k in move keys {
                         let v = fget(need_val, k)
-                        if !bones_first.contract.is_null(v) && bones_first.contract.as_str(v) is .None {
+                        if bones_first.contract.as_str(v) is .None {
                             bad_val = true
                         }
                     }
@@ -786,9 +796,7 @@ pub fn role_config(role: str) -> RoleConfig needs { std.sys.Fs, std.sys.Env } fa
                                     envs.insert(k, found)
                                 }
                             },
-                            .None => {
-                                gone.push("None".clone())
-                            },
+                            .None => {},
                         }
                     }
                 },
@@ -810,7 +818,7 @@ pub fn role_config(role: str) -> RoleConfig needs { std.sys.Fs, std.sys.Env } fa
         .None => {
             fail bones_first.state.StateError {
                 problems: ["${name} (${role}) has no command of its own"],
-                next: "bones.py brief ${role}, and give it to a fresh context of ${name}",
+                next: "bones brief ${role}, and give it to a fresh context of ${name}",
                 user: false,
             }
         },
@@ -930,7 +938,7 @@ priv fn fail_cycle(e: bones_first.taskgraph.CycleError, next: str) -> bones_firs
     }
 }
 
-priv fn skill_file() -> str needs { std.sys.Env } {
+priv fn skill_file() -> str needs { std.sys.Env, std.sys.Process } {
     match std.sys.Env.var("BONES_SKILL") {
         .Some(v) => if !v.is_empty() {
             v
@@ -941,7 +949,7 @@ priv fn skill_file() -> str needs { std.sys.Env } {
     }
 }
 
-priv fn script_adjacent_skill() -> str needs { std.sys.Env } {
+priv fn script_adjacent_skill() -> str needs { std.sys.Env, std.sys.Process } {
     let sp = script_file()
     let flavor = std.path.host_flavor()
     let d1: str = match try std.path.parent_in(flavor, sp) {
@@ -977,7 +985,7 @@ pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs 
         .None => .None,
     }
     if lh is .None {
-        fail bones_first.state.StateError { problems: ["the plan is not locked"], next: "bones.py status", user: false }
+        fail bones_first.state.StateError { problems: ["the plan is not locked"], next: "bones status", user: false }
     }
     let path = bones_first.io.P(root, ["contract.locked.json"])
     let c: std.json.Value = match try bones_first.io.read_json(path.clone(), "locked contract") {
@@ -1008,7 +1016,7 @@ pub fn card_of(c: std.json.Value, tid: str) -> (str, std.json.Value) fails { bon
             }
         }
     }
-    fail bones_first.state.StateError { problems: ["unknown task ${tid}"], next: "bones.py tasks", user: false }
+    fail bones_first.state.StateError { problems: ["unknown task ${tid}"], next: "bones tasks", user: false }
 }
 
 priv fn task_from_json(t: std.json.Value) -> bones_first.taskgraph.Task {
@@ -1053,17 +1061,10 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     }
     let states: Map<str, str> = Map.new()
     let used: std.Set<str> = std.Set.new()
-    let running: u64 = 0
     for t in ts {
         let tid = fstr_or(t, "id", "")
         let st = task_state_name(s, tid)
         states.insert(tid, st)
-    }
-    for t in ts {
-        let tid = fstr_or(t, "id", "")
-        let st = states.lookup_str(tid) ?? "open"
-        if std.text.cmp(st, "running") == .Equal {
-        }
     }
     let mut_running: u64 = 0
     for t in ts {
@@ -1084,7 +1085,7 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     let tg = taskgraph_tasks(ts)
     let chain_ids: Vec<str> = match bones_first.taskgraph.longest_chain(tg) {
         .Ok(v) => v,
-        .Err(e) => fail fail_cycle(e, "bones.py tasks"),
+        .Err(e) => fail fail_cycle(e, "bones tasks"),
     }
     let chain: Map<str, u64> = Map.new()
     for i in 0..chain_ids.len() {
@@ -1096,10 +1097,9 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
         let key = chain.lookup_str(tid) ?? ts.len()
         ranked.push(Ranked { idx: i, key: key })
     }
-    ranked.sort_by { a, b => compare_u64(a.key, b.key) }
+    ranked.sort_by { a, b => compare_u64(a.key, b.key).then(compare_u64(a.idx, b.idx)) }
     let out: Vec<str> = []
     let held: Vec<str> = []
-    let _ = running
     for r in move ranked {
         let t = ts[r.idx].clone()
         let tid = fstr_or(t, "id", "")
@@ -1149,15 +1149,15 @@ pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sy
         let tg = taskgraph_tasks(ts)
         let waves: Vec<Vec<str>> = match bones_first.taskgraph.waves(tg) {
             .Ok(v) => v,
-            .Err(e) => fail fail_cycle(e, "bones.py status"),
+            .Err(e) => fail fail_cycle(e, "bones status"),
         }
         let longest: Vec<str> = match bones_first.taskgraph.longest_chain(tg) {
             .Ok(v) => v,
-            .Err(e) => fail fail_cycle(e, "bones.py status"),
+            .Err(e) => fail fail_cycle(e, "bones status"),
         }
         let pair_list: Vec<(bones_first.taskgraph.Task, bones_first.taskgraph.Task)> = match bones_first.taskgraph.pairs(tg) {
             .Ok(v) => v,
-            .Err(e) => fail fail_cycle(e, "bones.py status"),
+            .Err(e) => fail fail_cycle(e, "bones status"),
         }
         let never_same: Vec<str> = []
         let reads_shares: Vec<str> = []
@@ -1331,9 +1331,9 @@ pub fn spawning(root: str) -> bool needs { std.sys.Fs } fails { bones_first.stat
     }
 }
 
-priv const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
+priv const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
 
-pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bones_first.state.StateError } {
     let cur = bones_first.state.current(s)
     let ts: Vec<std.json.Value> = match cur {
         .Some(lid) => match bones_first.checks.layer_of(c, lid) {
@@ -1343,7 +1343,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
         .None => [],
     }
     if ts.is_empty() {
-        fail bones_first.state.StateError { problems: ["this layer has no tasks"], next: "bones.py status", user: false }
+        fail bones_first.state.StateError { problems: ["this layer has no tasks"], next: "bones status", user: false }
     }
     let (ready, held) = ready_tasks(s, c)?
     let out: Vec<str> = []
@@ -1432,7 +1432,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
         let typ = bones_first.contract.py_str_opt(fopt(m, "type"))
         let from = bones_first.contract.py_str_opt(fopt(m, "from"))
         let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
-        out.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones.py reply ${n} lead \"...\"")
+        out.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones reply ${n} lead \"...\"")
     }
     let hurt: Vec<str> = []
     for k in s.broken {
@@ -1441,7 +1441,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
         }
     }
     if !hurt.is_empty() {
-        out.push("NEXT: bones.py task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"")
+        out.push("NEXT: bones task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"")
         return out
     }
     let running: Vec<str> = []
@@ -1453,12 +1453,12 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
     }
     let waiting_lead = !bones_first.checks.waiting_for(s, "lead").is_empty()
     if via_command("worker") && (!ready.is_empty() || !running.is_empty()) && waiting_lead && !spawning(root)? {
-        out.push("NEXT: answer the messages to you, then bones.py spawn")
+        out.push("NEXT: answer the messages to you, then bones spawn")
     } else if via_command("worker") && (!ready.is_empty() || !running.is_empty()) {
         if spawning(root)? {
-            out.push("NEXT: bones.py wait (spawn is at work); answer questions, then wait again")
+            out.push("NEXT: bones wait (spawn is at work); answer questions, then wait again")
         } else {
-            out.push("NEXT: bones.py spawn (in the background if your shell stops long commands)")
+            out.push("NEXT: bones spawn (in the background if your shell stops long commands)")
         }
     } else if !ready.is_empty() {
         let prefix: str = if waiting_lead {
@@ -1467,7 +1467,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
             "NEXT: "
         }
         let joined = join_chars(ready, " ")
-        out.push("${prefix}bones.py task start ${joined}")
+        out.push("${prefix}bones task start ${joined}")
         if !running.is_empty() {
             out.push("  (at work: ${join_chars(running, ", ")})")
         }
@@ -1487,16 +1487,16 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
             }
         } else if !running.is_empty() {
             let joined = join_chars(running, ", ")
-            out.push("NEXT: answer open messages, then bones.py wait, again and again until ${joined} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:")
+            out.push("NEXT: answer open messages, then bones wait, again and again until ${joined} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:")
             for tid in running {
                 out.push(prompt_line(root, tid))
             }
         } else if waiting_lead {
-            out.push("NEXT: answer the messages to you, then bones.py check")
+            out.push("NEXT: answer the messages to you, then bones check")
         } else if opt_str_eq(s.repair, cur) {
             out.push("NEXT: every task is done, but the layer is not right yet: ${REPAIR}")
         } else {
-            out.push("NEXT: every task is done. bones.py check")
+            out.push("NEXT: every task is done. bones check")
         }
     }
     out
@@ -2083,7 +2083,7 @@ priv fn list_has_opt(opt: Option<str>, needle: Option<str>) -> bool {
     }
 }
 
-priv fn script_root_dir() -> str needs { std.sys.Env } {
+priv fn script_root_dir() -> str needs { std.sys.Env, std.sys.Process } {
     let sp = script_file()
     let flavor = std.path.host_flavor()
     let d1: str = match try std.path.parent_in(flavor, sp.clone()) {
@@ -2151,7 +2151,7 @@ priv fn asked_any(s: bones_first.state.State, x: std.json.Value) -> bool {
     false
 }
 
-pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     if std.text.cmp(role, "task") == .Equal {
         return task_brief(root, task)?
     }
@@ -2159,7 +2159,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         .Some(t) => t,
         .None => fail bones_first.state.StateError {
             problems: ["no brief for role ${role}"],
-            next: "bones.py brief critic|worker|verifier|diagnose|task",
+            next: "bones brief critic|worker|verifier|diagnose|task",
             user: false,
         },
     }
@@ -2173,7 +2173,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             .Some(v) => v,
             .None => fail bones_first.state.StateError {
                 problems: ["no layer needs a wider search now"],
-                next: "bones.py status",
+                next: "bones status",
                 user: false,
             },
         }
@@ -2216,7 +2216,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
                 .Some(x) => if !bones_first.state.tasks_of(x).is_empty() {
                     fail bones_first.state.StateError {
                         problems: ["${cur} is cut into tasks"],
-                        next: "bones.py tasks",
+                        next: "bones tasks",
                         user: false,
                     }
                 },
@@ -2244,7 +2244,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         if !found_k {
             fail bones_first.state.StateError {
                 problems: ["no layer is open"],
-                next: "bones.py status",
+                next: "bones status",
                 user: false,
             }
         }
@@ -2252,7 +2252,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         if k >= ls.len() {
             fail bones_first.state.StateError {
                 problems: ["no layer is open"],
-                next: "bones.py status",
+                next: "bones status",
                 user: false,
             }
         }
@@ -2386,7 +2386,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             }
             fail bones_first.state.StateError {
                 problems: ["${lid_show} has nothing to judge by eye"],
-                next: "bones.py status",
+                next: "bones status",
                 user: false,
             }
         }
@@ -2534,26 +2534,24 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
     }
     if std.text.cmp(role, "worker") == .Equal || std.text.cmp(role, "diagnose") == .Equal {
         body.push("\nThe script: `")
-        body.push(python_name())
-        body.push(" \"")
         body.push(script_file())
-        body.push("\"`\n")
+        body.push("`\n")
     }
     body
 }
 
-pub fn cmd_brief(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn cmd_brief(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     let text = brief_text(root, role, layer, task, only)?
     text
 }
 
 
-pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     let tid_v: str = match nonempty_opt(tid.clone()) {
         .Some(v) => v,
         .None => fail bones_first.state.StateError {
             problems: ["which task?"],
-            next: "bones.py brief task T1",
+            next: "bones brief task T1",
             user: false,
         },
     }
@@ -2567,7 +2565,7 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     if std.text.cmp(xstate.state, "running") != .Equal {
         fail bones_first.state.StateError {
             problems: ["${tid_v} is not running"],
-            next: "bones.py task start ${tid_v}",
+            next: "bones task start ${tid_v}",
             user: false,
         }
     }
@@ -2589,7 +2587,7 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     }
     let up: Map<str, std.Set<str>> = match bones_first.taskgraph.ancestors(tg) {
         .Ok(v) => v,
-        .Err(e) => fail fail_cycle(e, "bones.py tasks"),
+        .Err(e) => fail fail_cycle(e, "bones tasks"),
     }
     let up_tid: std.Set<str> = up.lookup_str(tid_v.clone()) ?? std.Set.new()
     let t_card = card.clone()
@@ -2876,7 +2874,7 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
             let joined = join_chars(part.clone(), " ")
             fail bones_first.state.StateError {
                 problems: ["cannot read --set ${joined}"],
-                next: "bones.py roles --set critic|worker|verifier|diagnose NAME [\"COMMAND\"]",
+                next: "bones roles --set critic|worker|verifier|diagnose NAME [\"COMMAND\"]",
                 user: false,
             }
         }
@@ -2893,7 +2891,7 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
             let joined = join_chars(part.clone(), " ")
             fail bones_first.state.StateError {
                 problems: ["cannot read --set ${joined}"],
-                next: "bones.py roles --set critic|worker|verifier|diagnose NAME [\"COMMAND\"]",
+                next: "bones roles --set critic|worker|verifier|diagnose NAME [\"COMMAND\"]",
                 user: false,
             }
         }
@@ -2922,7 +2920,7 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
             if ctx < 1000 || (too_big && short_quote) {
                 fail bones_first.state.StateError {
                     problems: ["how much one agent may have to hold is the user's decision"],
-                    next: "bones.py roles --context TOKENS --quote \"the user's own words\"; without him: cut the work",
+                    next: "bones roles --context TOKENS --quote \"the user's own words\"; without him: cut the work",
                     user: false,
                 }
             }
@@ -3076,7 +3074,7 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
         let missing_text = join_chars(missing.clone(), ", ")
         lines.push("NEXT: still to choose: ${missing_text}. ${bones_first.state.ASK_ROLES}")
     } else {
-        lines.push("NEXT: bones.py status")
+        lines.push("NEXT: bones status")
     }
     RolesOutcome { lines: lines, missing: missing, error: .None }
 }
@@ -3159,9 +3157,8 @@ priv fn snapshot_after_review(root: str, start: u64) -> (Vec<(str, str)>, Vec<st
     (after, merged)
 }
 
-pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { bones_first.state.StateError } {
-    let loaded = bones_first.state.load(root.clone())?
-    let _ = loaded
+pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let _ = bones_first.state.load(root.clone())?
     let role = opts.role.clone()
     let roles_txt: str = roles_file() ?? "".clone()
     let cfg = role_config(role.clone())?
@@ -3210,6 +3207,10 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
     }
     let lines: Vec<str> = []
     lines.push("Asking ${name} (${role}) ...")
+    match try std.sys.Stdio.write_out(std.bytes.of_str("Asking ${name} (${role}) ...\n")) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
     let res = match try bones_first.io.run_command(command.clone(), root.clone(), timeout_s, .Some(prompt.clone()), envs) {
         .Ok(v) => v,
         .Err(e) => fail from_io(e, "fix the command in ${roles_txt}"),
@@ -3228,7 +3229,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         }
         fail bones_first.state.StateError {
             problems: ["${name} did not answer (${why})"],
-            next: "fix the command in ${roles_txt}, or use bones.py brief ${role}",
+            next: "fix the command in ${roles_txt}, or use bones brief ${role}",
             user: false,
         }
     }
@@ -3291,7 +3292,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
             reply_path: .None,
             notes: [],
             lines: lines,
-            next: "NEXT: read the changes, then bones.py check --dry".clone(),
+            next: "NEXT: read the changes, then bones check --dry".clone(),
             extra: extra,
         }
     }
@@ -3315,7 +3316,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
     } else {
         fail bones_first.state.StateError {
             problems: ["unknown role ${role}"],
-            next: "bones.py brief critic|worker|verifier|diagnose",
+            next: "bones brief critic|worker|verifier|diagnose",
             user: false,
         }
     }
@@ -3324,7 +3325,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         .Some(v) => v,
         .None => fail bones_first.state.StateError {
             problems: ["the answer has no JSON with '${key}'"],
-            next: "ask again, or read bones.py out ${n}",
+            next: "ask again, or read bones out ${n}",
             user: false,
         },
     }
@@ -3353,7 +3354,6 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         .Err(e) => fail from_io(e, next_for_io(e, path.clone())),
     }
     let notes: Vec<str> = []
-    notes.push("the role's submission handler (critic/verdict/diagnose) is not part of this module; the answer is saved at ${path}")
     AskResult {
         role: role.clone(),
         name: name.clone(),
@@ -3375,10 +3375,22 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
 priv const ASKED_MAY: [str; 5] = ["status", "brief", "run", "out", "hook-stop"]
 priv const TASK_MAY: [str; 5] = ["tasks", "tell", "inbox", "reply", "claims"]
 
-priv fn norm_root_path(p: str) -> str {
+priv fn norm_root_path(p: str) -> str needs { std.sys.Fs } {
+    let norm = std.path.normalize(p.clone())
+    let resolved: str = match try std.path.resolve(p.clone()) {
+        .Ok(v) => v,
+        .Err(_) => match try std.path.resolve(norm.clone()) {
+            .Ok(v) => v,
+            .Err(_) => norm.clone(),
+        },
+    }
+    let fold: bool = match std.path.host_flavor() {
+        .Windows => true,
+        .Posix => false,
+    }
     let out = ""
-    for c in p.chars() {
-        if c == '\\' || c == '/' {
+    for c in resolved.chars() {
+        if fold && c == '\\' {
             out.push("/")
         } else {
             std.text.push_scalar(mut out, c)
@@ -3390,14 +3402,22 @@ priv fn norm_root_path(p: str) -> str {
         mut_end -= 1
     }
     let trimmed: str = if mut_end == 0 {
-        "/".clone()
+        if std.text.starts_with(out.clone(), "/".clone()) {
+            "/".clone()
+        } else {
+            out.clone()
+        }
     } else {
         out[0..mut_end].clone()
     }
-    std.text.lower(trimmed)
+    if fold {
+        std.text.lower(trimmed)
+    } else {
+        trimmed
+    }
 }
 
-pub fn only_the_lead(root: str, cmd: str, dry: bool, do_op: str, ids: [str]) -> () needs { std.sys.Env } fails { bones_first.state.StateError } {
+pub fn only_the_lead(root: str, cmd: str, dry: bool, do_op: str, ids: [str]) -> () needs { std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
     let role_env: str = std.sys.Env.var("BONES_ROLE") ?? "".clone()
     let role = ""
     let home = ""
@@ -3433,8 +3453,8 @@ pub fn only_the_lead(root: str, cmd: str, dry: bool, do_op: str, ids: [str]) -> 
         }
     }
     fail bones_first.state.StateError {
-        problems: ["you are the ${role}: bones.py ${cmd} is for the lead"],
-        next: "do your part and answer; use bones.py check --dry to rehearse",
+        problems: ["you are the ${role}: bones ${cmd} is for the lead"],
+        next: "do your part and answer; use bones check --dry to rehearse",
         user: false,
     }
 }
@@ -3499,9 +3519,7 @@ priv fn task_id_state(s: bones_first.state.State, id: str) -> str {
     task_state_name(s, id)
 }
 
-priv fn tell_targets_taskgraph(root: str, c: std.json.Value, ts: [std.json.Value], sender: str, going: [str], message_type: str) -> (Vec<str>, Vec<str>) fails { bones_first.state.StateError } {
-    let _ = root
-    let _ = c
+priv fn tell_targets_taskgraph(ts: [std.json.Value], sender: str, going: [str], message_type: str) -> (Vec<str>, Vec<str>) fails { bones_first.state.StateError } {
     let tg: Vec<bones_first.taskgraph.Task> = []
     for t in ts {
         tg.push(task_from_json(t.clone()))
@@ -3526,11 +3544,11 @@ priv fn tell_targets_taskgraph(root: str, c: std.json.Value, ts: [std.json.Value
                     }
                 }
             },
-            .Err(e) => fail fail_cycle(e, "bones.py tasks"),
+            .Err(e) => fail fail_cycle(e, "bones tasks"),
         }
         let up: Map<str, std.Set<str>> = match bones_first.taskgraph.ancestors(tg.clone()) {
             .Ok(v) => v,
-            .Err(e) => fail fail_cycle(e, "bones.py tasks"),
+            .Err(e) => fail fail_cycle(e, "bones tasks"),
         }
         for k in going.clone() {
             let mut_in = near.contains_str(k.clone())
@@ -3552,7 +3570,7 @@ priv fn tell_targets_taskgraph(root: str, c: std.json.Value, ts: [std.json.Value
     } else if std.text.cmp(message_type, "change") == .Equal {
         let up: Map<str, std.Set<str>> = match bones_first.taskgraph.ancestors(tg.clone()) {
             .Ok(v) => v,
-            .Err(e) => fail fail_cycle(e, "bones.py tasks"),
+            .Err(e) => fail fail_cycle(e, "bones tasks"),
         }
         for k in going.clone() {
             match up.lookup_str(k.clone()) {
@@ -3593,14 +3611,14 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
     if std.text.cmp(sender.clone(), "lead") != .Equal && !list_has(ids.clone(), sender.clone()) {
         fail bones_first.state.StateError {
             problems: ["unknown sender ${sender}"],
-            next: "bones.py tell ID TYPE \"...\"",
+            next: "bones tell ID TYPE \"...\"",
             user: false,
         }
     }
     if std.text.char_count(std.text.trim(opts.text.clone())) < 15 {
         fail bones_first.state.StateError {
             problems: ["say it exactly: what was, what is now, or what you need"],
-            next: "bones.py tell ID TYPE \"...\"",
+            next: "bones tell ID TYPE \"...\"",
             user: false,
         }
     }
@@ -3670,11 +3688,11 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
     } else if std.text.cmp(message_type.clone(), "question") == .Equal || std.text.cmp(message_type.clone(), "blocked") == .Equal {
         to.push("lead".clone())
     } else if std.text.cmp(message_type.clone(), "assumption") == .Equal && std.text.cmp(sender.clone(), "lead") != .Equal && going.len() > MANY {
-        let pair = tell_targets_taskgraph(root.clone(), c.clone(), ts.clone(), sender.clone(), going.clone(), message_type.clone())?
+        let pair = tell_targets_taskgraph(ts.clone(), sender.clone(), going.clone(), message_type.clone())?
         to = pair.0
         fyi = pair.1
     } else if std.text.cmp(message_type.clone(), "change") == .Equal && std.text.cmp(sender.clone(), "lead") != .Equal {
-        let pair = tell_targets_taskgraph(root.clone(), c.clone(), ts.clone(), sender.clone(), going.clone(), message_type.clone())?
+        let pair = tell_targets_taskgraph(ts.clone(), sender.clone(), going.clone(), message_type.clone())?
         to = pair.0
     } else {
         for k in going.clone() {
@@ -3751,9 +3769,7 @@ priv fn seen_answers(root: str, who: str, now: Option<Vec<str>>) -> (std.Set<str
             let content = join_chars(words, " ")
             match try std.sys.write_text(path, content) {
                 .Ok(_) => {},
-                .Err(e) => {
-                    let _ = e
-                },
+                .Err(_) => {},
             }
         },
         .None => {},
@@ -3837,7 +3853,7 @@ pub fn cmd_inbox(root: str, opts: InboxOptions) -> Vec<str> needs { std.sys.Fs, 
     }
     let _ = seen_answers(root.clone(), who.clone(), .Some(keys))?
     if !mut_ms.is_empty() {
-        lines.push("NEXT: bones.py reply N ${who} \"what it means for your work\" (several with one answer: 1,2,5 or all)")
+        lines.push("NEXT: bones reply N ${who} \"what it means for your work\" (several with one answer: 1,2,5 or all)")
     } else {
         lines.push("Nothing waits for an answer.".clone())
     }
@@ -3895,7 +3911,7 @@ pub fn cmd_reply(root: str, opts: ReplyOptions) -> Vec<str> needs { std.sys.Fs, 
             },
             .None => fail bones_first.state.StateError {
                 problems: ["${n_raw} is no message number"],
-                next: "bones.py inbox ${who}",
+                next: "bones inbox ${who}",
                 user: false,
             },
         }
@@ -3904,7 +3920,7 @@ pub fn cmd_reply(root: str, opts: ReplyOptions) -> Vec<str> needs { std.sys.Fs, 
     if ns.is_empty() {
         fail bones_first.state.StateError {
             problems: ["nothing waits for an answer"],
-            next: "bones.py inbox ${who}",
+            next: "bones inbox ${who}",
             user: false,
         }
     }
@@ -3913,7 +3929,7 @@ pub fn cmd_reply(root: str, opts: ReplyOptions) -> Vec<str> needs { std.sys.Fs, 
         if bad {
             fail bones_first.state.StateError {
                 problems: ["message ${n} was not sent to ${who}"],
-                next: "bones.py inbox ${who}",
+                next: "bones inbox ${who}",
                 user: false,
             }
         }
@@ -3926,7 +3942,7 @@ pub fn cmd_reply(root: str, opts: ReplyOptions) -> Vec<str> needs { std.sys.Fs, 
         }
         fail bones_first.state.StateError {
             problems: ["answer in at least 10 characters${suffix}"],
-            next: "bones.py reply ${n_raw} ${who} \"...\"",
+            next: "bones reply ${n_raw} ${who} \"...\"",
             user: false,
         }
     }
@@ -3983,7 +3999,7 @@ priv fn wait_snapshot_key(s: bones_first.state.State, c: std.json.Value) -> str 
     out
 }
 
-pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     let first = bones_first.state.load(root.clone())?
     let mut_s: bones_first.state.State = first.0
     let mut_c: std.json.Value = first.1
@@ -3999,7 +4015,7 @@ pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, st
     if ts_count == 0 {
         fail bones_first.state.StateError {
             problems: ["this layer has no tasks"],
-            next: "bones.py status",
+            next: "bones status",
             user: false,
         }
     }

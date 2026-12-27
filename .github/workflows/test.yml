@@ -6,16 +6,30 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15-intel]
-        python: ["3.9", "3.13"]
-    runs-on: ${{ matrix.os }}
+  blood:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        working-directory: blood
+        run: blood check
+      - name: Build
+        working-directory: blood
+        run: blood build bones_first.main -o bones
+      - name: Test
+        working-directory: blood
+        run: blood test
+  reference-python:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+          python-version: "3.13"
+      - name: Reference oracle tests
+        run: python -m unittest discover -s tests -v

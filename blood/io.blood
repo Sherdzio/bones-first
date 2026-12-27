@@ -872,30 +872,60 @@ pub fn record(root: str, kind: str, data: std.json.Value) -> () needs { std.sys.
 }
 
 
-priv fn exit_code(ex: std.sys.Exit) -> i32 {
-    match ex {
-        .Code(c) => c.to_i32(),
-        .Signal(s) => s.to_i32(),
-        .Unknown => -1,
-    }
-}
-
 pub fn kill_tree(pid: u64) needs { std.sys.Process } {
-    let cmd = std.sys.command("taskkill")
-    std.sys.arg(mut cmd, "/F")
-    std.sys.arg(mut cmd, "/T")
-    std.sys.arg(mut cmd, "/PID")
-    let ps = ""
-    ps.push_u64(pid)
-    std.sys.arg(mut cmd, ps)
-    let r = try std.sys.Process.run_status(cmd)
-    match r {
-        .Ok(_) => {}
-        .Err(_) => {}
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("taskkill")
+        std.sys.arg(mut cmd, "/F")
+        std.sys.arg(mut cmd, "/T")
+        std.sys.arg(mut cmd, "/PID")
+        let ps = ""
+        ps.push_u64(pid)
+        std.sys.arg(mut cmd, ps)
+        let r = try std.sys.Process.run_status(cmd)
+        match r {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    } else {
+        let cmd = std.sys.command("/bin/kill")
+        std.sys.arg(mut cmd, "-s")
+        std.sys.arg(mut cmd, "KILL")
+        std.sys.arg(mut cmd, "--")
+        let ps = "-"
+        ps.push_u64(pid)
+        std.sys.arg(mut cmd, ps)
+        let r = try std.sys.Process.run_status(cmd)
+        match r {
+            .Ok(out) => match out.status {
+                .Code(c) => {
+                    if c != 0 {
+                        let k = try std.sys.Process.kill(pid, std.sys.SIGKILL)
+                        match k {
+                            .Ok(_) => {}
+                            .Err(_) => {}
+                        }
+                    }
+                }
+                _ => {
+                    let k = try std.sys.Process.kill(pid, std.sys.SIGKILL)
+                    match k {
+                        .Ok(_) => {}
+                        .Err(_) => {}
+                    }
+                }
+            },
+            .Err(_) => {
+                let k = try std.sys.Process.kill(pid, std.sys.SIGKILL)
+                match k {
+                    .Ok(_) => {}
+                    .Err(_) => {}
+                }
+            }
+        }
     }
 }
 
-pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env } fails { Error } {
+priv fn command_env(root: str, env: [(str, Option<str>)]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let envm: Map<str, str> = Map.new()
     for p in std.sys.Env.vars() {
         envm.insert(p.0.clone(), p.1.clone())
@@ -913,6 +943,21 @@ pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, en
             let _ = envm.remove(e.0)
         }
     }
+    if !root.is_empty() {
+        let abs = match try std.path.resolve(root) {
+            .Ok(v) => v,
+            .Err(_) => root.clone(),
+        }
+        if is_task_copy_path(abs.clone()) || is_task_copy_path(root.clone()) {
+            let parent = match try std.path.parent_in(std.path.host_flavor(), abs.clone()) {
+                .Ok(v) => v,
+                .Err(_) => "".clone(),
+            }
+            if !parent.is_empty() {
+                envm.insert("GIT_CEILING_DIRECTORIES", parent)
+            }
+        }
+    }
     let entries: Vec<str> = Vec.with_capacity(envm.len())
     let ks = envm.keys_view()
     let vs = envm.values_view()
@@ -923,55 +968,464 @@ pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, en
         line.push(vs[i])
         entries.push(line)
     }
-    let c = std.sys.Command.win_shell("cmd.exe", cmd)
-    if !root.is_empty() {
-        std.sys.in_dir(mut c, root)
-    }
+    entries
+}
+
+@derive(Copy, Eq)
+pub enum JobStatus {
+    Running
+    Done
+    TimedOut
+}
+
+pub struct JobSpec {
+    pub id: str
+    pub cmd: str
+    pub root: str
+    pub timeout_s: u64
+    pub text_in: Option<str>
+    pub env: Vec<(str, Option<str>)>
+    pub uses: Vec<str>
+}
+
+pub struct JobMeta {
+    pub id: str
+    pub cmd: str
+    pub root: str
+    pub pid: u32
+    pub timeout_s: u64
+    pub started_ns: u64
+    pub timed_out: bool
+    pub finished: bool
+    pub remaining_ns: u64
+    pub has_timeout: bool
+    pub slot: u64
+}
+
+pub struct Job {
+    pub meta: JobMeta
+    pub out_buf: std.bytes.Bytes
+    pub err_buf: std.bytes.Bytes
+    child: std.sys.IoChild
+}
+
+pub struct JobResult {
+    pub id: str
+    pub cmd: str
+    pub root: str
+    pub code: Option<i32>
+    pub out: str
+    pub timed_out: bool
+    pub slot: u64
+}
+
+pub fn start_job(spec: JobSpec) -> Job needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let c = std.sys.shell_command(spec.cmd.clone())
+    let entries = command_env(spec.root.clone(), spec.env)
     c.env = .Some(entries)
-    if timeout_s > 0 {
-        std.sys.timeout(mut c, std.u64.saturating_mul(timeout_s, 1_000_000_000))
+    if !spec.root.is_empty() {
+        std.sys.in_dir(mut c, spec.root.clone())
     }
-    let child = try { std.sys.spawn_stdin(c)? } catch {
-        std.sys.IoError { kind: k, path: p } => fail error_io(k, p, "cannot start command")
+    let child = match try std.sys.spawn_io(c, std.sys.SpawnOptions.piped()) {
+        .Ok(v) => v,
+        .Err(e) => fail error_io(e.kind, e.path, "cannot start command"),
     }
-    let write_err: Option<std.sys.IoError> = .None
-    if text_in is .Some(t) {
-        let wr: Result<(), std.sys.IoError> = try child.write_all(std.bytes.of_str(t))
-        match wr {
+    if spec.text_in is .Some(t) {
+        match try child.write_all(std.bytes.of_str(t)) {
             .Ok(_) => {}
             .Err(e) => {
-                write_err = .Some(e)
+                child.abort()
+                fail error_io(e.kind, e.path, "cannot write command input")
             }
         }
     }
     child.close_stdin()
-    match write_err {
-        .Some(e) => {
-            child.abort()
-            fail error_io(e.kind, e.path, "cannot write command input")
-        }
-        .None => {}
+    let pid: u32 = child.pid()
+    let timeout_ns: u64 = std.u64.saturating_mul(spec.timeout_s, 1_000_000_000)
+    Job {
+        meta: JobMeta {
+            id: spec.id.clone(),
+            cmd: spec.cmd.clone(),
+            root: spec.root.clone(),
+            pid: pid,
+            timeout_s: spec.timeout_s,
+            started_ns: 0,
+            timed_out: false,
+            finished: false,
+            remaining_ns: timeout_ns,
+            has_timeout: spec.timeout_s > 0,
+            slot: 0,
+        },
+        out_buf: std.bytes.Bytes.new(),
+        err_buf: std.bytes.Bytes.new(),
+        child,
     }
-    let closed = try child.close()
-    match closed {
-        .Ok(output) => {
-            if output.timed_out {
-                ( .None, "" )
-            } else {
-                let out = ""
-                out.push(output.stdout)
-                out.push(output.stderr)
-                ( .Some(exit_code(output.status)), out )
+}
+
+pub fn poll_job(mut j: Job, now_ns: u64) -> JobStatus needs { std.sys.Process } {
+    let st: Option<std.sys.Exit> = match try j.child.try_wait() {
+        .Ok(v) => v,
+        .Err(_) => std.Option.None,
+    }
+    let r1: u64 = match try j.child.read_stdout_within(mut j.out_buf, 0) {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+    let r2: u64 = match try j.child.read_stderr_within(mut j.err_buf, 0) {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+    let _ = r1
+    let _ = r2
+    if st is .Some(_) {
+        j.meta.finished = true
+        return .Done
+    }
+    if j.meta.timed_out {
+        return .TimedOut
+    }
+    if j.meta.timeout_s > 0 {
+        if j.meta.started_ns > 0 {
+            let deadline: u64 = j.meta.started_ns + std.u64.saturating_mul(j.meta.timeout_s, 1_000_000_000)
+            if now_ns >= deadline {
+                j.meta.timed_out = true
+                return .TimedOut
+            }
+        } else if j.meta.remaining_ns == 0 {
+            j.meta.timed_out = true
+            return .TimedOut
+        }
+    }
+    .Running
+}
+
+pub fn finish_job(move j: Job) -> JobResult needs { std.sys.Process } {
+    let Job { meta, out_buf, err_buf, child } = move j
+    let id = meta.id.clone()
+    let cmd = meta.cmd.clone()
+    let root = meta.root.clone()
+    let slot = meta.slot
+    let mut_timed: bool = meta.timed_out
+    let mut_code: Option<i32> = .None
+    if meta.timed_out {
+        kill_tree(meta.pid.to_u64())
+        loop (k: u64 = 0) {
+            if k >= 16 {
+                break
+            }
+            let r1: u64 = match try child.read_stdout_within(mut out_buf, 0) {
+                .Ok(v) => v,
+                .Err(_) => 0,
+            }
+            let r2: u64 = match try child.read_stderr_within(mut err_buf, 0) {
+                .Ok(v) => v,
+                .Err(_) => 0,
+            }
+            if r1 == 0 && r2 == 0 {
+                break
+            }
+            continue(k + 1)
+        }
+        child.abort()
+    } else {
+        let r1: u64 = match try child.read_stdout_within(mut out_buf, 0) {
+            .Ok(v) => v,
+            .Err(_) => 0,
+        }
+        let r2: u64 = match try child.read_stderr_within(mut err_buf, 0) {
+            .Ok(v) => v,
+            .Err(_) => 0,
+        }
+        let _ = r1
+        let _ = r2
+        let outcome = match try child.close() {
+            .Ok(v) => v,
+            .Err(_) => std.sys.Output { status: .Unknown, stdout: "", stderr: "" },
+        }
+        if !outcome.stdout.is_empty() {
+            out_buf.push_str(outcome.stdout.clone())
+        }
+        if !outcome.stderr.is_empty() {
+            err_buf.push_str(outcome.stderr.clone())
+        }
+        mut_code = match outcome.status {
+            .Code(c) => .Some(c.to_i32()),
+            .Signal(s) => .Some(s.to_i32()),
+            .Unknown => .None,
+        }
+        if outcome.timed_out {
+            mut_timed = true
+        }
+    }
+    let full = std.text.from_utf8_lossy(out_buf.view_of())
+    if !err_buf.is_empty() {
+        full.push(std.text.from_utf8_lossy(err_buf.view_of()))
+    }
+    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, slot }
+}
+
+pub fn wait_job(move j: Job) -> JobResult needs { std.sys.Process } {
+    let Job { meta, out_buf, err_buf, child } = move j
+    let id = meta.id.clone()
+    let cmd = meta.cmd.clone()
+    let root = meta.root.clone()
+    let slot = meta.slot
+    let mut_timed: bool = false
+    let mut_exited: bool = false
+    if meta.timeout_s > 0 {
+        let timeout_ns: u64 = std.u64.saturating_mul(meta.timeout_s, 1_000_000_000)
+        let w: Option<std.sys.Exit> = match try child.wait_within(timeout_ns) {
+            .Ok(v) => v,
+            .Err(_) => std.Option.None,
+        }
+        if w is .Some(_) {
+            mut_exited = true
+        } else {
+            mut_timed = true
+        }
+    } else {
+        let chunk_ns: u64 = std.u64.saturating_mul(3600, 1_000_000_000)
+        while !mut_exited && !mut_timed {
+            let w: Option<std.sys.Exit> = match try child.wait_within(chunk_ns) {
+                .Ok(v) => v,
+                .Err(_) => {
+                    mut_timed = true
+                    std.Option.None
+                },
+            }
+            if w is .Some(_) {
+                mut_exited = true
             }
         }
-        .Err(std.sys.IoError { kind: k, path: p }) => {
-            if k is .TimedOut {
-                ( .None, "" )
+    }
+    let mut_code: Option<i32> = .None
+    if mut_timed {
+        kill_tree(meta.pid.to_u64())
+        loop (k: u64 = 0) {
+            if k >= 16 {
+                break
+            }
+            let r1: u64 = match try child.read_stdout_within(mut out_buf, 0) {
+                .Ok(v) => v,
+                .Err(_) => 0,
+            }
+            let r2: u64 = match try child.read_stderr_within(mut err_buf, 0) {
+                .Ok(v) => v,
+                .Err(_) => 0,
+            }
+            if r1 == 0 && r2 == 0 {
+                break
+            }
+            continue(k + 1)
+        }
+        child.abort()
+    } else {
+        let r1: u64 = match try child.read_stdout_within(mut out_buf, 0) {
+            .Ok(v) => v,
+            .Err(_) => 0,
+        }
+        let r2: u64 = match try child.read_stderr_within(mut err_buf, 0) {
+            .Ok(v) => v,
+            .Err(_) => 0,
+        }
+        let _ = r1
+        let _ = r2
+        let outcome = match try child.close() {
+            .Ok(v) => v,
+            .Err(_) => std.sys.Output { status: .Unknown, stdout: "", stderr: "" },
+        }
+        if !outcome.stdout.is_empty() {
+            out_buf.push_str(outcome.stdout.clone())
+        }
+        if !outcome.stderr.is_empty() {
+            err_buf.push_str(outcome.stderr.clone())
+        }
+        mut_code = match outcome.status {
+            .Code(c) => .Some(c.to_i32()),
+            .Signal(s) => .Some(s.to_i32()),
+            .Unknown => .None,
+        }
+        if outcome.timed_out {
+            mut_timed = true
+        }
+    }
+    let full = std.text.from_utf8_lossy(out_buf.view_of())
+    if !err_buf.is_empty() {
+        full.push(std.text.from_utf8_lossy(err_buf.view_of()))
+    }
+    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, slot }
+}
+
+pub fn abort_job(move j: Job) needs { std.sys.Process } {
+    let Job { meta, out_buf: _, err_buf: _, child } = move j
+    kill_tree(meta.pid.to_u64())
+    child.abort()
+}
+
+pub fn detach_job(move j: Job) -> u64 needs { std.sys.Process } {
+    let Job { meta, out_buf: _, err_buf: _, child } = move j
+    let fallback: u64 = meta.pid.to_u64()
+    match child.detach() {
+        .Ok(pid) => if pid == 0 { fallback } else { pid.to_u64() },
+        .Err(e) => {
+            let std.sys.IoDetachError { child: c, error: _ } = move e
+            c.abort()
+            fallback
+        },
+    }
+}
+
+pub fn abort_jobs(move jobs: Vec<Job>) needs { std.sys.Process } {
+    jobs.drain_with { move j => abort_job(move j) }
+}
+
+priv fn uses_clash(uses: [str], active: std.Set<str>) -> bool {
+    for u in uses {
+        if active.contains_str(u.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn run_batch(specs: Vec<JobSpec>, limit: u64) -> Vec<JobResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let max_active: u64 = if limit == 0 { 1 } else { limit }
+    let pending: Vec<u64> = []
+    for i in 0..specs.len() {
+        pending.push(i)
+    }
+    let active: Vec<Job> = []
+    let active_uses: std.Set<str> = std.Set.new()
+    let results: Vec<JobResult> = []
+    let slice_ns: u64 = 10_000_000
+    while pending.len() > 0 || active.len() > 0 {
+        let started_any = true
+        while started_any && active.len() < max_active && pending.len() > 0 {
+            started_any = false
+            let pick: Option<u64> = .None
+            for j in 0..pending.len() {
+                if pick is .Some(_) {
+                    break
+                }
+                let idx = pending[j]
+                if !uses_clash(specs[idx].uses, active_uses) {
+                    pick = .Some(j)
+                }
+            }
+            if pick is .Some(j) {
+                let idx = match try pending.remove(j) {
+                    .Ok(v) => v,
+                    .Err(_) => {
+                        abort_jobs(move active)
+                        fail error_text(.Io, "pending command vanished", "")
+                    },
+                }
+                let spec = JobSpec {
+                    id: specs[idx].id.clone(),
+                    cmd: specs[idx].cmd.clone(),
+                    root: specs[idx].root.clone(),
+                    timeout_s: specs[idx].timeout_s,
+                    text_in: specs[idx].text_in.clone(),
+                    env: specs[idx].env.clone(),
+                    uses: [],
+                }
+                match try start_job(spec) {
+                    .Ok(job) => {
+                        job.meta.slot = idx
+                        if specs[idx].timeout_s > 0 {
+                            job.meta.has_timeout = true
+                        }
+                        for u in specs[idx].uses {
+                            let _ = active_uses.insert(u.clone())
+                        }
+                        active.push(job)
+                        started_any = true
+                    }
+                    .Err(e) => {
+                        abort_jobs(move active)
+                        fail e
+                    }
+                }
+            }
+        }
+        if active.len() == 0 {
+            break
+        }
+        let mut_any_finished: bool = false
+        let i: u64 = 0
+        while i < active.len() {
+            let st = poll_job(mut active[i], 0)
+            if st is .Running {
+                i += 1
             } else {
-                fail error_io(k, p, "command failed to run")
+                let job = match try active.remove(i) {
+                    .Ok(v) => v,
+                    .Err(_) => {
+                        abort_jobs(move active)
+                        fail error_text(.Io, "running command vanished", "")
+                    },
+                }
+                let slot = job.meta.slot
+                for u in specs[slot].uses {
+                    let _ = active_uses.remove(u.clone())
+                }
+                let res = finish_job(move job)
+                results.push(res)
+                mut_any_finished = true
+            }
+        }
+        if mut_any_finished {
+            continue
+        }
+        let first_wait: Option<std.sys.Exit> = match try active[0].child.wait_within(slice_ns) {
+            .Ok(v) => v,
+            .Err(_) => std.Option.None,
+        }
+        if first_wait is .None {
+            for i in 0..active.len() {
+                if active[i].meta.has_timeout {
+                    if active[i].meta.remaining_ns <= slice_ns {
+                        active[i].meta.remaining_ns = 0
+                    } else {
+                        active[i].meta.remaining_ns -= slice_ns
+                    }
+                }
             }
         }
     }
+    abort_jobs(move active)
+    results.sort_by { a, b => a.slot.cmp(b.slot) }
+    results
+}
+
+pub fn is_task_copy_path(abs_path: str) -> bool {
+    std.text.contains(abs_path.clone(), ".bones/work/")
+        || std.text.contains(abs_path.clone(), ".bones\\work\\")
+        || std.text.ends_with(abs_path.clone(), ".bones/work")
+        || std.text.ends_with(abs_path.clone(), ".bones\\work")
+}
+
+priv fn env_pairs(env: [(str, Option<str>)]) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = []
+    for e in env {
+        out.push((e.0.clone(), e.1.clone()))
+    }
+    out
+}
+
+pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let spec = JobSpec {
+        id: "cmd".clone(),
+        cmd: cmd.clone(),
+        root: root.clone(),
+        timeout_s: timeout_s,
+        text_in: text_in.clone(),
+        env: env_pairs(env),
+        uses: [],
+    }
+    let job = start_job(spec)?
+    let res = wait_job(move job)
+    (res.code, res.out)
 }
 
 pub fn keep_output(root: str, cmd: str, code: Option<i32>, out: str) -> u64 needs { std.sys.Fs } fails { Error } {
@@ -1213,7 +1667,7 @@ pub fn show_output(n: u64, out: str) needs { std.sys.Stdio } fails { Error } {
         text.push_byte('\n')
     }
     if split_out_lines(out).len() > 12 {
-        text.push("  full output: bones.py out ")
+        text.push("  full output: bones out ")
         text.push_u64(n)
         text.push(" --grep WORD   or   --lines 1-40\n")
     }

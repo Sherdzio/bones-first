@@ -412,11 +412,11 @@ test "plan_next golden outputs" {
         let base = State {}
         base.request = .Some("make total() safe")
         let invalid = parse_value("{\"goal\": \"x\"}")?
-        assert plan_next(base, invalid) == "fill in .bones/contract.json, then bones.py status"
+        assert plan_next(base, invalid) == "fill in .bones/contract.json, then bones status"
 
-        assert plan_next(base, c) == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+        assert plan_next(base, c) == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
         base.look_first = true
-        assert plan_next(base, c) == "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones.py status"
+        assert plan_next(base, c) == "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones status"
         base.look_first = false
 
         base.critic = .Some(CriticReview {
@@ -437,22 +437,22 @@ test "plan_next golden outputs" {
             }),
             .None => {}
         }
-        assert plan_next(base, c) == "bones.py lock"
+        assert plan_next(base, c) == "bones lock"
 
         let small = parse_value(r#"{"goal":"small task works","kind":"general","size":"small","rules":[],"in_scope":["*.py"],"out_of_scope":[],"ignore":[],"questions":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"total of 1 and 2 is 3","check":"python -c \"import app; assert app.total([1,2])==3\""}]}]}"#)?
         assert bones_first.io.digest(small) == "af1920cff8c8096a"
         let s2 = State {}
         s2.request = .Some("make total() safe")
-        assert plan_next(s2, small) == "bones.py lock"
+        assert plan_next(s2, small) == "bones lock"
 
         s2.amends.push(parse_value("{\"reason\": \"why\"}")?)
         s2.alone = .Some("nobody")
-        assert plan_next(s2, small) == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief critic, save the JSON, bones.py critic FILE"
+        assert plan_next(s2, small) == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief critic, save the JSON, bones critic FILE"
 
         let s3 = State {}
         s3.request = .Some("make total() safe")
         s3.critic_stalled = true
-        assert plan_next(s3, c) == "show the user the findings and what was tried, then bones.py decide --choice retry|stop --quote \"their words\""
+        assert plan_next(s3, c) == "show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\""
     }
 }
 
@@ -462,41 +462,41 @@ test "stuck golden messages" {
         let s = State {}
         assert stuck(s) is .None
         s.escalated = .Some("L1")
-        assert stuck(s) == .Some("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\"")
+        assert stuck(s) == .Some("show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"")
         s.escalated = .None
         s.critic_stalled = true
-        assert stuck(s) == .Some("show the user the findings and what was tried, then bones.py decide --choice retry|stop --quote \"their words\"")
+        assert stuck(s) == .Some("show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\"")
         s.critic_stalled = false
         s.diagnose = .Some("L1")
-        assert stuck(s) == .Some("stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE")
+        assert stuck(s) == .Some("stop repairing. bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE")
         s.alone = .Some("why")
-        assert stuck(s) == .Some("stop repairing. no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief diagnose, save the JSON, bones.py diagnose FILE")
+        assert stuck(s) == .Some("stop repairing. no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief diagnose, save the JSON, bones diagnose FILE")
     }
 }
 
 test "via golden roles config and alone" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
-        assert via("critic") == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
-        assert via("verifier") == "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE"
-        assert via("diagnose") == "bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+        assert via("critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
+        assert via("verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
+        assert via("diagnose") == "bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE"
 
         let s = State {}
         s.alone = .Some("no fresh context")
-        assert via_for(s, "critic") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief critic, save the JSON, bones.py critic FILE"
-        assert via_for(s, "verifier") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief verifier, save the JSON, bones.py verdict FILE"
-        assert via_for(s, "diagnose") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief diagnose, save the JSON, bones.py diagnose FILE"
+        assert via_for(s, "critic") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief critic, save the JSON, bones critic FILE"
+        assert via_for(s, "verifier") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief verifier, save the JSON, bones verdict FILE"
+        assert via_for(s, "diagnose") == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief diagnose, save the JSON, bones diagnose FILE"
 
         let roles = parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"verifier\": {\"name\": \"Checker\"}}")?
         bones_first.io.write_json("/roles.json", roles)?
         std.sys.Env.Test.set("BONES_ROLES", "/roles.json")
-        assert via("critic") == "bones.py ask critic"
-        assert via("verifier") == "bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE"
-        assert via("diagnose") == "bones.py ask diagnose --say \"your own view of the cause\""
+        assert via("critic") == "bones ask critic"
+        assert via("verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
+        assert via("diagnose") == "bones ask diagnose --say \"your own view of the cause\""
         bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"diagnose\": {\"name\": \"Doc\", \"command\": \"doc-cmd\"}}")?)?
-        assert via("diagnose") == "bones.py ask diagnose --say \"your own view of the cause\""
+        assert via("diagnose") == "bones ask diagnose --say \"your own view of the cause\""
         bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"X\"}}")?)?
-        assert via("critic") == "bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE"
+        assert via("critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
     }
 }
 
@@ -511,7 +511,7 @@ test "require_locked golden failures and success" {
         s.locked = .Some("0000000000000000")
         let (p1, n1, u1) = lock_problem(s, c, false)
         assert p1 == "contract.json was changed after the lock"
-        assert n1 == "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\""
+        assert n1 == "restore .bones/contract.locked.json, or bones amend --reason \"why the goal posts move\""
         assert !u1
 
         let s2 = State {}
@@ -525,7 +525,7 @@ test "require_locked golden failures and success" {
         })
         let (p2, n2, u2) = lock_problem(s2, c, false)
         assert p2 == "the contract is not locked"
-        assert n2 == "bones.py lock"
+        assert n2 == "bones lock"
         assert !u2
 
         let s3 = State {}
@@ -533,7 +533,7 @@ test "require_locked golden failures and success" {
         s3.stopped = .Some(c.clone())
         let (p3, n3, u3) = lock_problem(s3, c, false)
         assert p3 == "the user stopped this task"
-        assert n3 == "bones.py archive, then init a new task"
+        assert n3 == "bones archive, then init a new task"
         assert u3
 
         let s4 = State {}
@@ -541,7 +541,7 @@ test "require_locked golden failures and success" {
         s4.escalated = .Some("L1")
         let (p4, n4, u4) = lock_problem(s4, c, false)
         assert p4 == "layer L1: 3 searches and 9 repairs did not solve it"
-        assert n4 == "show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\""
+        assert n4 == "show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
         assert u4
 
         let s5 = State {}
@@ -549,7 +549,7 @@ test "require_locked golden failures and success" {
         s5.diagnose = .Some("L1")
         let (p5, n5, u5) = lock_problem(s5, c, false)
         assert p5 == "layer L1 failed 3 times: the cause is probably not where you are looking"
-        assert n5 == "stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+        assert n5 == "stop repairing. bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE"
         assert !u5
         assert lock_allows(s5, c, true)
 
@@ -559,7 +559,7 @@ test "require_locked golden failures and success" {
         s6.swings = 3
         let (p6, n6, u6) = lock_problem(s6, c, false)
         assert p6 == "finished layers broke again 3 times: the layers undo each other's work, or two criteria contradict each other"
-        assert n6 == "stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
+        assert n6 == "stop repairing. bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE"
         assert !u6
 
         let s7 = State {}
@@ -622,7 +622,7 @@ test "native state load require_locked and baseline over tempdir" {
         let (s4, c4) = load(root)?
         let (p4, n4, u4) = lock_problem(s4, c4, false)
         assert p4 == "contract.json was changed after the lock"
-        assert n4 == "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\""
+        assert n4 == "restore .bones/contract.locked.json, or bones amend --reason \"why the goal posts move\""
         assert !u4
         bones_first.io.write_json(cpath, c)?
 
@@ -639,7 +639,7 @@ test "native state load require_locked and baseline over tempdir" {
         let (s5, c5) = load(root)?
         let (p5, n5, u5) = lock_problem(s5, c5, false)
         assert p5 == "the user stopped this task"
-        assert n5 == "bones.py archive, then init a new task"
+        assert n5 == "bones archive, then init a new task"
         assert u5
     }
 }

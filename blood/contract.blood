@@ -2026,11 +2026,3 @@ pub fn user_skips(roles: std.json.Value) -> std.Vec<str> {
         .None => [],
     }
 }
-
-pub fn size_problems(root: str, c: std.json.Value) -> std.Vec<str> {
-    []
-}
-
-pub fn conflict_problems(root: str) -> std.Vec<str> {
-    []
-}

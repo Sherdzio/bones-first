@@ -1,6 +1,6 @@
 ---
 name: bones-critic
-description: Independent critic for bones-first. Use for the output of "bones.py brief critic" and, together with the worker, for "bones.py brief diagnose".
+description: Independent critic for bones-first. Use for the output of "bones brief critic" and, together with the worker, for "bones brief diagnose".
 tools: Read, Grep, Glob
 ---
 

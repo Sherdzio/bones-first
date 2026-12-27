@@ -10,7 +10,7 @@ AI agents love to polish. They perfect one detail while the whole is still wrong
 `bones-first` does not ask. It is an [Agent Skill](https://agentskills.io) with a small gatekeeper script that refuses to move on:
 
 ```
-$ bones.py check
+$ bones check
 Check of L1 (Frame) and everything below it
   ok   L1.1: the plan names one date and one room (exit code 0)
   FAIL out of order: menu.md belongs to L4, but L1 is not finished
@@ -49,23 +49,21 @@ It works for code, reports, research, planning, operations. It works with **any 
   -> only now: the user decides
 ```
 
-The script runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.
+The gatekeeper runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.
 
 ## Install
 
-Needs Python 3.9 or newer. No packages, no account, no network.
+Needs Blood 0.0.25+ with its native toolchain (on Windows: LLVM/Clang and Visual Studio Build Tools). No account, no network at runtime.
 
 ```bash
-# with the skills CLI, for most agents
-npx skills add Sherdzio/bones-first
-
-# or by hand, for example for Claude Code
 git clone https://github.com/Sherdzio/bones-first ~/.claude/skills/bones-first
+cd ~/.claude/skills/bones-first/blood
+blood build bones_first.main -o bones
 ```
 
-An agent without skill support: copy [adapters/AGENTS.snippet.md](adapters/AGENTS.snippet.md) into its instruction file. A chat without a shell: run the script yourself and paste the output of `bones.py brief ROLE` into any model.
+On Windows build with `-o bones.exe` instead of `-o bones`. Put `blood/` on `PATH` and call `bones` (`bones.exe` on Windows), or call `blood/bones` (`blood/bones.exe` on Windows) directly, then say: *"Use bones-first for this."*
 
-Then simply say: *"Use bones-first for this."*
+An agent without skill support: copy [adapters/AGENTS.snippet.md](adapters/AGENTS.snippet.md) into its instruction file. A chat without a shell: run `bones brief ROLE` yourself and paste the output into any model.
 
 ### Make it stricter (optional)
 
@@ -97,7 +95,7 @@ Before the first task the agent asks you who plays which role: which model, from
 
 ## Saves tokens
 
-`bones.py run COMMAND` keeps the full output in a file and shows the model only the lines that matter; `bones.py out N --grep WORD` finds the rest. The idea is Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mode-mcp/): search and execute, and keep the middle out of the conversation. In our own test, a command that printed 1.5 MB reached the model as less than 1 KB. Short commands save nothing. [More](references/tokens.md)
+`bones run COMMAND` keeps the full output in a file and shows the model only the lines that matter; `bones out N --grep WORD` finds the rest. The idea is Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mode-mcp/): search and execute, and keep the middle out of the conversation. In our own test, a command that printed 1.5 MB reached the model as less than 1 KB. Short commands save nothing. [More](references/tokens.md)
 
 ## Honest limits
 
@@ -110,10 +108,12 @@ Before the first task the agent asks you who plays which role: which model, from
 
 ## Files
 
-[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) compares it with a single agent on 24 real issues.
+[SKILL.md](SKILL.md) is what the agent reads. [blood/](blood/) is the native Blood gatekeeper (445 Blood tests; `blood check` and `blood test`). The original Python reference in [scripts/](scripts/), [tests/](tests/) and [bench/](bench/) remains as oracle until removal; it is not yet proven at full conformance with the Blood port. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) is the legacy benchmark harness used to compare it with a single agent on 24 real issues.
 
 ```bash
-python -m unittest discover -s tests   # the tests play a dishonest agent and must be refused
+cd blood
+blood check
+blood test
 ```
 
 MIT license.

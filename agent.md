@@ -2,7 +2,7 @@
 
 You are the agent who takes this project over. This file is written for you, whatever model you are. It holds everything the agent before you knew: what the user wants, how the thing works, how it was tested, what came out, what is missing. You were not there, so where a decision has a reason, the reason is written down.
 
-State: 26 December 2026, version 2.2.0. Repository: https://github.com/Sherdzio/bones-first (MIT).
+State: 27 December 2026, version 2.2.1. Repository: https://github.com/Sherdzio/bones-first (MIT). Current implementation: Blood 0.0.25 package in `blood/`; the Python reference in `scripts/`, `tests/` and `bench/` remains as oracle until removal.
 
 **Three rules for the whole job**
 
@@ -44,7 +44,7 @@ Models know what good work looks like and still skip steps, polish too early, ru
 
 | Part | State |
 |---|---|
-| Script, references, adapters | Complete, 254 tests green. CI runs them on Linux, Windows and macOS with Python 3.9 and 3.13; look at the result for the commit you have cloned (README badge, or the Actions page) |
+| Blood package, references, adapters | Native Blood port in `blood/` with 445 Blood tests (`blood check`, `blood test`; CI builds and tests it on Linux). The Python reference in `scripts/`, `tests/` and `bench/` remains the oracle until removal; full conformance of the port has not yet been shown |
 | Reviews | Two critics on 2.0, four rounds on 2.1. Then four critics and a newcomer worked through this file, the benchmark kit and the last changes of the script; what they found is repaired in 2.2.0. After those repairs **no further critic** has looked, and the last one still found a blocking fault. A random walker, with which the third one found his, is now part of the tests |
 | Behaviour with real models | Tried with Claude models only. A full run succeeded on a code search. Three large runs were stopped by the user before they were finished |
 | **Proof that it helps** | **Missing.** Not one comparison shows yet that one agent with this skill beats the same agent without it. This is the most important open point |
@@ -54,26 +54,32 @@ Models know what good work looks like and still skip steps, polish too early, ru
 
 Do the steps in this order. Each has a command, the expected result, and what to do otherwise. Keep a file `RESULTS.md` outside the repository and write the real output of every step into it as you go.
 
-Words used here: `PY` = your Python 3.9+ (`python3`, `python` or `py`); `REPO` = the folder of the clone; `BENCH` = a folder **outside** `REPO` for the benchmark.
+Words used here: `BLOOD` = Blood 0.0.25+ with its native toolchain on `PATH`; `REPO` = the folder of the clone; `BENCH` = a folder **outside** `REPO` for the legacy benchmark. `PY` = Python 3.9+ for the legacy reference oracle in `scripts/`, `tests/` and `bench/`, kept until removal; it is not the current implementation.
 
 ### Step 1: get it and see that it works
 
 ```bash
 git clone https://github.com/Sherdzio/bones-first REPO
-cd REPO
-PY scripts/bones.py --version                 # expected: 2.2.0 or newer
-ls agent.md bench/bench.py                    # both must be there, otherwise you have an old version
-PY -m unittest discover -s tests              # expected: "OK", 254 tests or more, 2 to 5 minutes
-PY tests/walker.py seeds=0-60                 # expected: {'gate': 60}. Also with cmd=1 or kind=research;
-                                              # with alone=1 the right end is {'unreviewed': 60}
+cd REPO/blood
+blood build bones_first.main -o bones
+blood check
+blood test
 ```
 
-- A test fails: run it alone (`PY -m unittest tests.test_bones.CLASS.TEST`). If it passes alone, it is a timing problem of a slow machine: note it. If it fails alone, that is your first real finding: repair the script, not the test, unless you can show that the test is wrong.
+On Windows build with `-o bones.exe` instead of `-o bones`. The native package is in `blood/`; `blood check` checks it and `blood test` runs the 445 Blood tests. The original Python reference oracle, kept until removal, is separate:
+
+```bash
+cd REPO
+PY -m unittest discover -s tests
+PY tests/walker.py seeds=0-60
+```
+
+- A native test fails: run it alone with `blood test -k "NAME"`. If it passes alone, it is a timing problem of a slow machine: note it. If it fails alone, that is your first real finding: repair the native gatekeeper, not the test, unless you can show that the test is wrong.
 - Cannot clone: ask the user for the folder. If there is really none, you can rebuild it from parts 4 to 7, but not word for word: the prompts in `references/` and many small rules are only in the repository. The behaviours in parts 6 and 7 are then your test plan.
 
 ### Step 2: read
 
-`SKILL.md`, then every file in `references/`, then `scripts/bones.py` from top to bottom together with part 5 of this file. Write down every place where this file, the references and the code say different things. The code is what really happens; which of the three is *right* is for you to judge.
+`SKILL.md`, then every file in `references/`, then the Blood modules in `blood/` from top to bottom together with part 5 of this file (`blood/main.blood`, `contract.blood`, `state.blood`, `io.blood`, `checks.blood`, `evidence.blood`, `brief.blood`, `commands_core.blood`, `commands_tasks.blood`, `tasks.blood`, `taskgraph.blood`, `textmerge.blood`, `cli.blood`, and their `*_tests.blood`). The legacy Python reference in `scripts/` can be consulted while it remains as oracle. Write down every place where this file, the references and the code say different things. The code is what really happens; which of the three is *right* is for you to judge.
 
 ### Step 3: find out what your own tools can do
 
@@ -83,7 +89,7 @@ The skill needs two abilities, and harnesses differ:
 |---|---|---|
 | Can you start a fresh sub-agent, several at once, in the background? | Start two that each write the time into a file | The lead starts critic, workers and verifier itself |
 | Can a sub-agent start sub-agents? | Let one try | Needed for `own_lead`; without it, use commands |
-| Is there a command that starts a model without a conversation (print, exec, headless mode), reads the prompt from **standard input**, works in the current folder without asking, and ends? | `echo "Write the word ok into the file ok.txt" \| COMMAND` in an empty folder. The file must exist afterwards | `bones.py roles --set worker NAME "COMMAND"`, `bones.py spawn`, and the benchmark driver |
+| Is there a command that starts a model without a conversation (print, exec, headless mode), reads the prompt from **standard input**, works in the current folder without asking, and ends? | `echo "Write the word ok into the file ok.txt" \| COMMAND` in an empty folder. The file must exist afterwards | `bones roles --set worker NAME "COMMAND"`, `bones spawn`, and the legacy benchmark driver |
 
 Also find out:
 
@@ -94,18 +100,18 @@ Also find out:
 If the command takes its prompt as an argument instead, write a wrapper of three lines that reads standard input and passes it on. The choice is kept in `~/.bones-first/roles.json`; the variable `BONES_ROLES` names another file.
 
 ```bash
-PY scripts/bones.py roles --set critic   NAME "COMMAND"
-PY scripts/bones.py roles --set worker   NAME "COMMAND"
-PY scripts/bones.py roles --set verifier NAME "COMMAND"
-PY scripts/bones.py roles --skip "cost" "security"      # the user's standing wish: no critic brings them up unless he asks
-PY scripts/bones.py roles --test                        # expected: every role answers
+bones roles --set critic   NAME "COMMAND"
+bones roles --set worker   NAME "COMMAND"
+bones roles --set verifier NAME "COMMAND"
+bones roles --skip "cost" "security"
+bones roles --test
 ```
 
 | What you have | What you do |
 |---|---|
 | A command | As above. `ask` and `spawn` do the rest; the benchmark runs by itself |
 | Only sub-agents | `roles --set ROLE NAME` without a command. You start them with the prompts the script prints. Benchmark: `bench.py start` |
-| Neither | Set names only (`roles --set critic NAME`, the same for worker and verifier), otherwise `init` refuses. You can do steps 1, 2, 5 (your own analysis and repairs) and `bench.py make` and `selftest`. In step 4 use `bones.py alone --why "..."`: you review yourself, and the expected end is `STATE: finished, NOT independently reviewed` with a shut gate. Tests A and B, critic rounds and the matching lines of part 12 stay open. Tell the user at once: a command that starts a model is the one thing this job needs from him |
+| Neither | Set names only (`roles --set critic NAME`, the same for worker and verifier), otherwise `init` refuses. You can do steps 1, 2, 5 (your own analysis and repairs) and the legacy benchmark `make` and `selftest`. In step 4 use `bones alone --why "..."`: you review yourself, and the expected end is `STATE: finished, NOT independently reviewed` with a shut gate. Tests A and B, critic rounds and the matching lines of part 12 stay open. Tell the user at once: a command that starts a model is the one thing this job needs from him |
 
 Which model plays which role is the user's choice. If he has not said, ask once. For the benchmark it is settled: the **same** model with the same settings in every role and in both arms.
 
@@ -113,7 +119,7 @@ Which model plays which role is the user's choice. If he has not said, ask once.
 
 Use the skill yourself on a real task with at least three independent parts and at least one `judge` criterion in the layer with the tasks, for example three small commands for a little tool with a common format file (`references/contract.md` has a complete plan of this kind). Follow only `NEXT:`. Write down every moment in which you waited without need, did not know what to do, read something twice, or did something only because the script wanted it. That list is worth more than any reading of the code.
 
-Expected: `bones.py gate` prints `GATE PASSED`; `.bones/log.jsonl` contains `critic`, `lock`, `task_start`, `task_done`, `verdict`, `finish`.
+Expected: `bones gate` prints `GATE PASSED`; `.bones/log.jsonl` contains `critic`, `lock`, `task_start`, `task_done`, `verdict`, `finish`.
 Otherwise: if `NEXT:` ever leads you in a circle or to a command that is refused, that is a blocking fault. Keep the folder, write a test that reproduces it, then repair.
 
 ### Step 5: measure the version as it is
@@ -129,7 +135,7 @@ Part 9: `make`, `make-big`, `selftest`, then one round of tests A and B with the
 
 If the skill does not win, that is a result, not a failure of yours. Say it.
 
-**How to hand over changes.** Work on a branch of your own, one topic per commit, message = what was wrong and what is right now. Raise `VERSION` in `scripts/bones.py` and `version` in `SKILL.md` together when behaviour changes. If you may push, push the branch and open a draft pull request: CI runs only for pull requests and for `main`; merging into `main` and making a release are the user's decision. If you may not push, give him `git format-patch main`.
+**How to hand over changes.** Work on a branch of your own, one topic per commit, message = what was wrong and what is right now. Raise `VERSION` in `blood/cli.blood`, `version` in `blood/package.blood` and `version` in `SKILL.md` together when behaviour changes. If you may push, push the branch and open a draft pull request: CI runs only for pull requests and for `main`; merging into `main` and making a release are the user's decision. If you may not push, give him `git format-patch main`.
 
 ### Step 7: check yourself and report
 
@@ -141,7 +147,7 @@ Part 12 is the list that has to be true. Part 13 is the form of the report.
 
 ### The loop
 
-The lead runs `bones.py status`, does what `NEXT:` says, and repeats until `STATE: done`. There is no other instruction to remember. The script starts no model by itself except through commands the user has set.
+The lead runs `bones status`, does what `NEXT:` says, and repeats until `STATE: done`. There is no other instruction to remember. The script starts no model by itself except through commands the user has set.
 
 ```
 request (word for word) -> sharpened -> contract: layers, criteria, tasks
@@ -214,13 +220,12 @@ The reference while you read the code. The wording of the prompts and all fields
 SKILL.md                     what the agent reads (open Agent Skills format: name, description, body)
 references/                  contract, split, order, request, models, structure, tokens; role-critic, role-task, role-worker,
                              role-verifier, role-diagnose (the prompts of the roles)
-scripts/bones.py             the gatekeeper (about 4000 lines)
-scripts/taskgraph.py         overlap of file patterns, collisions, waves, longest chain
-scripts/textmerge.py         three-way merge of text
+blood/package.blood          native Blood package manifest (entry bones_first.main)
+blood/main.blood             CLI entry and command dispatch
+blood/*.blood                the native gatekeeper modules: contract, state, io, checks, evidence, brief, commands_core,
+                             commands_tasks, tasks, taskgraph, textmerge, cli; blood/*_tests.blood holds the 445 Blood tests
 adapters/                    stop hook and sub-agent files for one harness, git pre-push, CI, text for AGENTS.md
-tests/test_bones.py          the tests play a dishonest or unlucky agent
-tests/walker.py              an obedient agent who only follows NEXT: while things go wrong at random
-bench/bench.py               the benchmark; fake_model.py plays all roles in it without a model
+scripts/, tests/, bench/     legacy Python reference oracle, kept until removal (254 tests, walker, benchmark kit)
 ```
 
 In the project being worked on, everything is in `.bones/`:
@@ -292,7 +297,7 @@ Layer: open → (`check` all right and all verdicts fresh) → closed → open a
 
 **`spawn`** does this with the worker's command: starts everything that is ready, the longest chain first; passes the brief to standard input; after the model ends it hands in itself; a refusal is given to the next turn as a note; after 6 turns without success the task counts as failed and the lead gets a message. Signals stop all workers and count nothing.
 
-**Without a command**, `task start` prints one short prompt per task for sub-agents, and `bones.py wait` returns when somebody asks, hands in, or a place gets free.
+**Without a command**, `task start` prints one short prompt per task for sub-agents, and `bones wait` returns when somebody asks, hands in, or a place gets free.
 
 ### 5.5 Joining texts
 
@@ -326,7 +331,7 @@ Layer: open → (`check` all right and all verdicts fresh) → closed → open a
 
 ### 5.8 Commands
 
-`bones.py --help` lists all of them, `bones.py COMMAND --help` the options. For the lead: `init status brief roles ask critic lock amend check verdict diagnose tasks task(start|again|allow) spawn wait reply tell reopen decide note alone pause claims cover finish report gate archive`. For workers: `task done|sync|handover`, `tell inbox reply claims`. For everybody: `run`, `out`.
+`bones --help` lists all of them, `bones COMMAND --help` the options. For the lead: `init status brief roles ask critic lock amend check verdict diagnose tasks task(start|again|allow) spawn wait reply tell reopen decide note alone pause claims cover finish report gate archive`. For workers: `task done|sync|handover`, `tell inbox reply claims`. For everybody: `run`, `out`.
 
 Every refusal has the same form: `PROBLEM:` one line each, then `NEXT:` one step that is really possible. Exit code 1. That form is part of the product: an agent that gets a refusal without a way forward starts to work around the script.
 
@@ -342,7 +347,7 @@ If you change anything, these stay true. Most have tests; a new test for each on
 6. The same state gives the same answer: everything comes from the log, not from memory.
 7. Only the user's words raise limits, accept unproven work, or end the search.
 8. Critic and verifier are never the one who did the work, or the report says so on top.
-9. No package, no network, no provider needed. Python 3.9 on Linux, Windows and macOS.
+9. No package, no network, no provider needed at runtime. Native Blood 0.0.25+ binary built from `blood/` on Linux, Windows and macOS; the legacy Python oracle needs Python 3.9+.
 10. Plans made with an older version can be finished with a newer one.
 
 ## 7. Traps
@@ -386,9 +391,11 @@ Each of these happened. The first column is what to try against any change of yo
 
 ### 8.1 Tests of the script
 
-254 tests, run on every push to `main` and every pull request (3 systems × 2 Python versions). They play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the script one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of `bones.py`, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
+Current native Blood suite: 445 tests in `blood/*_tests.blood`, run by `blood test`; `blood check` checks the package and CI builds and tests it on Linux (`.github/workflows/test.yml`). Full conformance of the Blood port against the legacy Python oracle has not yet been shown.
 
-**What you cannot repeat:** the material behind 8.2 to 8.5 (speed scripts, the five small tasks, the 17,000 lines with planted faults, the older grader) and the mutation harness are not in the repository. Take these numbers as the report of the agent before you, not as something proven. What you can repeat: all tests, the walker, the benchmark of part 9.
+Legacy Python oracle (kept until removal, 254 tests in `tests/`, originally run on every push to `main` and every pull request on 3 systems × 2 Python versions): they play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the legacy gatekeeper one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of the gatekeeper, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
+
+**What you cannot repeat:** the material behind 8.2 to 8.5 (speed scripts, the five small tasks, the 17,000 lines with planted faults, the older grader) and the mutation harness are not in the repository. These are historical results of the legacy Python oracle, not yet rerun for the Blood port. Take these numbers as the report of the agent before you, not as something proven. What you can repeat: the Blood tests, the legacy walker, the benchmark of part 9.
 
 ### 8.2 Speed, with fake workers
 
@@ -468,7 +475,7 @@ The numbers do not fall steadily: 4, 3, 1, 2, 3, 3, 2, 1 areas or faults that bl
 
 ### 9.1 What is measured
 
-`bench/bench.py` clones the library `sqlglot` and builds 24 folders, one per real issue: the code just before the real fix, plus `REQUEST.md` with a title and one example. The rest of what the authors tested for this fix is hidden. A check counts only if it fails before the authors' fix and passes after it. No model grades anything.
+`bench/bench.py` (legacy Python reference oracle, kept until removal; not yet adapted to measure the Blood binary) clones the library `sqlglot` and builds 24 folders, one per real issue: the code just before the real fix, plus `REQUEST.md` with a title and one example. The rest of what the authors tested for this fix is hidden. A check counts only if it fails before the authors' fix and passes after it. No model grades anything.
 
 - **Main number: issues solved** = all hidden checks of the issue pass and no old test broke that worked before.
 - Second: hidden checks passed. Third: old tests broken.
@@ -623,7 +630,7 @@ Most important first. "Idea" is only that.
 | 16 | Some lines without a test (8.1) | Mutation run |
 | 17 | An inner lead that needs sub-agents, in a harness where sub-agents cannot start any | Commands instead (`roles --set`); say it in `split.md` |
 | 18 | Four other open-source agent stacks (gstack, pstack, mstack, astack) were to be read for ideas; it was never done | Read them for the angle "what do they do that we do not", not to copy |
-| 19 | The tag `v2.2.0` that `adapters/ci/github-actions.yml` names exists only once the user has made the release | Ask him, or name a commit |
+| 19 | The release tag for the current version exists only once the user has made the release | Ask him, or name a commit |
 | 20 | Two tasks that append to the end of the same file (tests, a changelog, a list of routes) always get a conflict, which costs a round each. In test B this will happen often | Join them if both sides only insert, and let the check prove it; or one test file per task on the card |
 | 21 | A plan whose layers contradict each other in `touch` is accepted and fails only at the first check; the repair needs an amend and a new review | Compare `touch`, `writes` and `prepared` across layers before the lock |
 | 22 | When one agent plays all roles (`alone`), most of the forms are ceremony | A shorter path for this case |

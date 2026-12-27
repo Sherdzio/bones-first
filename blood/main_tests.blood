@@ -198,7 +198,7 @@ test "help version parse errors and rootless behavior" {
         let t = std.test.TempDir.with_prefix("main-basic")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
 
@@ -235,24 +235,63 @@ test "help version parse errors and rootless behavior" {
         let (mc, mo, me) = run_cli(["--root".clone(), missing, "status".clone()])?
         assert mc == 1
         assert me == ""
-        assert mo == "PROBLEM: no .bones folder here\nNEXT: bones.py init --request \"the user's own words\" --kind general|code|research\n"
+        assert mo == "PROBLEM: no .bones folder here\nNEXT: bones init --request \"the user's own words\" --kind general|code|research\n"
 
         let fresh = join_path(tmp.clone(), "fresh")
         let req = "Make a small widget that always works correctly"
         let (ic, io, ie) = run_cli(["--root".clone(), fresh.clone(), "init".clone(), "--size".clone(), "small".clone(), "--request".clone(), req.clone()])?
         assert ic == 0 && ie == ""
         let cpath = bones_first.io.P(fresh.clone(), ["contract.json".clone()])
-        let want_init = "Created ${cpath}\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones.py status\n"
+        let want_init = "Created ${cpath}\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones status\n"
         assert io == want_init
         assert std.sys.Fs.exists(cpath.clone())?
 
         std.sys.Env.Test.set("BONES_ROLE", "worker|${fresh}")
         let (gc, go, ge) = run_cli(["--root".clone(), fresh.clone(), "lock".clone()])?
         assert gc == 1 && ge == ""
-        assert go == "PROBLEM: you are the worker: bones.py lock is for the lead\nNEXT: do your part and answer; use bones.py check --dry to rehearse\n"
+        assert go == "PROBLEM: you are the worker: bones lock is for the lead\nNEXT: do your part and answer; use bones check --dry to rehearse\n"
         let (ac, ao, ae) = run_cli(["--root".clone(), fresh.clone(), "status".clone()])?
         assert ac == 0 && ae == "" && !ao.is_empty()
         std.sys.Env.Test.unset("BONES_ROLE")
+    }
+}
+
+
+test "critic and lock use real evidence checks" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("main-evidence")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        std.sys.Env.Test.unset("BONES_ROLE")
+        std.sys.Env.Test.unset("BONES_ROLES")
+        let dummy = join_path(tmp.clone(), "dummy_review.json")
+        put_text(tmp.clone(), "dummy_review.json", "{}")?
+        let sroot = join_path(tmp.clone(), "size_proj")
+        let sc = parse_j(std.text.replace(STANDARD_CONTRACT, "\"read_fully\":[]", "\"read_fully\":[\"docs/guide.md\"]"))
+        setup_project(sroot.clone(), sc, false, false)?
+        put_text(sroot.clone(), "docs/guide.md", std.text.repeat("x\n", 100000))?
+        let (scrc, sco, sre) = run_cli(["--root".clone(), sroot.clone(), "critic".clone(), dummy.clone()])?
+        assert scrc == 1 && sre == ""
+        assert std.text.contains(sco.clone(), "PROBLEM: L2: about ")
+        assert std.text.contains(sco.clone(), "tokens for one agent, the limit is 100,000")
+        assert std.text.ends_with(sco.clone(), "NEXT: fix .bones/contract.json first; the critic reviews a complete contract\n")
+
+        let croot = join_path(tmp.clone(), "conflict_proj")
+        let base = std.text.replace(STANDARD_CONTRACT, "\"rules\":[]", "\"rules\":[\"conflicts\"]")
+        let cc = parse_j(base)
+        setup_project(croot.clone(), cc.clone(), false, false)?
+        let crit = std.json.object()
+        crit.push("contract", .Str(bones_first.io.digest(cc)))
+        crit.push("by", .Str("Reviewer".clone()))
+        crit.push("open", std.json.Value.from_u64(0))
+        crit.push("findings", parse_j("[]".clone()))
+        crit.push("order_risk", .Str("If the first layer is wrong all later guide work is wasted".clone()))
+        rec_val(croot.clone(), "critic".clone(), crit.finish())?
+        put_text(croot.clone(), ".bones/conflicts.json", r#"{"items":[]}"#)?
+        let (lrc, lro, lre) = run_cli(["--root".clone(), croot.clone(), "lock".clone()])?
+        assert lrc == 1 && lre == ""
+        assert std.text.contains(lro.clone(), "PROBLEM: conflicts.json: 'dependents' was not checked")
+        assert std.text.ends_with(lro.clone(), "NEXT: look for conflicts with what already exists BEFORE starting; write .bones/conflicts.json\n")
     }
 }
 
@@ -262,7 +301,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
         let t = std.test.TempDir.with_prefix("main-happy")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
         let root = join_path(tmp.clone(), "proj")
@@ -283,18 +322,18 @@ test "init status roles critic lock check verdict finish gate report end to end"
         let (ic, init_out, init_err) = run_cli(["--root".clone(), root.clone(), "init".clone(), "--request".clone(), req.clone(), "--kind".clone(), "general".clone(), "--size".clone(), "standard".clone(), "--worker".clone(), "Wendy".clone()])?
         assert ic == 0 && init_err == ""
         let cpath = bones_first.io.P(root.clone(), ["contract.json".clone()])
-        let want_init = "Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones.py roles --set ROLE NAME [COMMAND]\nCreated ${cpath}\nThe request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones.py status\n"
+        let want_init = "Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones roles --set ROLE NAME [COMMAND]\nCreated ${cpath}\nThe request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones status\n"
         assert init_out == want_init
 
         bones_first.io.write_json(cpath.clone(), parse_j(STANDARD_CONTRACT))?
         let (sc, st_out, st_err) = run_cli(["--root".clone(), root.clone(), "status".clone()])?
         assert sc == 0 && st_err == ""
-        assert st_out == "[ ] L1 scale 1: Frame\n[ ] L2 scale 4: Details\nSTATE: planning\nNEXT: bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE\n"
+        assert st_out == "[ ] L1 scale 1: Frame\n[ ] L2 scale 4: Details\nSTATE: planning\nNEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE\n"
 
         let (rc, ro, re) = run_cli(["--root".clone(), root.clone(), "roles".clone()])?
         assert rc == 0 && re == ""
         assert contains_line(lines_of(ro), "  critic    Carl: started by the lead as a fresh subagent or chat")
-        assert contains_line(lines_of(ro), "NEXT: bones.py status")
+        assert contains_line(lines_of(ro), "NEXT: bones status")
 
         let dg = bones_first.io.digest(parse_j(STANDARD_CONTRACT))
         let crit = std.json.object()
@@ -308,19 +347,19 @@ test "init status roles critic lock check verdict finish gate report end to end"
         bones_first.io.write_json(critic_file.clone(), crit.finish())?
         let (cc, co, ce) = run_cli(["--root".clone(), root.clone(), "critic".clone(), critic_file.clone()])?
         assert cc == 0 && ce == ""
-        assert co == "Review accepted.\nNEXT: bones.py lock\n"
+        assert co == "Review accepted.\nNEXT: bones lock\n"
 
         let (lc, lo, le) = run_cli(["--root".clone(), root.clone(), "lock".clone()])?
         assert lc == 0 && le == ""
-        let me = "python \"${script}\" --root \"${root}\"".clone()
-        assert std.text.starts_with(lo.clone(), "Contract locked.\n[>] L1 scale 1: Frame\n[ ] L2 scale 4: Details\nSTATE: working on L1 (Frame), first attempts: 0/3 used\n  must be true: C1 the command passes\n  must be true: J1 the guide reads clearly\n  do not touch yet: Details\nNEXT: do the work of this layer only, then bones.py check (check --dry to rehearse)\n")
+        let me = "${script} --root \"${root}\"".clone()
+        assert std.text.starts_with(lo.clone(), "Contract locked.\n[>] L1 scale 1: Frame\n[ ] L2 scale 4: Details\nSTATE: working on L1 (Frame), first attempts: 0/3 used\n  must be true: C1 the command passes\n  must be true: J1 the guide reads clearly\n  do not touch yet: Details\nNEXT: do the work of this layer only, then bones check (check --dry to rehearse)\n")
         assert std.text.contains(lo.clone(), "  If the user wants a separate worker, its whole prompt is: Run `${me} brief worker` and do exactly what it says.\n")
         assert std.text.ends_with(lo.clone(), " and do exactly what it says.\n")
         let _ = me
 
         let (h1c, h1o, h1e) = run_cli(["--root".clone(), root.clone(), "hook-stop".clone()])?
         assert h1c == 2 && h1o == ""
-        assert h1e == "bones-first: the task is not finished. Run `bones.py status` and do the NEXT step. If you need the user, run `bones.py pause --waiting-for \"...\"` and ask.\n"
+        assert h1e == "bones-first: the task is not finished. Run `bones status` and do the NEXT step. If you need the user, run `bones pause --waiting-for \"...\"` and ask.\n"
         let (h2c, h2o, h2e) = run_cli(["--root".clone(), root.clone(), "hook-stop".clone()])?
         assert h2c == 0 && h2o == "" && h2e == ""
         std.sys.Env.Test.set("BONES", "1".clone())
@@ -330,7 +369,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
 
         let (c1, o1, e1) = run_cli(["--root".clone(), root.clone(), "check".clone()])?
         assert c1 == 1 && e1 == ""
-        assert o1 == "Check of L1 (Frame) and everything below it\n  ok   C1: the command passes (exit code 0)\n  WAIT J1: the guide reads clearly (verdict missing)\nPROBLEM: J1: verdict missing\nNEXT: bones.py brief verifier -> give it to a fresh context -> bones.py verdict FILE\n"
+        assert o1 == "Check of L1 (Frame) and everything below it\n  ok   C1: the command passes (exit code 0)\n  WAIT J1: the guide reads clearly (verdict missing)\nPROBLEM: J1: verdict missing\nNEXT: bones brief verifier -> give it to a fresh context -> bones verdict FILE\n"
 
         put_text(root.clone(), ".bones/evidence/note.txt", "I read the guide carefully\n")?
         let ver = std.json.object()
@@ -348,13 +387,13 @@ test "init status roles critic lock check verdict finish gate report end to end"
         bones_first.io.write_json(verdict_file.clone(), ver.finish())?
         let (vc, vo, ve2) = run_cli(["--root".clone(), root.clone(), "verdict".clone(), verdict_file.clone()])?
         assert vc == 0 && ve2 == ""
-        assert vo == "Verdict accepted for L1.\nNEXT: bones.py check\n"
+        assert vo == "Verdict accepted for L1.\nNEXT: bones check\n"
         let (c2, o2, e2) = run_cli(["--root".clone(), root.clone(), "check".clone()])?
         assert c2 == 0 && e2 == ""
-        assert std.text.starts_with(o2.clone(), "Check of L1 (Frame) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL1 closed.\n[x] L1 scale 1: Frame\n[>] L2 scale 4: Details\nSTATE: working on L2 (Details), first attempts: 0/3 used\n  must be true: C2 the second command passes\nNEXT: do the work of this layer only, then bones.py check (check --dry to rehearse)\n")
+        assert std.text.starts_with(o2.clone(), "Check of L1 (Frame) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL1 closed.\n[x] L1 scale 1: Frame\n[>] L2 scale 4: Details\nSTATE: working on L2 (Details), first attempts: 0/3 used\n  must be true: C2 the second command passes\nNEXT: do the work of this layer only, then bones check (check --dry to rehearse)\n")
         let (c3, o3, e3) = run_cli(["--root".clone(), root.clone(), "check".clone()])?
         assert c3 == 0 && e3 == ""
-        assert o3 == "Check of L2 (Details) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL2 closed.\n[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: all layers closed\nNEXT: bones.py finish\n"
+        assert o3 == "Check of L2 (Details) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL2 closed.\n[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: all layers closed\nNEXT: bones finish\n"
         let (fc, fo, fe) = run_cli(["--root".clone(), root.clone(), "finish".clone()])?
         assert fc == 0 && fe == ""
         let report_path = bones_first.io.P(root.clone(), ["REPORT.md".clone()])
@@ -365,11 +404,11 @@ test "init status roles critic lock check verdict finish gate report end to end"
         assert rpc == 0 && rpe == "" && rpo == "${report_path}\n"
         let (sdc, sdo, sde) = run_cli(["--root".clone(), root.clone(), "status".clone()])?
         assert sdc == 0 && sde == ""
-        assert sdo == "[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: done\nNEXT: bones.py gate, then report to the user from .bones/REPORT.md\n"
+        assert sdo == "[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: done\nNEXT: bones gate, then report to the user from .bones/REPORT.md\n"
         put_text(root.clone(), "app.py", "value = 2\n")?
         let (gf, gfo, gfe) = run_cli(["--root".clone(), root.clone(), "gate".clone()])?
         assert gf == 1 && gfe == ""
-        assert gfo == "PROBLEM: files changed after the task was finished\nNEXT: bones.py reopen LAYER --why \"...\"\n"
+        assert gfo == "PROBLEM: files changed after the task was finished\nNEXT: bones reopen LAYER --why \"...\"\n"
         let _ = me
     }
 }
@@ -380,7 +419,7 @@ test "run out note pause cover claims amend reopen archive and errors" {
         let t = std.test.TempDir.with_prefix("main-core")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
         std.sys.Env.Test.set("BONES_ROLES", join_path(tmp.clone(), "roles.json"))
@@ -447,7 +486,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         let t = std.test.TempDir.with_prefix("main-ask")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
         let roles_path = join_path(tmp.clone(), "roles.json")
@@ -460,7 +499,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         let (rsc, rso, rse) = run_cli(["roles".clone(), "--set".clone(), "critic".clone(), "Carl".clone(), "echo ok".clone(), "--set".clone(), "worker".clone(), "Wendy".clone(), "echo ok".clone(), "--set".clone(), "verifier".clone(), "Vera".clone(), "echo ok".clone()])?
         assert rsc == 0 && rse == ""
         assert contains_line(lines_of(rso.clone()), "  critic    Carl: echo ok")
-        assert contains_line(lines_of(rso.clone()), "NEXT: bones.py status")
+        assert contains_line(lines_of(rso.clone()), "NEXT: bones status")
 
         let wroot = join_path(tmp.clone(), "worker_proj")
         setup_project(wroot.clone(), parse_j(SMALL_CONTRACT), true, false)?
@@ -476,7 +515,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         bones_first.io.write_json(roles_path.clone(), roles.finish())?
         let (wc, wo, we) = run_cli(["--root".clone(), wroot.clone(), "ask".clone(), "worker".clone()])?
         assert wc == 0 && we == ""
-        let want_worker = "Asking Wendy (worker) ...\n  | Changed the report page file.\nWendy changed 1 file(s): worker_touched.txt\nNEXT: read the changes, then bones.py check --dry\n"
+        let want_worker = "Asking Wendy (worker) ...\n  | Changed the report page file.\nWendy changed 1 file(s): worker_touched.txt\nNEXT: read the changes, then bones check --dry\n"
         assert wo == want_worker
         assert std.sys.Fs.exists(join_path(wroot.clone(), "worker_touched.txt"))?
 
@@ -500,7 +539,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         bones_first.io.write_json(roles_path.clone(), croles.finish())?
         let (ac, ao, ae) = run_cli(["--root".clone(), croot.clone(), "ask".clone(), "critic".clone()])?
         assert ac == 0 && ae == ""
-        assert ao == "Asking Carl (critic) ...\nReview accepted.\nNEXT: bones.py lock\n"
+        assert ao == "Asking Carl (critic) ...\nReview accepted.\nNEXT: bones lock\n"
         let log = bones_first.io.load_log(croot.clone())?
         let mut_saved = false
         for ev in log.clone() {
@@ -530,7 +569,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         bones_first.io.write_json(roles_path.clone(), eroles.finish())?
         let (exc, exo, exe) = run_cli(["--root".clone(), extra_root.clone(), "ask".clone(), "critic".clone()])?
         assert exc == 1 && exe == ""
-        assert exo == "Asking Carl (critic) ...\nNew in the project since then: extra_note.txt. If Carl left it behind, delete it when the review is in\n  | hello\nPROBLEM: the answer has no JSON with 'findings'\nNEXT: ask again, or read bones.py out 1\n"
+        assert exo == "Asking Carl (critic) ...\nNew in the project since then: extra_note.txt. If Carl left it behind, delete it when the review is in\n  | hello\nPROBLEM: the answer has no JSON with 'findings'\nNEXT: ask again, or read bones out 1\n"
 
         let inc_root = join_path(tmp.clone(), "incomplete_proj")
         setup_project(inc_root.clone(), parse_j(STANDARD_CONTRACT), false, false)?
@@ -554,8 +593,49 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         assert icc == 1 && ice == ""
         assert std.text.starts_with(ico.clone(), "Asking Carl (critic) ...\nPROBLEM: examined: list at least three different assumptions and how each was tested\n")
         let reply_path = bones_first.io.P(inc_root.clone(), ["replies", "0003-critic.json"])
-        assert std.text.ends_with(ico.clone(), "NEXT: bones.py ask critic again: the answer was incomplete (it is in ${reply_path})\n")
+        assert std.text.ends_with(ico.clone(), "NEXT: bones ask critic again: the answer was incomplete (it is in ${reply_path})\n")
         assert std.sys.Fs.exists(reply_path)?
+
+        let vroot = join_path(tmp.clone(), "verifier_proj")
+        setup_project(vroot.clone(), parse_j(STANDARD_CONTRACT), true, false)?
+        let verdict_bad_path = join_path(tmp.clone(), "verdict_bad.json")
+        put_text(tmp.clone(), "verdict_bad.json", r#"{"layer":"L1","verdicts":[]}"#)?
+        put_text(script_dir.clone(), "verifier.cmd", "@echo off\r\ntype \"${verdict_bad_path}\"\r\n")?
+        let vroles = std.json.object()
+        let vr = std.json.object()
+        vr.push("name", .Str("Vera".clone()))
+        vr.push("command", .Str("call \"${script_dir}\\verifier.cmd\"".clone()))
+        vroles.push("verifier", vr.finish())
+        bones_first.io.write_json(roles_path.clone(), vroles.finish())?
+        let (vrc, vro, vre) = run_cli(["--root".clone(), vroot.clone(), "ask".clone(), "verifier".clone()])?
+        assert vrc == 1 && vre == ""
+        let vreply_path = bones_first.io.P(vroot.clone(), ["replies", "0004-verifier.json"])
+        assert std.text.starts_with(vro.clone(), "Asking Vera (verifier) ...\nPROBLEM: ")
+        assert std.text.count(vro.clone(), "Asking Vera (verifier) ...") == 1
+        assert std.text.ends_with(vro.clone(), "NEXT: bones ask verifier again: the answer was incomplete (it is in ${vreply_path})\n")
+        assert std.sys.Fs.exists(vreply_path)?
+
+        let droot = join_path(tmp.clone(), "diagnose_proj")
+        setup_project(droot.clone(), parse_j(STANDARD_CONTRACT), true, false)?
+        for _ in 0..3 {
+            rec_json(droot.clone(), "check", r#"{"layer":"L1","ok":false,"counts":true,"results":[],"guards":[]}"#)?
+        }
+        let cause_path = join_path(tmp.clone(), "cause.json")
+        put_text(tmp.clone(), "cause.json", r#"{"cause":"The rows are joined before they are sorted"}"#)?
+        put_text(script_dir.clone(), "diagnose.cmd", "@echo off\r\ntype \"${cause_path}\"\r\n")?
+        let droles = std.json.object()
+        let dr = std.json.object()
+        dr.push("name", .Str("Dora".clone()))
+        dr.push("command", .Str("call \"${script_dir}\\diagnose.cmd\"".clone()))
+        droles.push("diagnose", dr.finish())
+        bones_first.io.write_json(roles_path.clone(), droles.finish())?
+        let (drc, dro, dre) = run_cli(["--root".clone(), droot.clone(), "ask".clone(), "diagnose".clone()])?
+        assert drc == 1 && dre == ""
+        let dreply_path = bones_first.io.P(droot.clone(), ["replies", "0007-diagnose.json"])
+        assert std.text.starts_with(dro.clone(), "Asking Dora (diagnose) ...\nPROBLEM: ")
+        assert std.text.count(dro.clone(), "Asking Dora (diagnose) ...") == 1
+        assert std.text.ends_with(dro.clone(), "NEXT: bones ask diagnose again: the answer was incomplete (it is in ${dreply_path})\n")
+        assert std.sys.Fs.exists(dreply_path)?
 
         let troot = join_path(tmp.clone(), "tasks_proj")
         setup_project(troot.clone(), parse_j(TASKS_CONTRACT), true, true)?
@@ -584,7 +664,7 @@ test "task start allow spawn command dispatch and small graph" {
         let t = std.test.TempDir.with_prefix("main-tasks")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
         let roles_path = join_path(tmp.clone(), "roles.json")
@@ -606,14 +686,14 @@ test "task start allow spawn command dispatch and small graph" {
         assert contains_line(lines_of(to.clone()), "  T1     ready: part T1 exists and returns its value")
         let (sc, so, se) = run_cli(["--root".clone(), root.clone(), "task".clone(), "start".clone(), "T1".clone()])?
         assert sc == 0 && se == ""
-        let me = "python \"${script}\" --root \"${root}\"".clone()
-        assert so == "Started: T1. Each has its own copy of the project.\nNEXT: start 1 fresh worker(s) AT THE SAME TIME, one per line. This line is the whole prompt:\n  Run `${me} brief task T1` and do exactly what it says.\n  (Then bones.py wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)\n"
+        let me = "${script} --root \"${root}\"".clone()
+        assert so == "Started: T1. Each has its own copy of the project.\nNEXT: start 1 fresh worker(s) AT THE SAME TIME, one per line. This line is the whole prompt:\n  Run `${me} brief task T1` and do exactly what it says.\n  (Then bones wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)\n"
         let (alc, alo, ale) = run_cli(["--root".clone(), root.clone(), "task".clone(), "allow".clone(), "T1".clone(), "parts/extra.py".clone(), "--why".clone(), "it needs that file for the check".clone()])?
         assert alc == 0 && ale == ""
         assert alo == "T1 may now change parts/extra.py.\n"
         let (spc, spo, spe) = run_cli(["--root".clone(), root.clone(), "spawn".clone()])?
         assert spc == 0 && spe == ""
-        assert spo == "  T1: Wendy works (turn 1)\n  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.\nNEXT: bones.py check\n"
+        assert spo == "  T1: Wendy works (turn 1)\n  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.\nNEXT: bones check\n"
         assert std.text.trim(read_file(join_path(root.clone(), "parts/t1.py"))?) == "T1 = 1"
     }
 }
@@ -623,7 +703,7 @@ test "alone amend reopen decide retry and nested user routing" {
         let t = std.test.TempDir.with_prefix("main-edges")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
-        let script = "C:\\repo\\scripts\\bones.py".clone()
+        let script = "C:\\repo\\scripts\\bones".clone()
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         std.sys.Env.Test.unset("BONES")
         let roles_path = join_path(tmp.clone(), "roles.json")
@@ -637,24 +717,24 @@ test "alone amend reopen decide retry and nested user routing" {
         put_text(root.clone(), ".bones/contract.json", changed.clone())?
         let (amc, amo, ame) = run_cli(["--root".clone(), root.clone(), "amend".clone(), "--reason".clone(), "The goal now names the updated greeting shown on the page".clone()])?
         assert amc == 0 && ame == ""
-        assert amo == "Amendment recorded; it will be shown in the report.\nNEXT: bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE\n"
+        assert amo == "Amendment recorded; it will be shown in the report.\nNEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE\n"
         let _ = c2
         let (ac, ao, ae) = run_cli(["--root".clone(), root.clone(), "amend".clone(), "--reason".clone(), "short".clone()])?
         assert ac == 1 && ae == ""
-        assert ao == "PROBLEM: the contract is not locked, just edit it\nNEXT: bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE\n"
+        assert ao == "PROBLEM: the contract is not locked, just edit it\nNEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE\n"
 
         let (rrc, rro, rre) = run_cli(["--root".clone(), root.clone(), "reopen".clone(), "L1".clone(), "--why".clone(), "the layer has to be repaired now".clone()])?
         assert rrc == 1 && rre == ""
-        assert rro == "PROBLEM: the contract is not locked\nNEXT: bones.py brief critic -> give it to a fresh reviewer -> bones.py critic FILE\n"
+        assert rro == "PROBLEM: the contract is not locked\nNEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE\n"
 
         let (drc, dro, dre) = run_cli(["--root".clone(), root.clone(), "decide".clone(), "--choice".clone(), "retry".clone(), "--quote".clone(), "try again please".clone()])?
         assert drc == 1 && dre == ""
-        assert dro == "PROBLEM: there is nothing to decide: no layer is escalated\nNEXT: bones.py status\n"
+        assert dro == "PROBLEM: there is nothing to decide: no layer is escalated\nNEXT: bones status\n"
 
         let (alc, alo, ale) = run_cli(["--root".clone(), root.clone(), "alone".clone(), "--why".clone(), "No fresh context is available and the user cannot help with reviews now".clone()])?
         assert alc == 0 && ale == ""
         assert std.text.starts_with(alo.clone(), "Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.\n")
-        assert std.text.contains(alo.clone(), "STATE: planning\nNEXT: no fresh context can be had, so do it yourself, honestly and as a separate step: bones.py brief critic, save the JSON, bones.py critic FILE\n")
+        assert std.text.contains(alo.clone(), "STATE: planning\nNEXT: no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief critic, save the JSON, bones critic FILE\n")
 
         let parent = join_path(tmp.clone(), "parent")
         setup_project(parent.clone(), c.clone(), false, false)?
@@ -693,8 +773,8 @@ test "alone amend reopen decide retry and nested user routing" {
         }
         let (nc, no, ne) = run_cli(["--root".clone(), child.clone(), "amend".clone(), "--reason".clone(), "The user has to decide how this layer should be repaired now".clone()])?
         assert nc == 1 && ne == ""
-        let mep = "python \"${script}\" --root \"${parent}\"".clone()
-        let want_next = "${mep} tell T1 blocked \"what was tried and what has to be decided\", then ${mep} inbox T1 --wait 600; with the answer: show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\""
+        let mep = "${script} --root \"${parent}\"".clone()
+        let want_next = "${mep} tell T1 blocked \"what was tried and what has to be decided\", then ${mep} inbox T1 --wait 600; with the answer: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
         assert no == "PROBLEM: the decision belongs to the user first\nNEXT: ${want_next}\n"
     }
 }

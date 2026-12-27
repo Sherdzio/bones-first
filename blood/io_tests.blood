@@ -38,6 +38,30 @@ priv fn read_text_at(root: str, rel: str) -> str needs { std.sys.Fs } fails { st
     std.sys.Fs.read_text(path)?
 }
 
+priv fn exit_cmd(code: i64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "exit /b ${code}"
+    } else {
+        "exit ${code}"
+    }
+}
+
+priv fn sleep_cmd(seconds: u64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "ping -n ${seconds + 1} 127.0.0.1 > nul"
+    } else {
+        "sleep ${seconds}"
+    }
+}
+
+priv fn echo_var_cmd(name: str) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "echo %${name}%"
+    } else {
+        "echo $${name}"
+    }
+}
+
 priv fn lock_serializes(lockpath: str) -> bool needs { std.sys.Fs } fails { Error } {
     match try_lock(lockpath)? {
         .Some(held) => {
@@ -319,26 +343,77 @@ test "run_command echo code stderr env stdin timeout" {
         let (code, out) = run_command("echo hello", root, 10, .None, noenv)?
         assert code == .Some(0)
         assert std.text.contains(out, "hello")
-        let (code2, _) = run_command("exit /b 3", root, 10, .None, [])?
+        let (code2, _) = run_command(exit_cmd(3), root, 10, .None, [])?
         assert code2 == .Some(3)
-        let (code3, out3) = run_command("echo out & echo err 1>&2", root, 10, .None, [])?
+        let mix = if std.sys.host_is_windows() { "echo out & echo err 1>&2" } else { "echo out; echo err 1>&2" }
+        let (code3, out3) = run_command(mix, root, 10, .None, [])?
         assert code3 == .Some(0)
         assert std.text.contains(out3, "out")
         assert std.text.contains(out3, "err")
-        let (code4, out4) = run_command("findstr \"^\"", root, 10, .Some("alpha\nbeta\n"), [])?
+        let reader = if std.sys.host_is_windows() { "findstr \"^\"" } else { "cat" }
+        let (code4, out4) = run_command(reader, root, 10, .Some("alpha\nbeta\n"), [])?
         assert code4 == .Some(0)
         assert std.text.contains(out4, "alpha")
         assert std.text.contains(out4, "beta")
         let env_override: [(str, Option<str>)] = [("BONES_IO_TEST_VAR", .Some("xyz"))]
-        let (code5, out5) = run_command("echo %BONES_IO_TEST_VAR%", root, 10, .None, env_override)?
+        let (code5, out5) = run_command(echo_var_cmd("BONES_IO_TEST_VAR"), root, 10, .None, env_override)?
         assert code5 == .Some(0)
         assert std.text.contains(out5, "xyz")
-        let (code6, out6) = run_command("echo %BONES%", root, 10, .None, [])?
+        let (code6, out6) = run_command(echo_var_cmd("BONES"), root, 10, .None, [])?
         assert code6 == .Some(0)
         assert std.text.contains(out6, "1")
-        let (code7, _) = run_command("ping -n 8 127.0.0.1 > nul", root, 1, .None, [])?
+        let (code7, _) = run_command(sleep_cmd(6), root, 1, .None, [])?
         assert code7 is .None
     }
+}
+
+test "run_command timeout kills descendants and keeps partial output" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-timeout")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let cmd = if std.sys.host_is_windows() {
+            "echo partial-before-timeout & ping -n 3 127.0.0.1 > nul & echo alive > marker.txt".clone()
+        } else {
+            "echo partial-before-timeout; sleep 2; echo alive > marker.txt".clone()
+        }
+        let (code, out) = run_command(cmd.clone(), root, 1, .None, [])?
+        assert code is .None
+        assert std.text.contains(out.clone(), "partial-before-timeout")
+        let n = keep_output(root, cmd, code, out)?
+        assert n == 1
+        let kept = read_text_at(root, ".bones/out/1.txt")?
+        assert std.text.contains(kept, "partial-before-timeout")
+        std.sys.Clock.sleep(std.time.millis(1800))
+        let marker = std.path.join_in(std.path.host_flavor(), root, "marker.txt")
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "run_command sets git ceiling in task copies" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-git")?
+        defer std.test.TempDir.close_quiet(move t)
+        let proj: str = t.path()
+        let noenv: [(str, Option<str>)] = []
+        let (init_code, _) = run_command("git init -q", proj, 20, .None, [])?
+        assert init_code == .Some(0)
+        let work = std.path.join_in(std.path.host_flavor(), proj, ".bones")
+        let work2 = std.path.join_in(std.path.host_flavor(), work, "work")
+        let copy = std.path.join_in(std.path.host_flavor(), work2, "T1")
+        std.sys.Fs.make_dir_all(copy.clone())?
+        let (code, out) = run_command("git rev-parse --show-toplevel", copy, 20, .None, [])?
+        assert code != .Some(0)
+        assert !std.text.contains(out, "bones-io-git")
+    }
+}
+
+test "task copy path detection covers both separators" {
+    assert is_task_copy_path("C:\\proj\\.bones\\work\\T1")
+    assert is_task_copy_path("/home/p/.bones/work/T1/sub")
+    assert is_task_copy_path("/home/p/.bones/work")
+    assert !is_task_copy_path("/home/p/.bones/workx/T1")
+    assert !is_task_copy_path("/home/p/proj")
 }
 
 test "keep_output numbering and normalized newlines" {

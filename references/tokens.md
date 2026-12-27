@@ -4,8 +4,8 @@ The idea comes from Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mo
 
 | Instead of | Do |
 |---|---|
-| running a command and reading all it prints | `bones.py run COMMAND`: exit code, error lines, last lines |
-| running it again to find one line | `bones.py out N --grep WORD` or `--lines 200-240` |
+| running a command and reading all it prints | `bones run COMMAND`: exit code, error lines, last lines |
+| running it again to find one line | `bones out N --grep WORD` or `--lines 200-240` |
 | ten tool calls, each result read by the model | one script that does all ten steps and prints the answer |
 | pasting files into a brief | naming the path; the reader opens what it needs |
 | loading 50 tool definitions | one tool to search them, one to run them (that is Code Mode) |

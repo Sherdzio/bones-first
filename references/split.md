@@ -40,7 +40,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 | `own_lead` | `true` for a task that is still too large: its worker cuts again |
 
 4. Give the layer a criterion that tests **all parts together**. Tasks prove the parts, only this proves the whole.
-5. `bones.py status` shows the waves and the longest chain. More agents do not shorten that chain, a format settled earlier does.
+5. `bones status` shows the waves and the longest chain. More agents do not shorten that chain, a format settled earlier does.
 
 **Searching, checking, reading a lot?** One agent overlooks things, and no command can show what is missing. Plan a second wave: fresh readers for the same material who first look themselves and only then compare (`needs` and `replaces` the first).
 
@@ -61,28 +61,28 @@ The critic checks what a script cannot see: whether they assume the same.
 ## Running it
 
 ```
-bones.py spawn                 the worker has its own command: everything runs by itself. It takes as long as
+bones spawn                 the worker has its own command: everything runs by itself. It takes as long as
                                the work does: start it in the background if your shell stops long commands
-bones.py task start            otherwise: prints one short prompt per task; start all of them at once
-bones.py wait                  returns when a worker asks something, hands in, or a place gets free
-bones.py tasks                 who is ready, running, done
+bones task start            otherwise: prints one short prompt per task; start all of them at once
+bones wait                  returns when a worker asks something, hands in, or a place gets free
+bones tasks                 who is ready, running, done
 ```
 
-Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only; the quick ones of the others still run. `bones.py check` always runs all of them in the project, side by side: they must not write into the project.
+Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only; the quick ones of the others still run. `bones check` always runs all of them in the project, side by side: they must not write into the project.
 
-Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
+Start the workers in the background if you can, then `bones wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
 
 Read the results, not the way there. As lead you answer questions, decide what crosses the lines, and otherwise keep your hands off files that belong to a running task.
 
 | Happens | Do |
 |---|---|
-| A worker asks | `bones.py reply N lead "..."`. If the answer concerns others: `bones.py tell lead assumption "..."` |
-| A running task needs a file outside its card | Nothing, if the file is in `in_scope` and on no other card: it is taken along and reported. Otherwise `bones.py task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
+| A worker asks | `bones reply N lead "..."`. If the answer concerns others: `bones tell lead assumption "..."` |
+| A running task needs a file outside its card | Nothing, if the file is in `in_scope` and on no other card: it is taken along and reported. Otherwise `bones task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
-| A finished task needs a repair | `bones.py task again ID --why "..."` |
-| A fact or its source is wrong | `bones.py claims --from T1 --add FILE` replaces the list of that task, also when it is done |
+| A finished task needs a repair | `bones task again ID --why "..."` |
+| A fact or its source is wrong | `bones claims --from T1 --add FILE` replaces the list of that task, also when it is done |
 | A task failed three times | The joint search for the cause, as for a layer |
-| A worker is gone or full | `bones.py tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
+| A worker is gone or full | `bones tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
 | Everything is done, but the layer fails | Find the part at fault, `task again`. A few lines you may repair yourself in the project |
 
 With more than eight open tasks, an `assumption` has to be answered only by the tasks it is linked to; the others can read it.

@@ -178,16 +178,6 @@ priv fn jpairs_str(pairs: [(str, str)]) -> std.json.Value {
     o.finish()
 }
 
-priv fn jmap_str(m: Map<str, str>) -> std.json.Value {
-    let o = std.json.object()
-    let ks = m.keys_view()
-    let vs = m.values_view()
-    for i in 0..ks.len() {
-        o.push(ks[i].clone(), .Str(vs[i].clone()))
-    }
-    o.finish()
-}
-
 priv fn jmap_opt_str(m: Map<str, Option<str>>) -> std.json.Value {
     let o = std.json.object()
     let ks = m.keys_view()
@@ -222,16 +212,6 @@ priv fn opt_str_map(v: std.json.Value, key: str) -> Vec<(str, Option<str>)> {
     out
 }
 
-priv fn str_map_field(v: std.json.Value, key: str) -> Map<str, str> {
-    let out: Map<str, str> = Map.new()
-    for p in opt_str_map(v, key) {
-        if p.1 is .Some(s) {
-            out.insert(p.0.clone(), s.clone())
-        }
-    }
-    out
-}
-
 priv fn str_map(v: std.json.Value) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
     match v {
@@ -243,14 +223,6 @@ priv fn str_map(v: std.json.Value) -> Map<str, str> {
             }
         }
         _ => {}
-    }
-    out
-}
-
-priv fn pairs_of_vec(pairs: [(str, str)]) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for p in pairs {
-        out.push((p.0.clone(), p.1.clone()))
     }
     out
 }
@@ -363,13 +335,6 @@ priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
             },
             _ => false,
         },
-        .None => false,
-    }
-}
-
-priv fn path_is_symlink(path: str) -> bool needs { std.sys.Fs } {
-    match stat_of(path) {
-        .Some(st) => st.kind is .Symlink,
         .None => false,
     }
 }
@@ -542,18 +507,21 @@ priv fn remove_empty_parents(start_path: str) needs { std.sys.Fs } {
     }
 }
 
-pub fn link_dir(src: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if std.sys.host_is_windows() {
+pub fn link_dir(src: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+    if std.os.target() is .Windows {
         let cmd = "mklink /J \"${dst}\" \"${src}\""
         let noenv: [(str, Option<str>)] = []
-        match try bones_first.io.run_command(cmd, "", 30, .None, noenv) {
-            .Ok(_) => {}
-            .Err(_) => {}
+        let res = match try bones_first.io.run_command(cmd, "", 30, .None, noenv) {
+            .Ok(v) => v,
+            .Err(e) => fail st_err("cannot link ${dst} to ${src}: ${e.message}", "check the folder and rights"),
+        }
+        if res.0 != .Some(0) {
+            fail st_err("cannot link ${dst} to ${src}", "check the folder and rights")
         }
     } else {
-        match try std.sys.Fs.symlink(dst, src) {
+        match try std.sys.Fs.symlink(src.clone(), dst.clone()) {
             .Ok(_) => {}
-            .Err(_) => {}
+            .Err(e) => fail st_err("cannot link ${dst} to ${src}: ${e.kind.message()}", "check the folder and rights"),
         }
     }
 }
@@ -578,8 +546,8 @@ priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { st
         if e.kind is .Dir {
             if is_link_dir_name(name) {
                 match try std.path.resolve(src) {
-                    .Ok(abs) => link_dir(abs, dst),
-                    .Err(_) => link_dir(src.clone(), dst),
+                    .Ok(abs) => link_dir(abs, dst)?,
+                    .Err(_) => link_dir(src.clone(), dst)?,
                 }
             } else if !bones_first.io.skip_dir_name(name) {
                 let sub_rel = if rel.is_empty() { name.clone() } else { "${rel}/${name}" }
@@ -591,7 +559,7 @@ priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { st
                     .Ok(abs) => abs,
                     .Err(_) => src.clone(),
                 }
-                link_dir(target, dst)
+                link_dir(target, dst)?
             }
         } else if e.kind is .File {
             if name == ".git" {
@@ -643,8 +611,6 @@ priv fn snapshot_matches(name: str, tid: str) -> bool {
     }
     if rest.byte(16) != '.' {
         return false
-    }
-    if rest.len() < 21 || rest.byte(20) != 'n' {
     }
     if name.len() < prefix.len() + 21 {
         return false
@@ -707,7 +673,7 @@ pub fn runs(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-pub fn set_runs(path: str, yes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn set_runs(path: str, yes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
     if std.sys.host_is_windows() || !path_is_file_follow(path) || runs(path) == yes {
         return
     }
@@ -719,8 +685,13 @@ pub fn set_runs(path: str, yes: bool) needs { std.sys.Fs, std.sys.Process, std.s
     }
     std.sys.arg(mut cmd, path.clone())
     match try std.sys.Process.run_status(cmd) {
-        .Ok(_) => {}
-        .Err(_) => {}
+        .Ok(out) => match out.status {
+            .Code(c) => if c != 0 {
+                fail st_err("cannot mark ${path} as a program", "check the file and rights")
+            },
+            _ => fail st_err("cannot mark ${path} as a program", "check the file and rights"),
+        },
+        .Err(_) => fail st_err("cannot mark ${path} as a program", "check the file and rights"),
     }
 }
 
@@ -1108,12 +1079,12 @@ pub fn other_ends(root: str, tid: str) -> Vec<str> needs { std.sys.Fs } {
 
 priv fn walk_relative_files(root: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    walk_collect(root, "", "", mut out)
+    walk_collect(root, "", mut out)
     out.sort_by { a, b => std.text.cmp(a, b) }
     out
 }
 
-priv fn walk_collect(root: str, rel_dir: str, unused: str, mut out: Vec<str>) needs { std.sys.Fs } {
+priv fn walk_collect(root: str, rel_dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
     let dir = if rel_dir.is_empty() { root.clone() } else { join_path(root, rel_dir.clone()) }
     let entries = match try std.sys.Fs.list(dir) {
         .Ok(v) => v,
@@ -1124,7 +1095,7 @@ priv fn walk_collect(root: str, rel_dir: str, unused: str, mut out: Vec<str>) ne
         let rel = if rel_dir.is_empty() { nm.clone() } else { "${rel_dir}/${nm}" }
         if e.kind is .Dir {
             if !bones_first.io.skip_dir_name(nm) {
-                walk_collect(root, rel.clone(), "", mut out)
+                walk_collect(root, rel.clone(), mut out)
             }
         } else if e.kind is .File {
             out.push(rel.clone())
@@ -1285,7 +1256,7 @@ pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs 
         fail st_err("the user stopped this work", "end")
     }
     if s.lock_hash is .None {
-        fail st_err("the plan is not locked", "bones.py status")
+        fail st_err("the plan is not locked", "bones status")
     }
     let c = read_json_stop(bones_first.io.P(root, ["contract.locked.json"]), "locked contract")?
     let lh: str = s.lock_hash ?? ""
@@ -1316,18 +1287,18 @@ pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sy
     defer bones_first.io.unlock(move lock)
     let (s, c) = load_tasks(root)?
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
-    let (lid, unused_card) = card_of(c.clone(), tid.clone())?
+    let lid = card_of(c.clone(), tid.clone())?.0
     match s.tasks.lookup_str(tid.clone()) {
         .Some(tv) => {
             if tv.state == "running" {
-                fail st_err("${tid} is already running", "bones.py brief task ${tid}")
+                fail st_err("${tid} is already running", "bones brief task ${tid}")
             }
         }
         .None => {}
     }
-    let (ready, unused_held) = ready_tasks(s.clone(), c.clone())?
+    let ready = ready_tasks(s.clone(), c.clone())?.0
     if !list_contains(ready, tid.clone()) {
-        fail st_err("${tid} cannot start now", "bones.py tasks")
+        fail st_err("${tid} cannot start now", "bones tasks")
     }
     let ws = W(root, [tid.clone()])
     if path_is_dir(ws.clone()) {
@@ -1355,7 +1326,7 @@ pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sy
     let base_pairs = manifest_vec(base.clone())
     let base_dg = bones_first.io.digest(json_pairs_map(base_pairs.clone()))
     write_json_stop(W(root, ["${tid}.${base_dg}.json"]), json_pairs_map(base_pairs))?
-    let (unused_lid, card) = card_of(c.clone(), tid.clone())?
+    let card = card_of(c.clone(), tid.clone())?.1
     let may = bones_first.state.writes_of(card, .Some(s.clone()))
     let keep_files: Vec<str> = []
     let base_keys = base.keys_view()
@@ -1382,7 +1353,7 @@ pub fn running_task(root: str, tid: str) -> (bones_first.state.State, std.json.V
     }
     if x.state != "running" {
         let suffix = if x.state.is_empty() || x.new_card { " (not started, or the lead has changed its card)" } else { "" }
-        fail st_err("${tid} is not running${suffix}", "end your work and tell the lead; for the lead: bones.py tasks")
+        fail st_err("${tid} is not running${suffix}", "end your work and tell the lead; for the lead: bones tasks")
     }
     if s.closed.contains_str(lid.clone()) {
         fail st_err("${lid} is closed: work on ${tid} is no longer taken", "end")
@@ -1394,12 +1365,12 @@ pub fn running_task(root: str, tid: str) -> (bones_first.state.State, std.json.V
         }
     }
     if x.fails >= MAX_ROUNDS {
-        fail st_err("${tid} failed ${MAX_ROUNDS} times: the cause is probably not where you are looking", "stop repairing and tell the lead: bones.py status")
+        fail st_err("${tid} failed ${MAX_ROUNDS} times: the cause is probably not where you are looking", "stop repairing and tell the lead: bones status")
     }
     let base_hash = x.base ?? ""
     let base_val = read_json_stop(W(root, ["${tid}.${base_hash}.json"]), "snapshot of the task")?
     if bones_first.io.digest(base_val) != base_hash {
-        fail st_err("the snapshot of ${tid} was changed by hand", "bones.py task again ${tid} --why \"...\"")
+        fail st_err("the snapshot of ${tid} was changed by hand", "bones task again ${tid} --why \"...\"")
     }
     let ign = ignore_of(c.clone())
     let raw = str_map(base_val)
@@ -1678,7 +1649,7 @@ priv fn brought_json(m: Map<str, std.json.Value>) -> std.json.Value {
 }
 
 pub fn news_for(root: str, s: bones_first.state.State, c: std.json.Value, tid: str, mine: [str], at_the_merge: bool) -> Vec<(str, str)> needs { std.sys.Fs } fails { bones_first.state.StateError } {
-    let (unused_lid, t) = card_of(c.clone(), tid.clone())?
+    let t = card_of(c.clone(), tid.clone())?.1
     let since: u64 = match s.tasks.lookup_str(tid.clone()) {
         .Some(x) => x.since ?? 0,
         .None => 0,
@@ -2028,7 +1999,7 @@ pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs
         for f in dark_left {
             problems.push("${f} in the project cannot be read now")
         }
-        fail st_errs(problems, "bones.py task sync ${tid}, a little later", false)
+        fail st_errs(problems, "bones task sync ${tid}, a little later", false)
     }
     let old: Map<str, str> = Map.new()
     let conf_keys = x.conflicts.keys_view()
@@ -2071,7 +2042,7 @@ pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs
         } else if !list_contains(mine, f.clone()) && main.contains_str(f.clone()) {
             if project_conflict(ws.clone(), f.clone()) {
                 fail st_err("in the project ${f} is now a file, in your copy a folder, or the other way round",
-                    "not needed any more? delete yours in the copy and sync again. Otherwise bones.py task handover ${tid} --note \"...\": the lead decides which one stays")
+                    "not needed any more? delete yours in the copy and sync again. Otherwise bones task handover ${tid} --note \"...\": the lead decides which one stays")
             }
             ensure_parent(dst.clone())?
             put_file(root, src.clone(), dst.clone())?
@@ -2118,7 +2089,7 @@ pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs
                     }
                     put_file(root, dst.clone(), W(root, ["${tid}.mine", f.clone()]))?
                     put_file(root, g.0.clone(), dst.clone())?
-                    set_runs(dst.clone(), prog)
+                    set_runs(dst.clone(), prog)?
                     let nh = hash_path_opt(dst.clone())
                     fresh.insert(f.clone(), nh)
                     let mine_path = W(root, ["${tid}.mine", f.clone()])
@@ -2151,7 +2122,7 @@ pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs
     let own_keys = own.keys_view()
     for i in 0..own_keys.len() {
         let prog = own.lookup_str(own_keys[i].clone()) ?? false
-        set_runs(join_path(ws.clone(), own_keys[i].clone()), prog)
+        set_runs(join_path(ws.clone(), own_keys[i].clone()), prog)?
     }
     let now_keys = now.keys_view()
     for i in 0..now_keys.len() {
@@ -2159,8 +2130,8 @@ pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs
         if main.contains_str(f.clone()) && !own.contains_str(f.clone()) {
             let root_prog = runs(join_path(root, f.clone()))
             if root_prog != runs(join_path(ws.clone(), f.clone())) {
-                set_runs(join_path(ws.clone(), f.clone()), root_prog)
-                set_runs(W(root, ["${tid}.base", f.clone()]), root_prog)
+                set_runs(join_path(ws.clone(), f.clone()), root_prog)?
+                set_runs(W(root, ["${tid}.base", f.clone()]), root_prog)?
             }
         }
     }
@@ -2208,15 +2179,11 @@ priv fn ask_sync(news: [(str, str)], mine: [str], tid: str) fails { bones_first.
         }
         problems.push(m.clone())
     }
-    fail st_errs(problems, "bones.py task sync ${tid}, look at the change, then hand in again", false)
-}
-
-pub fn python_name() -> str {
-    "python"
+    fail st_errs(problems, "bones task sync ${tid}, look at the change, then hand in again", false)
 }
 
 pub fn me(root: str) -> str {
-    "python \"bones.py\" --root \"${root}\""
+    "bones --root \"${root}\""
 }
 
 pub fn prompt_line(root: str, tid: str) -> str {
@@ -2418,7 +2385,7 @@ priv fn finish_merge(
     let (s, c, lid2, t, x, base) = running_task(root, tid.clone())?
     let now = manifest_map(ws.clone(), ign.clone())
     if x.base != was_base {
-        fail st_err("${tid} was synced while its check ran", "bones.py task done ${tid}")
+        fail st_err("${tid} was synced while its check ran", "bones task done ${tid}")
     }
     if manifest_vec(now.clone()) != manifest_vec(before_check.clone()) {
         let left: Vec<str> = []
@@ -2434,7 +2401,7 @@ priv fn finish_merge(
             for i in 0..limit {
                 problems.push("${changed_files[i]} was changed while the check ran, so it is not proven")
             }
-            fail st_errs(problems, "bones.py task done ${tid} again, and leave the copy alone until it answers", false)
+            fail st_errs(problems, "bones task done ${tid} again, and leave the copy alone until it answers", false)
         }
         let problems: Vec<str> = []
         let limit: u64 = if left.len() > 8 { 8 } else { left.len() }
@@ -2504,7 +2471,7 @@ priv fn finish_merge(
         for f in clash {
             problems.push("${f} was changed in the project meanwhile")
         }
-        fail st_errs(problems, "bones.py task sync ${tid}", false)
+        fail st_errs(problems, "bones task sync ${tid}", false)
     }
     let ts = match layer_of(c.clone(), lid2.clone()) {
         .Some(x) => bones_first.state.tasks_of(x),
@@ -2584,7 +2551,7 @@ priv fn finish_merge(
                 join_path(ws.clone(), f.clone())
             }
             put_file(root, src, dst.clone())?
-            set_runs(dst.clone(), prog)
+            set_runs(dst.clone(), prog)?
         } else {
             if path_is_file(dst.clone()) {
                 remove_file_quiet(dst.clone())
@@ -2894,7 +2861,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             for i in 0..limit {
                 problems.push("${out[i]} in your copy is newer than your start: a sync was interrupted")
             }
-            fail st_errs(problems, "bones.py task sync ${tid}", false)
+            fail st_errs(problems, "bones task sync ${tid}", false)
         }
         let problems: Vec<str> = []
         let limit: u64 = if out.len() > 12 { 12 } else { out.len() }
@@ -2910,7 +2877,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             }
             problems.push(mut_msg.clone())
         }
-        fail st_errs(problems, "copy the original from ${root} over it, or ask the lead: bones.py tell ${tid} question \"...\"", false)
+        fail st_errs(problems, "copy the original from ${root} over it, or ask the lead: bones tell ${tid} question \"...\"", false)
     }
     let log = log_stop(root)?
     let before = false
@@ -2957,7 +2924,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             problems.push("both you and another task changed ${f}, and your version is still the one from before the sync")
         }
         let theirs_dir = W(root, ["${tid}.theirs"])
-        fail st_errs(problems, "take over what matters from ${theirs_dir}; to drop everything they did in it: bones.py task done ${tid} --kept \"why their change is not needed\"", false)
+        fail st_errs(problems, "take over what matters from ${theirs_dir}; to drop everything they did in it: bones task done ${tid} --kept \"why their change is not needed\"", false)
     }
     let left: Vec<str> = []
     for f in mine {
@@ -2984,7 +2951,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             }
             problems.push(mut_msg.clone())
         }
-        fail st_errs(problems, "read the file in your copy again and keep their work; if it has to go: bones.py task done ${tid} --kept \"why their change is not needed\"", false)
+        fail st_errs(problems, "read the file in your copy again and keep their work; if it has to go: bones task done ${tid} --kept \"why their change is not needed\"", false)
     }
     let open_msgs = bones_first.checks.waiting_for(s.clone(), tid.clone())
     if !open_msgs.is_empty() {
@@ -2996,12 +2963,12 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             let text_msg = fstr_or(m.clone(), "text", "")
             problems.push("message ${n} (${typ} from ${from}) has no answer: ${text_msg}")
         }
-        fail st_errs(problems, "read them, adapt the work if needed, then bones.py reply N ${tid} \"what it means for your work\"", false)
+        fail st_errs(problems, "read them, adapt the work if needed, then bones reply N ${tid} \"what it means for your work\"", false)
     }
     if bones_first.state.rules_of(c.clone()).contains_str("sources") {
         let claims_path = bones_first.io.P(root, ["claims", "${tid}.json"])
         if !path_is_file(claims_path) {
-            fail st_err("the facts of ${tid} have no sources yet", "bones.py claims --from ${tid} --add FILE (the brief shows the fields; without facts: {\"claims\": []})")
+            fail st_err("the facts of ${tid} have no sources yet", "bones claims --from ${tid} --add FILE (the brief shows the fields; without facts: {\"claims\": []})")
         }
     }
     let nested = nested_problems(root, t.clone(), tid.clone())?
@@ -3132,7 +3099,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
                 record_stop(root, "tell", data)?
             }
             let first_broken = broken[0].clone()
-            fail st_errs(broken_msgs, "end; the lead knows. For the lead: bones.py task again ${first_broken} --why \"...\", then hand in ${tid} again", false)
+            fail st_errs(broken_msgs, "end; the lead knows. For the lead: bones task again ${first_broken} --why \"...\", then hand in ${tid} again", false)
         }
         let bad_keys2 = attempt.bad.keys_view()
         let problems: Vec<str> = []
@@ -3141,7 +3108,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             let why = attempt.bad.lookup_str(k.clone()) ?? ""
             problems.push("works alone, fails together: the check of ${k} fails in the project with the work of ${tid}: ${why}")
         }
-        problems.push("the merge was undone. bones.py task sync ${tid} brings the work of the others into your copy, so that you can see the failure")
+        problems.push("the merge was undone. bones task sync ${tid} brings the work of the others into your copy, so that you can see the failure")
         fail_task(root, tid.clone(), lid_cur.clone(), problems)?
     }
     let last = manifest_map(ws.clone(), ign.clone())
@@ -3183,7 +3150,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
         }
     }
     let (s_final, c_final) = load_tasks(root)?
-    let (ready, unused_held) = ready_tasks(s_final.clone(), c_final.clone())?
+    let ready = ready_tasks(s_final.clone(), c_final.clone())?.0
     let line = "${tid} is done and merged: ${mine_cur.len()} file(s)."
     if !free.is_empty() {
         line.push(" Not on its card, but free: ${join_strings(free.clone(), ", ")}.")
@@ -3201,7 +3168,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
         line.push(" Joined line by line with the work of others: ${join_strings(sorted_names, ", ")}.")
     }
     if attempt.later > 0 {
-        line.push(" ${attempt.later} other check(s) wait for bones.py check.")
+        line.push(" ${attempt.later} other check(s) wait for bones check.")
     }
     if attempt.weak {
         line.push(" Warning for the lead: the check of ${tid} passed before this work too, so it proves little.")
@@ -3239,9 +3206,9 @@ pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids
     if ids.len() < 2 || std.text.trim(why.clone()).len() < 10 {
         let first = if !ids.is_empty() { ids[0].clone() } else { "T1".clone() }
         if ids.len() > 1 {
-            fail st_err("say why it needs them, in at least 10 characters", "bones.py task allow ${first} FILE... --why \"...\"")
+            fail st_err("say why it needs them, in at least 10 characters", "bones task allow ${first} FILE... --why \"...\"")
         } else {
-            fail st_err("which task, and which files?", "bones.py task allow ${first} FILE... --why \"...\"")
+            fail st_err("which task, and which files?", "bones task allow ${first} FILE... --why \"...\"")
         }
     }
     let tid = ids[0].clone()
@@ -3255,7 +3222,7 @@ pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids
         .None => false,
     }
     if !running {
-        fail st_err("${tid} is not running", "bones.py tasks")
+        fail st_err("${tid} is not running", "bones tasks")
     }
     let in_scope = f_str_list(c.clone(), "in_scope")
     let bad: Vec<str> = []
@@ -3378,11 +3345,10 @@ pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids
             }
         }
     }
-    let _ = lid;
 }
 
 
-pub const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
+pub const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
 
 pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
     let ign = ignore_of(c.clone())
@@ -3652,7 +3618,7 @@ pub fn role_config(role: str) -> (str, str, Vec<(str, Option<str>)>) needs { std
         .None => "",
     }
     if command.is_empty() {
-        fail st_err("${name} (${role}) has no command of its own", "bones.py brief ${role}, and give it to a fresh context of ${name}")
+        fail st_err("${name} (${role}) has no command of its own", "bones brief ${role}, and give it to a fresh context of ${name}")
     }
     let env_val = fopt(r.clone(), "env") ?? std.json.object().finish()
     let need_val = fopt(r.clone(), "env_from") ?? std.json.object().finish()
@@ -3754,7 +3720,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
         },
     }
     if ts.is_empty() {
-        fail st_err("this layer has no tasks", "bones.py status")
+        fail st_err("this layer has no tasks", "bones status")
     }
     let (ready, held) = ready_tasks(s.clone(), c.clone())?
     for t in ts {
@@ -3815,7 +3781,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
         let typ = fstr_or(m.clone(), "type", "")
         let from = fstr_or(m.clone(), "from", "")
         let text_msg = fstr_or(m.clone(), "text", "")
-        let line = "  message ${n}, ${typ} from ${from}: ${text_msg}  -> bones.py reply ${n} lead \"...\"\n"
+        let line = "  message ${n}, ${typ} from ${from}: ${text_msg}  -> bones reply ${n} lead \"...\"\n"
         write_stdout(line)?
     }
     let hurt: Vec<str> = []
@@ -3827,7 +3793,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
         }
     }
     if !hurt.is_empty() {
-        let m = "NEXT: bones.py task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"\n"
+        let m = "NEXT: bones task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"\n"
         write_stdout(m)?
         return
     }
@@ -3844,16 +3810,16 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
     let waiting_lead = !bones_first.checks.waiting_for(s.clone(), "lead".clone()).is_empty()
     let is_spawning = spawning(root.clone())?
     if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) && waiting_lead && !is_spawning {
-        write_stdout("NEXT: answer the messages to you, then bones.py spawn\n")?
+        write_stdout("NEXT: answer the messages to you, then bones spawn\n")?
     } else if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) {
         if is_spawning {
-            write_stdout("NEXT: bones.py wait (spawn is at work); answer questions, then wait again\n")?
+            write_stdout("NEXT: bones wait (spawn is at work); answer questions, then wait again\n")?
         } else {
-            write_stdout("NEXT: bones.py spawn (in the background if your shell stops long commands)\n")?
+            write_stdout("NEXT: bones spawn (in the background if your shell stops long commands)\n")?
         }
     } else if !ready.is_empty() {
         let prefix = if waiting_lead { "NEXT: answer the messages to you, then " } else { "NEXT: " }
-        let m = "${prefix}bones.py task start ${join_strings(ready, " ")}\n"
+        let m = "${prefix}bones task start ${join_strings(ready, " ")}\n"
         write_stdout(m)?
         if !running.is_empty() {
             write_stdout("  (at work: ${join_strings(running, ", ")})\n")?
@@ -3869,19 +3835,19 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
             }
         }
     } else if !running.is_empty() {
-        let m = "NEXT: answer open messages, then bones.py wait, again and again until ${join_strings(running.clone(), ", ")} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:\n"
+        let m = "NEXT: answer open messages, then bones wait, again and again until ${join_strings(running.clone(), ", ")} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:\n"
         write_stdout(m)?
         for tid in running {
             let m2 = "${prompt_line(root.clone(), tid.clone())}\n"
             write_stdout(m2)?
         }
     } else if waiting_lead {
-        write_stdout("NEXT: answer the messages to you, then bones.py check\n")?
+        write_stdout("NEXT: answer the messages to you, then bones check\n")?
     } else if s.repair == cur {
         let m = "NEXT: every task is done, but the layer is not right yet: ${REPAIR}\n"
         write_stdout(m)?
     } else {
-        write_stdout("NEXT: every task is done. bones.py check\n")?
+        write_stdout("NEXT: every task is done. bones check\n")?
     }
 }
 
@@ -3926,7 +3892,7 @@ pub fn card_of(c: std.json.Value, tid: str) -> (str, std.json.Value) fails { bon
             }
         }
     }
-    fail st_err("unknown task ${tid}", "bones.py tasks")
+    fail st_err("unknown task ${tid}", "bones tasks")
 }
 
 pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, Vec<str>) fails { bones_first.state.StateError } {

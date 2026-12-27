@@ -1,0 +1,4 @@
+Package {
+    name: "bones_first"
+    version: "0.1.0"
+}

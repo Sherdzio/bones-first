@@ -4,7 +4,7 @@ description: Keeps an agent honest on any multi-step task - code, research, writ
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Python 3.9+, no packages, no network.
 metadata:
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # bones-first

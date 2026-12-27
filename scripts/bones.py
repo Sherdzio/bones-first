@@ -30,7 +30,7 @@ import unicodedata
 import taskgraph
 import textmerge
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 DIR = ".bones"
 MAX_ROUNDS = 3      # attempts before the work stops and the cause is searched in a wider context
 MAX_ANALYSES = 3    # such searches per layer, each followed by MAX_ROUNDS repairs; only then the user is asked
@@ -378,7 +378,7 @@ def replay(log):
     """The only place where state exists. `forget` drops a layer and everything built on it."""
     s = {"worker": None, "baseline": None, "failed_verdicts": [], "last_failed": {}, "overruled": [], "rejected": [],
          "prepared": {}, "locked": None, "order": [],
-         "defs": {}, "critic": None, "critic_rounds": 0, "closed": {},
+         "defs": {}, "critic": None, "critic_rounds": 0, "critic_stalled": False, "closed": {},
          "verdicts": {}, "rounds": {}, "analyses": {}, "diagnose": None, "escalated": None, "swings": 0, "reached": set(),
          "paused": None, "done": None, "stopped": None,
          "notes": [], "amends": [], "decisions": [], "reopened": [], "last_check": {},
@@ -514,6 +514,8 @@ def replay(log):
             s["repair"] = d["layer_at_fault"]
         elif t == "decide":
             s["decisions"].append(d)
+            if not s["locked"] and d.get("choice") == "retry":
+                s["critic_rounds"] = 0  # the user asked for another review cycle
             lid = s["escalated"] or d.get("layer")
             s["escalated"] = None
             s["swings"] = 0
@@ -575,6 +577,9 @@ def replay(log):
             s["paused"] = d["waiting_for"]
         elif t == "finish":
             s["done"] = d
+    # a plan that keeps failing critic review is stopped the same way as a layer that keeps failing
+    s["critic_stalled"] = bool(not s["locked"] and not s["stopped"] and (s["critic"] or {}).get("open")
+                               and s["critic_rounds"] >= MAX_ROUNDS * MAX_ANALYSES)
     # a task that failed too often calls for the search as soon as nothing else is being searched
     cur = current(s)
     if s["locked"] and not s["diagnose"] and not s["escalated"] and any(
@@ -711,6 +716,9 @@ def stuck(s):
     if s["escalated"]:
         return ("show the user what was tried, then bones.py decide --choice retry|accept|stop --quote "
                 "\"their words\"")
+    if s.get("critic_stalled"):
+        return ("show the user the findings and what was tried, then bones.py decide --choice retry|stop "
+                "--quote \"their words\"")
     if s["diagnose"]:
         return "stop repairing. " + via("diagnose")
     return None
@@ -735,6 +743,8 @@ def require_locked(s, c, diagnosing=False):
 
 
 def plan_next(s, c):
+    if s.get("critic_stalled"):
+        return stuck(s)
     if contract_problems(c, s["request"]):
         return "fill in .bones/contract.json, then bones.py status"
     if (c.get("size") != "small" or s["amends"]) and (s["critic"] or {}).get("contract") != digest(c):
@@ -1559,6 +1569,9 @@ def cmd_critic(a, root):
     s, c = load(root)
     if s["locked"]:
         raise Stop(["the contract is already locked"], "bones.py status")
+    if s.get("critic_stalled"):
+        raise Stop([f"the contract has failed critic review {s['critic_rounds']} times: the user has to decide"],
+                   stuck(s), user=True)
     p = contract_problems(c, s["request"]) or size_problems(root, c)
     if p:
         raise Stop(p, "fix .bones/contract.json first; the critic reviews a complete contract")
@@ -1618,7 +1631,8 @@ def cmd_critic(a, root):
                    "patching does not settle it: rethink the first layer (outcome, limits, assumptions), then "
                    "review again"
                    if n < MAX_ROUNDS * MAX_ANALYSES else
-                   "show the findings to the user and ask how to go on")
+                   "show the findings to the user, then bones.py decide --choice retry|stop --quote \"their words\"",
+                   user=n >= MAX_ROUNDS * MAX_ANALYSES)
     print("Review accepted.")
     print("NEXT: bones.py lock")
 
@@ -1627,6 +1641,8 @@ def cmd_lock(a, root):
     s, c = load(root)
     if s["stopped"]:
         raise Stop(["the user stopped this task"], "bones.py archive")
+    if s.get("critic_stalled"):
+        raise Stop(["the contract is blocked by the critic loop: the user has to decide"], stuck(s), user=True)
     if s["locked"]:
         raise Stop(["already locked"], "bones.py status")
     e = contract_problems(c, s["request"]) or size_problems(root, c)
@@ -2017,7 +2033,9 @@ def cmd_decide(a, root):
     if len(a.quote.strip()) < 3:
         raise Stop(["quote the user's words"], "bones.py decide --choice ... --quote \"...\"")
     seen_by_nobody = bool(a.choice == "accept" and unreviewed(s) and s["done"])
-    if a.choice != "stop" and not s["escalated"] and not seen_by_nobody:
+    if s.get("critic_stalled") and not s["locked"] and a.choice not in ("retry", "stop"):
+        raise Stop(["before the lock only retry or stop makes sense"], "bones.py decide --choice retry|stop --quote \"their words\"", user=True)
+    if a.choice != "stop" and not s["escalated"] and not s.get("critic_stalled") and not seen_by_nobody:
         raise Stop(["there is nothing to decide: no layer is escalated"], "bones.py status")
     record(root, "decide", choice=a.choice, quote=a.quote, layer=s["escalated"], unreviewed=seen_by_nobody)
     if seen_by_nobody:
@@ -2231,6 +2249,10 @@ def cmd_status(a, root):
         print("STATE: done\nNEXT: bones.py gate, then report to the user from .bones/REPORT.md")
         return
     if not s["locked"] and not s["stopped"]:
+        if s.get("critic_stalled"):
+            print(f"STATE: blocked - the contract failed critic review {s['critic_rounds']} times; the user has to decide")
+            print("NEXT:", stuck(s))
+            return
         p = contract_problems(c, s["request"]) or size_problems(root, c)
         print("STATE: planning")
         for m in p[:12]:

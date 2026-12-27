@@ -285,6 +285,22 @@ class Planning(Case):
         f = [{"severity": "minor", "claim": "the name could be shorter", "evidence": "goal has nine words"}]
         self.ok("critic", self.review(findings=f))
 
+    def test_the_critic_loop_stops_and_asks_the_user(self):
+        self.plan()
+        f = [{"severity": "major", "claim": "scope misses the tests", "evidence": "tests folder is not listed"}]
+        for n in range(1, 10):
+            out = self.no("serious finding", "critic", self.review(findings=f))
+            self.assertIn(f"review round {n}", out)
+        self.assertIn("decide --choice retry|stop", out)
+        self.no("has to decide", "critic", self.review(findings=f))
+        self.assertIn("STATE: blocked", self.ok("status"))
+        self.no("has to decide", "lock")
+        self.no("only retry or stop", "decide", "--choice", "accept", "--quote", "leave it")
+        self.ok("decide", "--choice", "retry", "--quote", "try once more please")
+        self.assertIn("solve the critic's open findings", self.ok("status"))
+        out = self.no("serious finding", "critic", self.review(findings=f))
+        self.assertIn("review round 1", out)
+
     def test_conflicts_come_before_the_work(self):
         self.plan()
         self.ok("critic", self.review())

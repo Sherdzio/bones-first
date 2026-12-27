@@ -1,4 +1,3 @@
-/// Roles, prompts, reports: port of bones.py's brief/report/roles layer.
 namespace bones_first.brief
 
 pub const MAX_PARALLEL: u64 = 32
@@ -221,7 +220,6 @@ priv struct Ranked {
     priv key: u64
 }
 
-// --------------------------------------------------------------------- JSON helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -377,7 +375,6 @@ priv fn trim_trailing_ws(s: str) -> str {
     std.text.trim_end(s)
 }
 
-// --------------------------------------------------------------------- python-like JSON formatting
 
 priv fn push_hex4(mut out: std.bytes.Bytes, v: u32) {
     let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
@@ -526,7 +523,6 @@ priv fn encode_pretty_into(mut out: std.bytes.Bytes, v: std.json.Value, depth: u
     }
 }
 
-/// Python's `json.dumps(v, indent=2, ensure_ascii=False)` for a JSON value.
 pub fn pretty_json(v: std.json.Value) -> str {
     let out = std.bytes.Bytes.with_capacity(512)
     encode_pretty_into(mut out, v, 0)
@@ -536,7 +532,6 @@ pub fn pretty_json(v: std.json.Value) -> str {
     }
 }
 
-// --------------------------------------------------------------------- roles and find_json
 
 pub fn python_name() -> str {
     "python".clone()
@@ -885,7 +880,6 @@ priv fn find_matching_brace(s: str, start: u64) -> Option<u64> {
     .None
 }
 
-/// Last JSON object in model text with field `key`, with or without code fences.
 pub fn find_json(out: str, key: str) -> Option<std.json.Value> {
     let best: Option<std.json.Value> = .None
     let i = 0
@@ -913,7 +907,6 @@ pub fn find_json(out: str, key: str) -> Option<std.json.Value> {
     best
 }
 
-// --------------------------------------------------------------------- tasks helpers
 
 priv fn compare_u64(a: u64, b: u64) -> std.Ordering {
     a.cmp(b)
@@ -1049,7 +1042,6 @@ priv fn task_state_name(s: bones_first.state.State, tid: str) -> str {
     }
 }
 
-/// Everything that waits for nothing, as far as resources and the limit allow.
 pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, Vec<str>) fails { bones_first.state.StateError } {
     let cur = bones_first.state.current(s)
     let ts: Vec<std.json.Value> = match cur {
@@ -1071,7 +1063,6 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
         let tid = fstr_or(t, "id", "")
         let st = states.lookup_str(tid) ?? "open"
         if std.text.cmp(st, "running") == .Equal {
-            // running count handled below
         }
     }
     let mut_running: u64 = 0
@@ -1145,7 +1136,6 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     (out, held)
 }
 
-/// Planned facts calculated from the cards, as a JSON object keyed by layer id.
 pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let cut = std.json.object()
     let man = bones_first.io.manifest(root, f_str_list(c, "ignore"))
@@ -1278,7 +1268,6 @@ priv fn nested_str_list(v: std.json.Value) -> Vec<Vec<str>> {
     out
 }
 
-/// Print lines for the planned task facts of every layer with tasks.
 pub fn show_plan(root: str, c: std.json.Value) -> Vec<str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let facts = plan_facts(root, c)?
     let out: Vec<str> = []
@@ -1328,7 +1317,6 @@ pub fn show_plan(root: str, c: std.json.Value) -> Vec<str> needs { std.sys.Fs } 
     out
 }
 
-/// Is a scheduler at work here?
 pub fn spawning(root: str) -> bool needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let path = bones_first.io.P(root, ["spawn.lock"])
     match try bones_first.io.try_lock(path) {
@@ -1345,7 +1333,6 @@ pub fn spawning(root: str) -> bool needs { std.sys.Fs } fails { bones_first.stat
 
 priv const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
 
-/// Task-table lines and the NEXT hint for the open layer.
 pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
     let cur = bones_first.state.current(s)
     let ts: Vec<std.json.Value> = match cur {
@@ -1566,7 +1553,6 @@ priv fn split_old_prefix(d: str) -> str {
     d.clone()
 }
 
-/// Write `.bones/REPORT.md` and return its path.
 pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let log: Vec<std.json.Value> = match try bones_first.io.load_log(root) {
         .Ok(v) => v,
@@ -2003,7 +1989,6 @@ pub fn cmd_report(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { bo
     path
 }
 
-// --------------------------------------------------------------------- brief text
 
 priv fn json_str(s: str) -> std.json.Value {
     .Str(s.clone())
@@ -2166,7 +2151,6 @@ priv fn asked_any(s: bones_first.state.State, x: std.json.Value) -> bool {
     false
 }
 
-/// Print a complete prompt for a role. Paste it into any model, any provider.
 pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     if std.text.cmp(role, "task") == .Equal {
         return task_brief(root, task)?
@@ -2563,7 +2547,6 @@ pub fn cmd_brief(root: str, role: str, layer: Option<str>, task: Option<str>, on
     text
 }
 
-// --------------------------------------------------------------------- task brief
 
 pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let tid_v: str = match nonempty_opt(tid.clone()) {
@@ -2714,7 +2697,6 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))
     data.push("not_part_of_the_work", fopt(c.clone(), "out_of_scope") ?? str_list_value([]))
-    // messages waiting for this task
     let msgs: Vec<std.json.Value> = []
     for m in bones_first.checks.waiting_for(s.clone(), tid_v.clone()) {
         let o = std.json.object()
@@ -2786,7 +2768,6 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         brought_keys.push(k.clone())
     }
     brought_keys.sort_by { a, b => std.text.cmp(a, b) }
-    // Add optional keys in the exact order of the reference implementation.
     if !news.is_empty() {
         data.push("others_take_for_granted", value_list(news))
     }
@@ -2834,7 +2815,6 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     final_body
 }
 
-// --------------------------------------------------------------------- roles
 
 @derive(Eq)
 pub struct TestAnswer {
@@ -2865,7 +2845,6 @@ priv fn obj_from_existing(v: std.json.Value) -> std.json.ObjectBuilder {
     o
 }
 
-/// Show, set or test who plays which role.
 pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let path: str = match roles_file() {
         .Some(p) => p,
@@ -3106,7 +3085,6 @@ pub fn roles_file_path() -> Option<str> needs { std.sys.Env } {
     roles_file()
 }
 
-// --------------------------------------------------------------------- ask
 
 priv fn pairs_has_key(pairs: [(str, str)], key: str) -> bool {
     for p in pairs {
@@ -3181,7 +3159,6 @@ priv fn snapshot_after_review(root: str, start: u64) -> (Vec<(str, str)>, Vec<st
     (after, merged)
 }
 
-/// Send the brief to the model the user chose for this role and hand in its answer.
 pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let _ = loaded
@@ -3394,7 +3371,6 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
     }
 }
 
-// --------------------------------------------------------------------- only the lead
 
 priv const ASKED_MAY: [str; 5] = ["status", "brief", "run", "out", "hook-stop"]
 priv const TASK_MAY: [str; 5] = ["tasks", "tell", "inbox", "reply", "claims"]
@@ -3421,7 +3397,6 @@ priv fn norm_root_path(p: str) -> str {
     std.text.lower(trimmed)
 }
 
-/// A model started by `ask` does its part. Judging, deciding and moving on belong to the lead.
 pub fn only_the_lead(root: str, cmd: str, dry: bool, do_op: str, ids: [str]) -> () needs { std.sys.Env } fails { bones_first.state.StateError } {
     let role_env: str = std.sys.Env.var("BONES_ROLE") ?? "".clone()
     let role = ""
@@ -3464,7 +3439,6 @@ pub fn only_the_lead(root: str, cmd: str, dry: bool, do_op: str, ids: [str]) -> 
     }
 }
 
-// --------------------------------------------------------------------- tell / inbox / reply / wait
 
 @derive(Default)
 pub struct TellOptions {
@@ -3534,7 +3508,6 @@ priv fn tell_targets_taskgraph(root: str, c: std.json.Value, ts: [std.json.Value
     }
     let to: Vec<str> = []
     let fyi: Vec<str> = []
-    // caller handles simpler branches; here assumption/change need graph
     if std.text.cmp(message_type, "assumption") == .Equal {
         let near: std.Set<str> = std.Set.new()
         match bones_first.taskgraph.pairs(tg.clone()) {
@@ -3602,7 +3575,6 @@ priv fn tell_targets_taskgraph(root: str, c: std.json.Value, ts: [std.json.Value
     (to, fyi)
 }
 
-/// A message to the other tasks or the lead.
 pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let (s, c) = load_tasks(root.clone())?
     let cur = bones_first.state.current(s.clone())
@@ -3644,7 +3616,6 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
     let message_type = opts.message_type.clone()
     let to_opt = nonempty_opt(opts.to.clone())
     if to_opt is .Some(raw_to) {
-        // explicit recipients
         for x in split_trim(raw_to, ",") {
             to.push(x.clone())
         }
@@ -3794,7 +3765,6 @@ priv fn seen_answers(root: str, who: str, now: Option<Vec<str>>) -> (std.Set<str
     (old, old_copy)
 }
 
-/// Messages that wait for an answer, plus answers to this person's own messages.
 pub fn cmd_inbox(root: str, opts: InboxOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let who = opts.who.clone()
     let seen_pair = seen_answers(root.clone(), who.clone(), .None)?
@@ -3901,7 +3871,6 @@ priv fn parse_number_list(raw: str) -> Option<Vec<u64>> {
     .Some(nums)
 }
 
-/// Answer messages.
 pub fn cmd_reply(root: str, opts: ReplyOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let who = opts.who.clone()
     let loaded = bones_first.state.load(root.clone())?
@@ -4014,7 +3983,6 @@ priv fn wait_snapshot_key(s: bones_first.state.State, c: std.json.Value) -> str 
     out
 }
 
-/// The lead waits for workers, but not for questions: returns as soon as there is something to do.
 pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let first = bones_first.state.load(root.clone())?
     let mut_s: bones_first.state.State = first.0
@@ -4044,7 +4012,6 @@ pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, st
     }
     let end = now_ns + wait_ns
     while std.sys.Clock.now() < end {
-        // busy/left from the snapshot at entry: was_key encodes them; compute from state
         let cur2 = bones_first.state.current(mut_s.clone())
         let ts: Vec<std.json.Value> = match cur2 {
             .Some(lid) => match bones_first.checks.layer_of(mut_c.clone(), lid) {

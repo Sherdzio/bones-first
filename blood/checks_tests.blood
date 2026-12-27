@@ -72,7 +72,6 @@ priv fn lock_data(contract_hash: str, prepared_pairs: [(str, str)]) -> std.json.
     o.finish()
 }
 
-// --------------------------------------------------------------------- pure tests
 
 test "pure helpers layer asked doubted waiting facts" {
     let c = parse_j(r#"{"in_scope":["docs/**"],"layers":[{"id":"L1","touch":["docs/**"],"criteria":[]}]}"#)?
@@ -136,7 +135,6 @@ priv fn skeleton_id(x: std.json.Value) -> str {
     }
 }
 
-// --------------------------------------------------------------------- run_criterion
 
 test "run_criterion golden common outcomes" {
     provide { std.sys.Host } {
@@ -219,7 +217,6 @@ test "run_together keeps only passing cards and runs all of them" {
     }
 }
 
-// --------------------------------------------------------------------- verdict_state
 
 test "verdict_state golden missing failed stale fresh doubts facts" {
     provide { std.sys.Host } {
@@ -234,7 +231,6 @@ test "verdict_state golden missing failed stale fresh doubts facts" {
         let claims = parse_j(r#"{"claims":[{"claim":"the guide is complete and accurate","status":"sourced","source":"docs/guide.md"}]}"#)?
         bones_first.io.write_json(bones_first.io.P(root, ["claims.json"]), claims)?
         let man = bones_first.io.manifest(root, [".bones/**"])
-        // sanity on fixture hashes
         assert bones_first.io.watch_hash(man, ["docs/guide.md"]) == "dc2c0e88ad285490"
         assert bones_first.io.watch_hash(man, ["docs/**"]) == "dc2c0e88ad285490"
 
@@ -270,7 +266,6 @@ test "verdict_state golden missing failed stale fresh doubts facts" {
         s3.verdicts.insert("F1", make_verdict("F1", true, "facts ok", "badwatch", "docs/guide.md", "90c390ec1de806bf"))
         assert verdict_state(root, s3, kf1.clone(), man.clone())? == "stale"
 
-        // mutating evidence on disk makes a previously fresh verdict stale
         let s4 = bones_first.state.State {}
         s4.verdicts.insert("C1", make_verdict("C1", true, "good", "dc2c0e88ad285490", "docs/guide.md", "90c390ec1de806bf"))
         put_text(root, "docs/guide.md", "changed\n")?
@@ -279,7 +274,6 @@ test "verdict_state golden missing failed stale fresh doubts facts" {
     }
 }
 
-// --------------------------------------------------------------------- guards/too_early/save_mark
 
 test "guards too_early and save_mark golden" {
     provide { std.sys.Host } {
@@ -347,7 +341,6 @@ test "save_mark fresh golden" {
     }
 }
 
-// --------------------------------------------------------------------- evaluate
 
 test "evaluate golden commands cards criteria verdict missing" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -450,7 +443,6 @@ test "evaluate golden fresh at_finish stale and accepted skip" {
     }
 }
 
-// --------------------------------------------------------------------- failures/final/seen
 
 test "failures golden deduplicated history" {
     provide { std.sys.Host } {

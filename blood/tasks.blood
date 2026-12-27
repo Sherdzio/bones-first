@@ -1,4 +1,4 @@
-﻿/// Task copies, line-by-line merges, merge journal and task state transitions from bones.py.
+﻿
 namespace bones_first.tasks
 
 pub const BIG_FILE: u64 = 20 * 1024 * 1024
@@ -31,7 +31,6 @@ priv fn parent_path(path: str) -> Option<str> {
     }
 }
 
-/// `.bones/work/...` under a project root.
 pub fn W(root: str, parts: [str]) -> str {
     let all: Vec<str> = []
     all.push("work")
@@ -45,7 +44,6 @@ pub fn journal(root: str) -> str {
     bones_first.io.P(root, ["merge.json"])
 }
 
-// --------------------------------------------------------------------- JSON helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -319,7 +317,6 @@ priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { bones_first.stat
     }
 }
 
-// --------------------------------------------------------------------- filesystem helpers
 
 priv fn exists_path(path: str) -> bool needs { std.sys.Fs } {
     match try std.sys.Fs.exists(path) {
@@ -433,7 +430,6 @@ priv fn write_bytes(path: str, data: [u8]) needs { std.sys.Fs } fails { bones_fi
 }
 
 priv fn hash_bytes(path: str, data: [u8]) -> str {
-    // Same normalization as io.file_hash: CRLF -> LF for text, prefix 8 bytes of SHA-256.
     let norm: Vec<u8> = []
     let has_nul: bool = false
     for i in 0..data.len() {
@@ -506,7 +502,6 @@ priv fn log_stop(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { 
     }
 }
 
-/// Remove a directory tree (or file/link); a missing path is a no-op.
 pub fn remove_tree(path: str) needs { std.sys.Fs } fails { bones_first.state.StateError } {
     if !exists_path(path) {
         return
@@ -614,12 +609,10 @@ priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { st
     }
 }
 
-/// Copy the project tree into `dst`, skipping `.bones`, VCS and cache folders and linking node_modules/.venv/venv.
 pub fn copy_project(root: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
     copy_dir(root, dst, "", dst)?
 }
 
-/// Delete a task copy, stale snapshots and merge scratch folders.
 pub fn drop_copy(root: str, tid: str) needs { std.sys.Fs } fails { bones_first.state.StateError } {
     remove_tree(W(root, [tid.clone()]))?
     let work = W(root, [])
@@ -652,7 +645,6 @@ priv fn snapshot_matches(name: str, tid: str) -> bool {
         return false
     }
     if rest.len() < 21 || rest.byte(20) != 'n' {
-        // .json is 5 bytes => total 16 + 5 = 21
     }
     if name.len() < prefix.len() + 21 {
         return false
@@ -669,9 +661,7 @@ priv fn snapshot_matches(name: str, tid: str) -> bool {
     true
 }
 
-// --------------------------------------------------------------------- put_file / put_back / merge
 
-/// Copy `src` over `dst` atomically with an mtime strictly newer than `dst`'s old whole second.
 pub fn put_file(root: str, src: str, dst: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
     let old_ns: i64 = match stat_of(dst) {
         .Some(st) => st.modified.ns,
@@ -734,7 +724,6 @@ pub fn set_runs(path: str, yes: bool) needs { std.sys.Fs, std.sys.Process, std.s
     }
 }
 
-/// Undo a merge journal: restore files, remove new ones/folders, preserve foreign edits unless all_of_it.
 pub fn put_back(root: str, j: std.json.Value, all_of_it: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { bones_first.state.StateError } {
     let task = fstr_or(j, "task", "")
     let was_pairs = opt_str_map(j, "was")
@@ -799,7 +788,6 @@ pub fn put_back(root: str, j: std.json.Value, all_of_it: bool) -> Vec<str> needs
         }
         .None => {}
     }
-    // Longest first; insertion sort (small lists).
     let sorted_dirs: Vec<str> = []
     for d in dirs {
         let pos: u64 = sorted_dirs.len()
@@ -843,7 +831,6 @@ pub fn put_back(root: str, j: std.json.Value, all_of_it: bool) -> Vec<str> needs
     kept
 }
 
-/// Whether a task_done entry after the journal's `n` exists for its task.
 pub fn was_merged(root: str, j: std.json.Value) -> bool needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let jn: u64 = f_u64(j, "n") ?? 0
     let task = fstr_or(j, "task", "")
@@ -862,7 +849,6 @@ pub fn was_merged(root: str, j: std.json.Value) -> bool needs { std.sys.Fs } fai
     false
 }
 
-/// Close the merge journal and remove its undo folder.
 pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
     let task = fstr_or(j, "task", "")
     remove_file_quiet(journal(root))
@@ -872,8 +858,6 @@ pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
     }
 }
 
-/// Alias for `begin_merging`: acquire the merge lock and recover an interrupted journal.
-/// Caller must release the returned lock with `bones_first.io.unlock(lock)`.
 pub fn merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     begin_merging(root)?
 }
@@ -882,7 +866,6 @@ pub fn end_merging(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
     bones_first.io.unlock(move lock)
 }
 
-/// Acquire the merge lock and recover an interrupted merge journal. Caller must release with `io.unlock(lock)`.
 pub fn begin_merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let lock = match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
         .Ok(l) => l,
@@ -926,9 +909,7 @@ priv fn recover_merge_under_lock(root: str) needs { std.sys.Fs, std.sys.Clock, s
     }
 }
 
-// --------------------------------------------------------------------- base snapshots and text merge
 
-/// Save the text a task started from for files it may change.
 pub fn keep_base(root: str, tid: str, files: [str], src: str) needs { std.sys.Fs, std.sys.Clock } {
     for f in files {
         let a = join_path(src, f.clone())
@@ -947,7 +928,6 @@ pub fn keep_base(root: str, tid: str, files: [str], src: str) needs { std.sys.Fs
     }
 }
 
-/// The text a task started from, for its own files or wherever that version still exists.
 pub fn origin(root: str, tid: str, f: str, h: str) -> Option<str> needs { std.sys.Fs } {
     let candidates: Vec<str> = [
         W(root, ["${tid}.base", f.clone()]),
@@ -974,7 +954,6 @@ pub fn origin(root: str, tid: str, f: str, h: str) -> Option<str> needs { std.sy
     .None
 }
 
-/// Join the task's version of a file with the project's: (path of merged result, conflicts) or None.
 pub fn merge_file(root: str, tid: str, f: str, h: Option<str>) -> Option<(str, u64)> needs { std.sys.Fs } {
     let mine = W(root, [tid.clone(), f.clone()])
     let theirs = join_path(root, f.clone())
@@ -1055,7 +1034,6 @@ pub fn merge_file(root: str, tid: str, f: str, h: Option<str>) -> Option<(str, u
     }
 }
 
-/// Does this file still contain unsettled conflict marker lines?
 pub fn markers(tid: str, path: str) -> bool needs { std.sys.Fs } {
     let data = match try std.sys.Fs.read(path) {
         .Ok(v) => v,
@@ -1090,7 +1068,6 @@ priv fn starts_bytes(data: [u8], at: u64, prefix: str) -> bool {
     true
 }
 
-/// Relative paths of files under `.bones/work/<tid>.base` whose program mark differs in the task copy.
 pub fn flipped(root: str, tid: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let b = W(root, ["${tid}.base"])
     let out: Vec<str> = []
@@ -1104,7 +1081,6 @@ pub fn flipped(root: str, tid: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env 
     out
 }
 
-/// Files in which the task changed nothing but the line ends.
 pub fn other_ends(root: str, tid: str) -> Vec<str> needs { std.sys.Fs } {
     let b = W(root, ["${tid}.base"])
     let out: Vec<str> = []
@@ -1156,7 +1132,6 @@ priv fn walk_collect(root: str, rel_dir: str, unused: str, mut out: Vec<str>) ne
     }
 }
 
-/// What a sync brought into a file of the task: lines that came and lines that went.
 pub fn their_lines(root: str, tid: str, f: str, old: Option<str>, merged: str) -> std.json.Value needs { std.sys.Fs } {
     let was = conflict_lines(old);
     let here = conflict_lines(.Some(join_path(root, f.clone())));
@@ -1274,7 +1249,6 @@ priv fn strip_ascii_ws(x: [u8]) -> Vec<u8> {
     out
 }
 
-/// Relative paths of symbolic links under `top`, skipping skipped folders.
 pub fn links_in(top: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     collect_links(top, "", mut out)
@@ -1304,9 +1278,7 @@ priv fn collect_links(root: str, rel_dir: str, mut out: Vec<str>) needs { std.sy
 }
 
 
-// --------------------------------------------------------------------- task loading and lifecycle
 
-/// Load the locked plan for a task worker (also while the lead prepares a change).
 pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let s = bones_first.state.state(root)?
     if s.stopped is .Some(_) {
@@ -1339,7 +1311,6 @@ priv fn json_pairs_map(pairs: Vec<(str, str)>) -> std.json.Value {
     o.finish()
 }
 
-/// Start a task: own copy of the project, snapshot, base copies and task_start record.
 pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let lock = begin_merging(root)?
     defer bones_first.io.unlock(move lock)
@@ -1402,7 +1373,6 @@ pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sy
     record_stop(root, "task_start", data)?
 }
 
-/// Load everything a running task needs, validating snapshot and lock state.
 pub fn running_task(root: str, tid: str) -> (bones_first.state.State, std.json.Value, str, std.json.Value, bones_first.state.TaskState, Map<str, str>) needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let (s, c) = load_tasks(root)?
     let (lid, t) = card_of(c.clone(), tid.clone())?
@@ -1543,7 +1513,6 @@ pub fn nested_problems(root: str, t: std.json.Value, tid: str) -> Vec<str> needs
     []
 }
 
-/// Fetch the bullet points under one heading of a markdown report.
 pub fn section(path: str, title: str) -> Vec<str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let text = read_text_lossy(path)
     let marker = "## ${title}"
@@ -1581,7 +1550,6 @@ priv fn find_sub(s: str, needle: str, from: u64) -> Option<u64> {
     .None
 }
 
-// --------------------------------------------------------------------- sync knowledge
 
 priv fn is_common_name(s: str) -> bool {
     let low = std.text.lower(s)
@@ -1590,7 +1558,6 @@ priv fn is_common_name(s: str) -> bool {
 }
 
 priv fn stem_of(f: str) -> str {
-    // basename, then Python os.path.splitext stem.
     let base = f.clone()
     let slash: Option<u64> = .None
     let i: u64 = 0
@@ -1671,7 +1638,6 @@ priv fn file_lines_text(path: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// Read the accumulated "brought" map of a task from the raw log (state.TaskState stores strings only).
 pub fn brought_of(root: str, tid: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let out: Map<str, std.json.Value> = Map.new()
     for e in log_stop(root)? {
@@ -1711,7 +1677,6 @@ priv fn brought_json(m: Map<str, std.json.Value>) -> std.json.Value {
     o.finish()
 }
 
-/// What others merged since this task started that its work depends on or mentions.
 pub fn news_for(root: str, s: bones_first.state.State, c: std.json.Value, tid: str, mine: [str], at_the_merge: bool) -> Vec<(str, str)> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let (unused_lid, t) = card_of(c.clone(), tid.clone())?
     let since: u64 = match s.tasks.lookup_str(tid.clone()) {
@@ -1837,7 +1802,6 @@ priv fn snapshot_map(root: str, tid: str) -> Map<str, str> needs { std.sys.Fs } 
     str_map(v)
 }
 
-// --------------------------------------------------------------------- merge proof helper
 
 priv fn dirs_for_missing_parents(root: str, mine: [str]) -> Vec<str> needs { std.sys.Fs } {
     let dirs: std.Set<str> = std.Set.new()
@@ -1912,7 +1876,6 @@ priv fn project_conflict(ws: str, f: str) -> bool needs { std.sys.Fs } {
     if path_is_dir(dst) {
         return true
     }
-    // Any existing file prefix of a path component makes the copy unable to take a file here.
     let parts = std.text.split(f.clone(), "/")
     let prefix = ""
     let k: u64 = 0
@@ -1986,7 +1949,6 @@ priv fn combine_brought(news: std.json.Value, old: Option<std.json.Value>) -> st
     ])
 }
 
-/// Bring what others merged into the task copy. Returns changes lines and joined file names.
 pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
     let ws = W(root, [tid.clone()])
@@ -2322,7 +2284,6 @@ priv fn lost_changes(root: str, tid: str, mine: [str], kept: str, s: bones_first
         }
         let start = W(root, ["${tid}.base", f.clone()])
         if mut_gone.len() > 0 && mut_gone.len() <= 50 && path_is_file(start.clone()) {
-            // Without a full difflib ratio, only exact new lines excuse a missing line; see report limitation.
             let began = file_line_set(start.clone())
             let missing: Vec<str> = []
             for y in began {
@@ -2806,7 +2767,6 @@ priv fn finish_merge(
     FinishMerge { bad: bad, later: later, joined: joined, weak: mut_weak_is }
 }
 
-/// Own proof first, then merge one at a time with finished checks; a merge that breaks something is undone.
 pub fn finish_task(root: str, tid: str, kept: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
     let ws = W(root, [tid.clone()])
@@ -3274,7 +3234,6 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
     out_lines
 }
 
-/// Let a running task change more single files without a new plan.
 pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids: [str], why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     if ids.len() < 2 || std.text.trim(why.clone()).len() < 10 {
@@ -3419,11 +3378,9 @@ pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids
             }
         }
     }
-    // Output is printed for the lead; callers using Stdio.Capture can assert it.
     let _ = lid;
 }
 
-// --------------------------------------------------------------------- plan facts and task display
 
 pub const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
 
@@ -3683,7 +3640,6 @@ pub fn role_entry(role: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env }
     }
 }
 
-/// (name, command, env overlay) for a role that has its own command.
 pub fn role_config(role: str) -> (str, str, Vec<(str, Option<str>)>) needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let path = match bones_first.state.roles_path() {
         .Some(p) => p,
@@ -3782,7 +3738,6 @@ priv fn pad_right(s: str, width: u64) -> str {
     out
 }
 
-/// Print the tasks of the current layer and the NEXT line (Python show_tasks).
 pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
     let cur = bones_first.state.current(s.clone())
     let ts: Vec<std.json.Value> = match cur {
@@ -3941,7 +3896,6 @@ priv fn any_left(s: bones_first.state.State, running: [str]) -> bool {
     false
 }
 
-// --------------------------------------------------------------------- manifest / baseline / card helper
 
 pub fn card_digest(t: std.json.Value) -> str {
     match t {
@@ -4019,7 +3973,7 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     for i in 0..chain_order.len() {
         chain.insert(chain_order[i].clone(), i)
     }
-    let ranked: Vec<(u64, u64)> = [] // (rank, original index)
+    let ranked: Vec<(u64, u64)> = [] 
     for i in 0..cards.len() {
         let id = fstr_or(cards[i], "id", "")
         let rank = chain.lookup_str(id) ?? cards.len()

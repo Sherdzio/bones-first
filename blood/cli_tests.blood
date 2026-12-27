@@ -146,7 +146,6 @@ test "top-level help version and command names" {
     assert ok(["--root", "r", "status", "-h"]).root == .Some("r")
     assert ok(["--root", "r", "status", "-h"]).help_target() is .Some(.Status)
 
-    // Exact per-command help golden samples from Python argparse.
     assert help_for(.Status) == "usage: bones.py status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n"
     assert help_for(.Run) == "usage: bones.py run [-h] [--timeout TIMEOUT] ...\n\npositional arguments:\n  command\n\noptions:\n  -h, --help         show this help message and exit\n  --timeout TIMEOUT\n"
     assert help_for(.Check) == "usage: bones.py check [-h] [--dry]\n\noptions:\n  -h, --help  show this help message and exit\n  --dry\n"
@@ -358,7 +357,6 @@ test "every option of every command" {
 }
 
 test "choices values and repeated stores" {
-    // kind/size/choice enumerations, case-sensitive and last occurrence wins
     assert (ok(["init", "--kind", "research"]).kind() ?? "") == "research"
     assert (ok(["init", "--kind", "code", "--kind", "research"]).kind() ?? "") == "research"
     assert (ok(["init", "--size=small"]).size() ?? "") == "small"
@@ -377,13 +375,10 @@ test "choices values and repeated stores" {
     assert (ok(["decide", "--choice", "stop", "--quote", "q"]).choice() ?? "") == "stop"
     assert (ok(["claims", "--from", "T1"]).who() ?? "") == "T1"
     assert (ok(["claims", "--from", "T1", "--from", "T2"]).who() ?? "") == "T2"
-    // --add is Store (single value, not append): last occurrence wins, per Python parser
     assert (ok(["claims", "--add", "a.json", "--add", "b.json"]).add() ?? "") == "b.json"
-    // repeated flags stay true
     assert ok(["check", "--dry", "--dry"]).dry() is .Some(true)
     assert ok(["gate", "--rerun", "--rerun"]).rerun() is .Some(true)
     assert ok(["cover", "--hashes", "--hashes"]).hashes() is .Some(true)
-    // repeated scalar options: last wins
     assert (ok(["amend", "--reason", "a", "--reason", "b"]).reason() ?? "") == "b"
     assert (ok(["reopen", "L1", "--why", "a", "--why", "b"]).why() ?? "") == "b"
     assert (ok(["decide", "--choice", "retry", "--choice", "accept", "--quote", "a", "--quote", "b"]).quote() ?? "") == "b"
@@ -391,7 +386,6 @@ test "choices values and repeated stores" {
     assert ok(["roles", "--context", "10", "--context=20"]).context() is .Some(20)
     assert (ok(["init", "--request-file", "a", "--request-file", "b"]).request_file() ?? "") == "b"
 
-    // roles --set appends each occurrence; each occurrence consumes 1+ values until an option
     let r1 = ok(["roles", "--set", "critic"])
     assert same_sets(r1.set_values() ?? [], [["critic"]])
     assert first_set_count(ok(["roles", "--set", "a", "b", "c", "d"])) == 1
@@ -400,7 +394,6 @@ test "choices values and repeated stores" {
     assert r2.timeout() is .Some(5)
     let r3 = ok(["roles", "--set=critic"])
     assert same_sets(r3.set_values() ?? [], [["critic"]])
-    // roles --skip nargs="*": present with zero clears; repeated stores last
     let s1 = ok(["roles", "--skip"])
     assert empty_str_vec(s1.skip())
     let s2 = ok(["roles", "--skip", "a", "b"])
@@ -418,7 +411,6 @@ test "choices values and repeated stores" {
     let s7 = ok(["roles", "--set", "a", "-5"])
     assert same_sets(s7.set_values() ?? [], [["a", "-5"]])
 
-    // --opt=value, including values with '=' or dashes
     assert (ok(["init", "--goal=-x", "--kind=code", "--size=small"]).goal() ?? "") == "-x"
     assert (ok(["init", "--goal=g=h", "--goal", "="]).goal() ?? "") == "="
     assert (ok(["init", "--kind", "code", "--request=x=y"]).request() ?? "") == "x=y"
@@ -436,7 +428,6 @@ test "choices values and repeated stores" {
     assert ok(["init", "--goal", ""]).goal() is .Some("")
     assert ok(["note", ""]).text() is .Some("")
 
-    // int parsing follows Python int(): whitespace, sign, underscores, leading zeros
     assert ok(["roles", "--timeout", "+5"]).timeout() is .Some(5)
     assert ok(["roles", "--timeout", " 5"]).timeout() is .Some(5)
     assert ok(["roles", "--timeout", "5_0"]).timeout() is .Some(50)
@@ -486,7 +477,6 @@ test "abbreviations and option ordering" {
     assert (ok(["tell", "lead", "question", "hi", "--to", "T1"]).to() ?? "") == "T1"
     assert (ok(["reopen", "--why", "w", "L1"]).layer() ?? "") == "L1"
     assert (ok(["claims", "--add", "f", "--from", "T1"]).who() ?? "") == "T1"
-    // Parsing uses argparse's positional chunking: an optional between ids ends ids.
     expect_error(["task", "start", "T1", "--why", "w", "T2"], "bones.py", "unrecognized arguments: T2")
     expect_error(["brief", "critic", "--layer", "L", "T1"], "bones.py", "unrecognized arguments: T1")
     expect_error(["roles", "--set", "a", "--timeout", "5", "b"], "bones.py", "unrecognized arguments: b")
@@ -523,7 +513,6 @@ test "double dash and remainder behavior" {
     let dash_task = ok(["task", "start", "-"])
     assert same_strs(dash_task.ids() ?? [], ["-"])
 
-    // run uses argparse.REMAINDER: every later token is kept verbatim, including -- and options
     let r1 = ok(["run", "--timeout", "5", "echo", "--flag", "x"])
     assert same_strs(r1.command() ?? [], ["echo", "--flag", "x"])
     let r2 = ok(["run", "echo", "--timeout", "5"])
@@ -551,7 +540,6 @@ test "double dash and remainder behavior" {
     assert r10.is_help()
     assert r10.help_target() is .Some(.Run)
 
-    // -- terminator outside REMAINDER
     expect_error(["status", "--"], "bones.py", "unrecognized arguments: --")
     expect_error(["status", "--", "x"], "bones.py", "unrecognized arguments: -- x")
     expect_error(["init", "--goal=g", "--"], "bones.py", "unrecognized arguments: --")
@@ -566,7 +554,6 @@ test "double dash and remainder behavior" {
 
 test "weird tokens and argparse edge cases" {
     assert ok(["--root", "r", "status"]).root == .Some("r")
-    // top-level -- is not a terminator in argparse; it becomes the cmd choice
     let e = bad(["--", "status"])
     assert e.program == "bones.py"
     assert e.message == "argument cmd: invalid choice: '--' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')"
@@ -574,7 +561,6 @@ test "weird tokens and argparse edge cases" {
     expect_error(["-x"], "bones.py", "the following arguments are required: cmd")
     expect_error(["-"], "bones.py", "argument cmd: invalid choice: '-' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
     expect_error(["--Version"], "bones.py", "the following arguments are required: cmd")
-    // unknown options are collected and reported at root usage after valid subparse
     expect_error(["-x", "status"], "bones.py", "unrecognized arguments: -x")
     expect_error(["status", "--wat"], "bones.py", "unrecognized arguments: --wat")
     expect_error(["status", "extra"], "bones.py", "unrecognized arguments: extra")
@@ -611,16 +597,13 @@ test "weird tokens and argparse edge cases" {
     expect_error(["--root", "-1e2", "status"], "bones.py", "argument --root: expected one argument")
     expect_error(["--root", "--", "status"], "bones.py", "argument --root: expected one argument")
     expect_error(["--root", "--version"], "bones.py", "argument --root: expected one argument")
-    // options that look like flags cannot become values unless written with =
     expect_error(["init", "--kind", "--help"], "bones.py init", "argument --kind: expected one argument")
     expect_error(["roles", "--timeout", "--test"], "bones.py roles", "argument --timeout: expected one argument")
     expect_error(["roles", "--timeout", "--", "5"], "bones.py roles", "argument --timeout: expected one argument")
     expect_error(["roles", "--set", "--quote", "q"], "bones.py roles", "argument --set: expected at least one argument")
     expect_error(["roles", "--set", "--"], "bones.py roles", "argument --set: expected at least one argument")
     expect_error(["out", "3", "--grep", "--", "pat"], "bones.py out", "argument --grep: expected one argument")
-    // dot: option value "-x y" contains a space so argparse treats it as a positional, accepted
     assert (ok(["roles", "--quote", "-x y"]).quote() ?? "") == "-x y"
-    // help action stops at its position after earlier errors; errors earlier win
     expect_error(["init", "--kind", "x", "-h"], "bones.py init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
     expect_error(["wait", "--seconds", "x", "-h"], "bones.py wait", "argument --seconds: invalid int value: 'x'")
     expect_error(["bogus", "-h"], "bones.py", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
@@ -735,7 +718,6 @@ test "errors missing commands values and invalid choices" {
 }
 
 test "exact argparse diagnostic golden" {
-    // Root usage (argparse wraps at 80 columns in Python 3.11).
     let e0 = bad([])
     assert e0.exit_code == 2
     assert e0.program == "bones.py"
@@ -770,7 +752,6 @@ test "exact argparse diagnostic golden" {
 }
 
 test "reply selector stays a raw positional string" {
-    // Python argparse declares reply n without type=int; command layer validates all / 1,2,5.
     for n in ["1", "all", "1,2,5", "x", "-1"] {
         let p = ok(["reply", n.clone(), "T1", "answer text"])
         assert (p.reply_n() ?? "") == n

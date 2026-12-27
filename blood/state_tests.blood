@@ -507,7 +507,6 @@ test "require_locked golden failures and success" {
         let empty = State {}
         let (p0, n0, u0) = lock_problem(empty, c, false)
         assert p0 == "contract.json was changed after the lock" || p0 == "the contract is not locked"
-        // locked but different contract
         let s = State {}
         s.locked = .Some("0000000000000000")
         let (p1, n1, u1) = lock_problem(s, c, false)
@@ -515,7 +514,6 @@ test "require_locked golden failures and success" {
         assert n1 == "restore .bones/contract.locked.json, or bones.py amend --reason \"why the goal posts move\""
         assert !u1
 
-        // not locked: plan_next returns lock when a matching passed critic exists
         let s2 = State {}
         s2.request = .Some("make total() safe")
         s2.critic = .Some(CriticReview {
@@ -530,7 +528,6 @@ test "require_locked golden failures and success" {
         assert n2 == "bones.py lock"
         assert !u2
 
-        // stopped wins
         let s3 = State {}
         s3.locked = .Some("9a4df18f5ca1cae7")
         s3.stopped = .Some(c.clone())
@@ -539,7 +536,6 @@ test "require_locked golden failures and success" {
         assert n3 == "bones.py archive, then init a new task"
         assert u3
 
-        // escalated
         let s4 = State {}
         s4.locked = .Some("9a4df18f5ca1cae7")
         s4.escalated = .Some("L1")
@@ -548,7 +544,6 @@ test "require_locked golden failures and success" {
         assert n4 == "show the user what was tried, then bones.py decide --choice retry|accept|stop --quote \"their words\""
         assert u4
 
-        // diagnose, swings 0
         let s5 = State {}
         s5.locked = .Some("9a4df18f5ca1cae7")
         s5.diagnose = .Some("L1")
@@ -558,7 +553,6 @@ test "require_locked golden failures and success" {
         assert !u5
         assert lock_allows(s5, c, true)
 
-        // diagnose, swings >= 3
         let s6 = State {}
         s6.locked = .Some("9a4df18f5ca1cae7")
         s6.diagnose = .Some("L1")
@@ -568,7 +562,6 @@ test "require_locked golden failures and success" {
         assert n6 == "stop repairing. bones.py brief diagnose -> worker and critic search the wider context together -> bones.py diagnose FILE"
         assert !u6
 
-        // success
         let s7 = State {}
         s7.locked = .Some("9a4df18f5ca1cae7")
         assert lock_allows(s7, c, false)
@@ -685,7 +678,6 @@ test "native roles file via overlay" {
         let roles = parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"verifier\": {\"name\": \"Checker\", \"command\": \"verdict-cmd\"}}")?
         let rpath: str = std.path.join_in(std.path.host_flavor(), root, "roles.json")
         bones_first.io.write_json(rpath, roles)?
-        // Direct default paths are tested with env layers; here confirm the file reads through read_json.
         let back = bones_first.io.read_json(rpath, "roles")?
         assert tv_field_str(back, "context") is .None
     }

@@ -59,7 +59,6 @@ pub fn results_to_values(results: [CriterionResult]) -> Vec<std.json.Value> {
     out
 }
 
-// --------------------------------------------------------------------- helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -303,9 +302,7 @@ priv fn touch_with_state(x: std.json.Value, s: bones_first.state.State) -> Vec<s
     out
 }
 
-// --------------------------------------------------------------------- criteria
 
-/// Run one criterion command, storing its full output and judging exit/must_fail/expect.
 pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
     let cmd: str = fstr_or(k, "check", "")
     let timeout: u64 = match fopt(k, "timeout") {
@@ -404,7 +401,6 @@ pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> Crit
     }
 }
 
-/// Checks of finished tasks, run one by one in card order (a sequential equivalent of Python's lock order).
 pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
     let out: Map<str, CriterionResult> = Map.new()
     for k in cards {
@@ -416,7 +412,6 @@ pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionRes
     out
 }
 
-// --------------------------------------------------------------------- state/verdict helpers
 
 pub fn facts_criterion(c: std.json.Value) -> Option<str> {
     bones_first.state.facts_criterion(c)
@@ -629,7 +624,6 @@ pub fn verdict_state(root: str, s: bones_first.state.State, k: std.json.Value, m
     }
 }
 
-// --------------------------------------------------------------------- guards, mark, evaluate
 
 pub fn too_early(root: str, c: std.json.Value, man: [(str, str)], layer: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let ls = bones_first.state.layers_of(c)
@@ -1066,7 +1060,6 @@ priv fn format_line(ok: bool, id: str, text: str, why: str) -> str {
     out
 }
 
-// --------------------------------------------------------------------- failures/final
 
 pub fn failures(root: str, layer: str) -> Vec<str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let log: Vec<std.json.Value> = match try bones_first.io.load_log(root) {

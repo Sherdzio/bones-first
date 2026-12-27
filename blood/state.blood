@@ -112,7 +112,6 @@ pub struct State {
     pub look_first: bool = false
 }
 
-// --------------------------------------------------------------------- JSON helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -270,7 +269,6 @@ priv fn is_text(v: std.json.Value, n: u64) -> bool {
     }
 }
 
-/// Clone `base` object with `key` set to `val`, keeping key order and replacing in place.
 priv fn obj_set(v: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
     match v {
         .Object { keys: ks, values: vs } => {
@@ -328,7 +326,6 @@ priv fn sorted_unique(a: Vec<str>, b: Vec<str>) -> Vec<str> {
     out
 }
 
-// --------------------------------------------------------------------- pure contract helpers
 
 pub fn rules_of(c: std.json.Value) -> std.Set<str> {
     bones_first.contract.rules_of(c)
@@ -409,7 +406,6 @@ pub fn facts_criterion(c: std.json.Value) -> Option<str> {
     last
 }
 
-// --------------------------------------------------------------------- replay
 
 priv fn rest(mut s: State, layer: str) {
     s.tasks.for_each_mut { _k, task => {
@@ -1161,7 +1157,6 @@ pub fn replay(log: [std.json.Value]) -> State {
     s
 }
 
-// --------------------------------------------------------------------- state files and visibility
 
 priv fn from_io(e: bones_first.io.Error, next: str) -> StateError {
     StateError { problems: [e.message.clone()], next: next.clone(), user: false }
@@ -1316,7 +1311,6 @@ pub fn baseline(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.F
     out
 }
 
-// --------------------------------------------------------------------- next-step text and roles
 
 pub fn roles_path() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("BONES_ROLES") is .Some(v) {

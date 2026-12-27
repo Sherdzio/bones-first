@@ -1,8 +1,3 @@
-/// Command-line parsing port of scripts/bones.py's argparse setup.
-///
-/// Pure: no filesystem, environment or host services. `parse` returns
-/// `Result<ParsedCommand, ParseError>` with argparse-compatible choices, defaults,
-/// abbreviations, `--`, REMAINDER handling and diagnostics (`exit_code = 2`).
 namespace bones_first.cli
 
 pub const VERSION: str = "2.2.1"
@@ -249,17 +244,14 @@ pub struct ParseError {
     pub diagnostic: str
 }
 
-/// A top-level help target: `.None` for `bones.py -h`, `.Some(cmd)` for `bones.py cmd -h`.
 pub fn help_text() -> str {
     root_help()
 }
 
-/// Exact argparse help text for one subcommand.
 pub fn help_for(command: Command) -> str {
     command_help(command)
 }
 
-/// Exact argparse help text selected by a command name, if known.
 pub fn help_for_name(name: str) -> Option<str> {
     match command_from_name(name) {
         .Some(c) => .Some(help_for(c)),
@@ -267,12 +259,10 @@ pub fn help_for_name(name: str) -> Option<str> {
     }
 }
 
-/// Text printed by `--version`, including its newline.
 pub fn version_text() -> str {
     "2.2.1\n"
 }
 
-/// Command names in argparse/subparser insertion order.
 pub fn command_names() -> Vec<str> {
     let out: Vec<str> = []
     out.push("init")
@@ -310,7 +300,6 @@ pub fn command_names() -> Vec<str> {
     out
 }
 
-/// Python command name for a `Command` variant.
 pub fn Command.name(c: Command) -> str {
     match c {
         .Init => "init",
@@ -348,7 +337,6 @@ pub fn Command.name(c: Command) -> str {
     }
 }
 
-/// Exact subcommand choice for a name, case-sensitive.
 pub fn command_from_name(name: str) -> Option<Command> {
     if name == "init" {
         return .Some(.Init)
@@ -449,7 +437,6 @@ pub fn command_from_name(name: str) -> Option<Command> {
     .None
 }
 
-/// Argparse-compatible parse of an argument vector (without `argv[0]`).
 pub fn parse(argv: [str]) -> Result<ParsedCommand, ParseError> {
     let root_actions = root_actions()
     let ctx = ParserCtx { prog: "bones.py", usage: usage_of(root_help()) }
@@ -505,9 +492,7 @@ pub fn parse(argv: [str]) -> Result<ParsedCommand, ParseError> {
     }
 }
 
-// ------------------------------------------------------------------ ParsedCommand accessors
 
-/// Command name: one of the 32 subcommands, `"help"` or `"version"`.
 pub fn ParsedCommand.command_name(p: ParsedCommand) -> str {
     match p.invocation {
         .Init(_) => "init",
@@ -547,7 +532,6 @@ pub fn ParsedCommand.command_name(p: ParsedCommand) -> str {
     }
 }
 
-/// Chosen subcommand, or `.None` for top-level help/version.
 pub fn ParsedCommand.command_kind(p: ParsedCommand) -> Option<Command> {
     match p.invocation {
         .Init(_) => .Some(.Init),
@@ -601,7 +585,6 @@ pub fn ParsedCommand.is_version(p: ParsedCommand) -> bool {
     }
 }
 
-/// Command whose help was requested, or `.None`.
 pub fn ParsedCommand.help_target(p: ParsedCommand) -> Option<Command> {
     match p.invocation {
         .Help(target) => target.clone(),
@@ -609,7 +592,6 @@ pub fn ParsedCommand.help_target(p: ParsedCommand) -> Option<Command> {
     }
 }
 
-/// Text for help/version invocations; `.None` for ordinary commands.
 pub fn ParsedCommand.output_text(p: ParsedCommand) -> Option<str> {
     match p.invocation {
         .Help(target) => match target {
@@ -842,7 +824,6 @@ pub fn ParsedCommand.seconds(p: ParsedCommand) -> Option<i64> {
     }
 }
 
-/// Raw reply message selector (`"1"`, `"1,2"`, `"all"`); validation is command-layer.
 pub fn ParsedCommand.reply_n(p: ParsedCommand) -> Option<str> {
     match p.invocation {
         .Reply(o) => .Some(o.n.clone()),
@@ -873,7 +854,6 @@ pub fn ParsedCommand.dry(p: ParsedCommand) -> Option<bool> {
     }
 }
 
-/// Verbatim REMAINDER command for `run`, including any `--` or option-like tokens.
 pub fn ParsedCommand.command(p: ParsedCommand) -> Option<Vec<str>> {
     match p.invocation {
         .Run(o) => .Some(o.command.clone()),
@@ -944,7 +924,6 @@ pub fn ParsedCommand.unfinished(p: ParsedCommand) -> Option<bool> {
     }
 }
 
-// ------------------------------------------------------------------ argparse-like engine
 
 priv struct ParserCtx {
     priv prog: str
@@ -1087,7 +1066,6 @@ priv fn is_negative_number(s: str) -> bool {
         return false
     }
     let n = s.len()
-    // ^-\d+$
     let all_digits = true
     for i in 1..n {
         if !is_digit_b(s.byte(i)) {
@@ -1098,7 +1076,6 @@ priv fn is_negative_number(s: str) -> bool {
     if all_digits {
         return true
     }
-    // ^-\d*\.\d+$
     let i: u64 = 1
     while i < n && is_digit_b(s.byte(i)) {
         i += 1
@@ -1244,7 +1221,6 @@ priv fn parse_optional(ctx: ParserCtx, opts: [OptEntry], token: str) -> Result<O
     }
     let second_dash = token.byte(1) == '-'
     if second_dash {
-        // Long prefix abbreviation, matching _get_option_tuples allow_abbrev=True.
         let (prefix, has_eq, explicit) = match first_eq_pos(token) {
             .Some(eq) => (token[0..eq].clone(), true, token[(eq + 1)..].clone()),
             .None => (token.clone(), false, ""),
@@ -1273,7 +1249,6 @@ priv fn parse_optional(ctx: ParserCtx, opts: [OptEntry], token: str) -> Result<O
             return .Ok(.Some(candidates[0].clone()))
         }
     } else {
-        // Short option, possibly with attached characters (only -h exists here).
         let short_prefix = token[0..2].clone()
         let rest = token[2..].clone()
         match find_exact(opts, short_prefix) {
@@ -1520,7 +1495,6 @@ priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
             out.push(0)
         }
         .One => {
-            // - * A - *
             let i = at
             while i < n && pats[i] == '-' {
                 i += 1
@@ -1534,7 +1508,6 @@ priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
             }
         }
         .Optional => {
-            // - * A? - *
             let i = at
             while i < n && pats[i] == '-' {
                 i += 1
@@ -1552,7 +1525,6 @@ priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
             }
         }
         .ZeroOrMore => {
-            // (- * [A-]*) greedy, with backtracking lengths.
             let end = at
             while end < n && (pats[end] == 'A' || pats[end] == '-') {
                 end += 1
@@ -1565,7 +1537,6 @@ priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
             out.push(0)
         }
         .OneOrMore => {
-            // (- * A [A-]*) greedy, with backtracking lengths.
             let i = at
             while i < n && pats[i] == '-' {
                 i += 1
@@ -1590,7 +1561,6 @@ priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
             out.push(n - at)
         }
         .Parser => {
-            // - * A [-AO]*
             let i = at
             while i < n && pats[i] == '-' {
                 i += 1
@@ -1839,7 +1809,6 @@ priv fn parse_core(ctx: ParserCtx, actions: [Action], tokens: [str]) -> Result<C
     .Ok(CoreOut.Parsed(ParseData { occurrences: occs, extras: extras }))
 }
 
-// ------------------------------------------------------------------ action definitions
 
 priv fn mk_action(kind: SKind, nargs: NKind, names: Vec<str>, display: str, key: str, required: bool, int_type: bool, choices: Vec<str>) -> Action {
     Action {
@@ -2069,7 +2038,6 @@ priv fn actions_for(cmd: Command) -> Vec<Action> {
     a
 }
 
-// ------------------------------------------------------------------ build typed options
 
 priv fn key_id(actions: [Action], key: str) -> u64 {
     for i in 0..actions.len() {

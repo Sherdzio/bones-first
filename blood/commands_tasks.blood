@@ -1,10 +1,7 @@
-/// Status and task-command handlers: port of bones.py's cmd_status, cmd_tasks,
-/// cmd_task/allow_files wiring, cmd_spawn, run_graph and on_term.
 namespace bones_first.commands_tasks
 
 pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
 
-/// Lines a command prints (without trailing newlines) plus its exit code.
 @derive(Eq)
 pub struct CommandOutput {
     pub lines: Vec<str> = []
@@ -17,7 +14,6 @@ pub fn output(lines: Vec<str>) -> CommandOutput {
     CommandOutput { lines: lines.clone() }
 }
 
-/// Printed text for a CommandOutput: each line ends in '\n'.
 pub fn text(out: CommandOutput) -> str {
     let s = ""
     for line in out.lines {
@@ -27,7 +23,6 @@ pub fn text(out: CommandOutput) -> str {
     s
 }
 
-// --------------------------------------------------------------------- JSON / path helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -205,7 +200,6 @@ priv fn py_opt_str(opt: Option<str>) -> str {
     }
 }
 
-// --------------------------------------------------------------------- status helpers
 
 priv fn unreviewed(s: bones_first.state.State) -> Vec<str> {
     let out: Vec<str> = []
@@ -390,9 +384,7 @@ priv fn wants_verdict(root: str, s: bones_first.state.State, cur: str, x: std.js
     true
 }
 
-// --------------------------------------------------------------------- cmd_status
 
-/// `bones.py status`: layers, state machine, plan/tasks and the next command.
 pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
@@ -688,7 +680,6 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } 
     output(lines)
 }
 
-// --------------------------------------------------------------------- tasks / task command
 
 pub fn cmd_tasks(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -706,7 +697,6 @@ pub fn cmd_tasks(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env } f
     output(lines)
 }
 
-/// `bones.py task start|allow|done|sync|handover|again ...`
 pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let action = opts.do.clone()
     let ids = opts.ids.clone()
@@ -764,7 +754,6 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
             fail st_errs(problems, "bones.py tasks (nothing was started)", false)
         }
         for tid in chosen.clone() {
-            // start_task writes any old-copy warning directly to Stdio itself.
             bones_first.tasks.start_task(root.clone(), tid.clone())?
         }
         let started_txt = join_str(chosen.clone(), " ")
@@ -778,7 +767,6 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
     }
     if std.text.cmp(action.clone(), "allow") == .Equal {
         bones_first.tasks.allow_files(root.clone(), s.clone(), c.clone(), ids.clone(), why.clone())?
-        // tasks.allow_files already wrote its lines to std.sys.Stdio.
         return output([])
     }
     if ids.len() != 1 {
@@ -825,7 +813,6 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         lines.push(bones_first.brief.prompt_line(root.clone(), tid.clone()))
         return output(lines)
     }
-    // again (and any unknown action goes through the same checks as Python)
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     let (lid, unused_t) = bones_first.tasks.card_of(c.clone(), tid.clone())?
     if std.text.char_count(std.text.trim(why.clone())) < 10 {
@@ -871,7 +858,6 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
     output(lines)
 }
 
-// --------------------------------------------------------------------- spawn / run_graph / on_term
 
 priv fn env_for_worker(env: Vec<(str, Option<str>)>, tid: str, root: str) -> Vec<(str, Option<str>)> {
     let out: Vec<(str, Option<str>)> = []
@@ -1034,9 +1020,6 @@ priv fn write_partial_stdout(text: str) needs { std.sys.Stdio } {
     }
 }
 
-/// Run the layer's task graph with the worker's command. Sequential equivalent of the
-/// threaded Python scheduler: starts every ready task (subject to max_parallel), then
-/// runs each worker turn synchronously, merging and retrying with the same records.
 pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let role = bones_first.tasks.role_config("worker".clone())?
     let name = role.0
@@ -1143,7 +1126,6 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
             .Some(v) => v,
             .None => "bones.py tasks".clone(),
         }
-        // Python printed the progress lines before raising the final refusal.
         let partial = ""
         for line in lines.clone() {
             partial.push(line)
@@ -1156,7 +1138,6 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     output(lines)
 }
 
-/// `bones.py spawn`: run the whole task graph with the worker's command.
 pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
     let loaded = bones_first.tasks.load_tasks(root.clone())?
     let s = loaded.0
@@ -1201,8 +1182,6 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     out
 }
 
-/// Signal-handler entry point from Python on_term. Blood has no child-process
-/// registry here; sequential spawning has no outstanding children on return.
 pub fn on_term() -> i32 {
     143
 }

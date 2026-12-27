@@ -1,14 +1,8 @@
-/// Pure contract-shape validation from bones.py, over `std.json.Value` contracts.
-///
-/// FS-dependent checks are intentionally deferred: `size_problems`, `size_of`,
-/// `conflict_problems`, `bad_refs`/`ref_problem`, and claims/coverage checks have stub or
-/// no ports here. `matches` handles ASCII paths exactly; Unicode NFC folding is not applied.
 namespace bones_first.contract
 
 pub const CONTEXT_LIMIT: u64 = 100_000
 pub const MAX_PARALLEL: u64 = 32
 
-/// Last JSON object member named `key`, cloned; `.None` when absent or not an object.
 pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
     match std.json.Value.get_view(v, key) {
         .Some(x) => .Some(x.to_owned()),
@@ -16,7 +10,6 @@ pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
     }
 }
 
-/// Whether a JSON object has any member named `key`.
 pub fn has_field(v: std.json.Value, key: str) -> bool {
     match object_keys(v) {
         .Some(ks) => list_has(ks, key),
@@ -24,7 +17,6 @@ pub fn has_field(v: std.json.Value, key: str) -> bool {
     }
 }
 
-/// The member keys of a JSON object in input order (duplicates kept), or `.None`.
 pub fn object_keys(v: std.json.Value) -> Option<std.Vec<str>> {
     match v {
         .Object { keys: ks, .. } => {
@@ -38,7 +30,6 @@ pub fn object_keys(v: std.json.Value) -> Option<std.Vec<str>> {
     }
 }
 
-/// The items of a JSON list, cloned, or `.None` when `v` is not a list.
 pub fn list_items(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
     if !std.json.Value.is_array(v) {
         return .None
@@ -52,12 +43,10 @@ pub fn list_items(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
     .Some(out)
 }
 
-/// The string in a JSON string, cloned, or `.None`.
 pub fn as_str(v: std.json.Value) -> Option<str> {
     std.json.Value.as_str(v)
 }
 
-/// The exact number text of a JSON number, cloned, or `.None`.
 pub fn as_number_text(v: std.json.Value) -> Option<str> {
     match v {
         .Number { value } => .Some(value.text.clone()),
@@ -65,12 +54,10 @@ pub fn as_number_text(v: std.json.Value) -> Option<str> {
     }
 }
 
-/// A JSON number as finite `f64`, or `.None`.
 pub fn as_number(v: std.json.Value) -> Option<f64> {
     std.json.Value.as_f64(v)
 }
 
-/// A JSON integer (no fraction or exponent) fitting `i64`, or `.None`.
 pub fn as_int(v: std.json.Value) -> Option<i64> {
     let opt = as_number_text(v)
     if opt is .Some(t) {
@@ -88,17 +75,14 @@ pub fn as_int(v: std.json.Value) -> Option<i64> {
     .None
 }
 
-/// The boolean in a JSON boolean, or `.None`.
 pub fn as_bool(v: std.json.Value) -> Option<bool> {
     std.json.Value.as_bool(v)
 }
 
-/// Whether `v` is JSON `null`.
 pub fn is_null(v: std.json.Value) -> bool {
     std.json.Value.is_null(v)
 }
 
-/// Python `bool(v)` for a JSON value.
 pub fn truthy(v: std.json.Value) -> bool {
     match v {
         .Null => false,
@@ -191,7 +175,6 @@ priv fn char_count(s: str) -> u64 {
     std.text.char_count(s)
 }
 
-/// Python `text(v, n)`: stripped text of at least `n` scalars, not starting with TODO.
 pub fn text(v: std.json.Value, n: u64) -> bool {
     match as_str(v) {
         .Some(s) => {
@@ -202,7 +185,6 @@ pub fn text(v: std.json.Value, n: u64) -> bool {
     }
 }
 
-/// Python `str_list(v)`: a JSON list where every item is a non-blank string.
 pub fn str_list(v: std.json.Value) -> bool {
     match list_items(v) {
         .Some(items) => {
@@ -222,7 +204,6 @@ pub fn str_list(v: std.json.Value) -> bool {
     }
 }
 
-/// Python `distinct(v, n)`: at least `n` distinct normalized texts of 8+ stripped chars.
 pub fn distinct(v: std.json.Value, n: u64) -> bool {
     if !str_list(v) {
         return false
@@ -244,7 +225,6 @@ pub fn distinct(v: std.json.Value, n: u64) -> bool {
     seen.len() >= n
 }
 
-/// Normalize `.`-prefixed relative paths repeatedly and use forward slashes.
 pub fn plain(p: str) -> str {
     let slash = std.text.replace(p, "\\", "/")
     let n: u64 = slash.len()
@@ -377,7 +357,6 @@ priv fn glob_match(pattern: str, rel: str) -> bool {
     false
 }
 
-/// Python `matches(rel, patterns)` for ASCII paths (no NFC rewrite).
 pub fn matches(rel: str, patterns: [str]) -> bool {
     for p in patterns {
         if glob_match(p, rel) {
@@ -391,7 +370,6 @@ priv fn is_strip_scope_byte(b: u8) -> bool {
     b == '.' || b == '/' || b == '*' || b == '?'
 }
 
-/// Python `matches_everything(p)`.
 pub fn matches_everything(p: str) -> bool {
     let n = p.len()
     let a = 0
@@ -417,7 +395,6 @@ priv fn hex_digit(mut out: str, n: u32) {
     std.text.push_scalar(mut out, code)
 }
 
-/// Python `repr(s)` for strings (common scalar/escape cases).
 pub fn repr_str(s: str) -> str {
     let has_single = false
     let has_double = false
@@ -473,7 +450,6 @@ priv fn number_repr(text: str) -> str {
     out
 }
 
-/// Python `str(v)` for a JSON value (missing is handled by callers as `None`).
 pub fn py_str(v: std.json.Value) -> str {
     match v {
         .Null => "None",
@@ -485,7 +461,6 @@ pub fn py_str(v: std.json.Value) -> str {
     }
 }
 
-/// Python `repr(v)` for a JSON value.
 pub fn repr_value(v: std.json.Value) -> str {
     match v {
         .Null => "None",
@@ -537,7 +512,6 @@ pub fn repr_value(v: std.json.Value) -> str {
     }
 }
 
-/// Python `repr` of an optional field: missing prints `None`.
 pub fn repr_opt(v: Option<std.json.Value>) -> str {
     match v {
         .Some(x) => repr_value(x),
@@ -545,7 +519,6 @@ pub fn repr_opt(v: Option<std.json.Value>) -> str {
     }
 }
 
-/// Python `str` of an optional field: missing prints `None`.
 pub fn py_str_opt(v: Option<std.json.Value>) -> str {
     match v {
         .Some(x) => py_str(x),
@@ -594,7 +567,6 @@ priv fn is_word_cp(c: u32) -> bool {
 
 priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
     let n = lows.len()
-    // looks? (good|nice|fine|ok)
     if match_ascii(lows, i, "look") {
         let p = i + 4
         let q = if p < n && lows[p] == 115 {
@@ -614,7 +586,6 @@ priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
     if match_ascii(lows, i, "high quality") {
         return .Some(i + 12)
     }
-    // works? (well|fine|properly|correctly)
     if match_ascii(lows, i, "work") {
         let p = i + 4
         let q = if p < n && lows[p] == 115 {
@@ -634,19 +605,16 @@ priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
     if match_ascii(lows, i, "is correct") {
         return .Some(i + 10)
     }
-    // user[- ]friendly
     if match_ascii(lows, i, "user") && i + 5 < n && (lows[i + 4] == 45 || lows[i + 4] == 32) {
         if match_ascii(lows, i + 5, "friendly") {
             return .Some(i + 13)
         }
     }
-    // wygl[aą]da dobrze
     if match_ascii(lows, i, "wygl") && i + 5 <= n && (lows[i + 4] == 97 || lows[i + 4] == 0x105) {
         if match_ascii(lows, i + 5, "da dobrze") {
             return .Some(i + 14)
         }
     }
-    // dzia[lł]a (dobrze|poprawnie)
     if match_ascii(lows, i, "dzia") && i + 5 <= n && (lows[i + 4] == 108 || lows[i + 4] == 0x142) {
         if i + 5 < n && lows[i + 5] == 97 && i + 6 < n && lows[i + 6] == 32 {
             if match_word(lows, i + 7, ["dobrze", "poprawnie"]) is .Some(e) {
@@ -654,7 +622,6 @@ priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
             }
         }
     }
-    // dobra jako[sś][cć]
     if match_ascii(lows, i, "dobra jako") && i + 11 < n && (lows[i + 10] == 115 || lows[i + 10] == 0x15b) {
         if i + 11 < n && (lows[i + 11] == 99 || lows[i + 11] == 0x107) {
             return .Some(i + 12)
@@ -663,7 +630,6 @@ priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
     .None
 }
 
-/// First match of Python's VAGUE pattern, keeping the input's case.
 pub fn vague_search(s: str) -> Option<str> {
     let orig: std.Vec<u32> = []
     for c: u32 in s.chars() {
@@ -899,7 +865,6 @@ priv fn always_ok(cmd: str) -> bool {
     false
 }
 
-/// Python `never_fails(cmd)`: commands that prove nothing because they always succeed.
 pub fn never_fails(cmd: str) -> bool {
     let bare = strip_comment(cmd)
     let trimmed = std.text.trim(bare)
@@ -922,7 +887,6 @@ priv fn all_items_text(v: std.json.Value, n: u64) -> bool {
     }
 }
 
-/// Rules a contract requires: its kind, narrowed for small, plus explicit `rules`.
 pub fn rules_of(c: std.json.Value) -> std.Set<str> {
     let out: std.Set<str> = std.Set.new()
     let kind = field_str(c, "kind") ?? ""
@@ -944,7 +908,6 @@ pub fn rules_of(c: std.json.Value) -> std.Set<str> {
     out
 }
 
-/// Layers that are objects with a string `id`, in input order, cloned.
 pub fn layers_of(c: std.json.Value) -> std.Vec<std.json.Value> {
     let out: std.Vec<std.json.Value> = []
     if !std.json.Value.is_object(c) {
@@ -970,7 +933,6 @@ pub fn layers_of(c: std.json.Value) -> std.Vec<std.json.Value> {
     out
 }
 
-/// The raw task list of a layer (cloned), or empty.
 pub fn tasks_of(x: std.json.Value) -> std.Vec<std.json.Value> {
     if !std.json.Value.is_object(x) {
         return []
@@ -981,7 +943,6 @@ pub fn tasks_of(x: std.json.Value) -> std.Vec<std.json.Value> {
     }
 }
 
-/// Task ids named in any task's `replaces`.
 pub fn replaced(ts: [std.json.Value]) -> std.Set<str> {
     let out: std.Set<str> = std.Set.new()
     for t in ts {
@@ -1027,8 +988,6 @@ priv fn state_allowed(state: std.json.Value, tid: str) -> std.Vec<str> {
     out
 }
 
-/// Everything a task may change: writes, shares, and optionally the state's allowed paths.
-/// Pass `std.json.Value.Null` for no state.
 pub fn writes_of(t: std.json.Value, state: std.json.Value) -> std.Vec<str> {
     let out: std.Vec<str> = []
     for x in field_str_list(t, "writes") {
@@ -1048,7 +1007,6 @@ pub fn writes_of(t: std.json.Value, state: std.json.Value) -> std.Vec<str> {
     out
 }
 
-/// A layer's touch patterns plus everything its tasks may change.
 pub fn touch_of(x: std.json.Value, state: std.json.Value) -> std.Vec<str> {
     let out: std.Vec<str> = []
     for p in field_str_list(x, "touch") {
@@ -1062,7 +1020,6 @@ pub fn touch_of(x: std.json.Value, state: std.json.Value) -> std.Vec<str> {
     out
 }
 
-/// The rough request was understood and made deeper (not bigger) before the plan was written.
 pub fn sharpened_problems(c: std.json.Value, request: str) -> std.Vec<str> {
     let x = field(c, "sharpened") ?? std.json.Value.Null
     if !std.json.Value.is_object(x) {
@@ -1190,7 +1147,6 @@ priv fn has_isolated_pipe(s: str) -> bool {
     false
 }
 
-/// What every command that serves as proof has to fulfil, in a criterion or on a card.
 pub fn check_problems(k: std.json.Value, cid: str) -> std.Vec<str> {
     let e: std.Vec<str> = []
     let check_val = field_value(k, "check")
@@ -1443,8 +1399,6 @@ priv fn task_from_json(t: std.json.Value) -> bones_first.taskgraph.Task {
     }
 }
 
-/// The cards of one layer: complete, without cycles, and tasks that may run together never collide.
-/// `seen` holds lowercased task ids already used; pass a shared set across layers.
 pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> {
     let lid = py_str_opt(field(x, "id"))
     let ts: std.Vec<std.json.Value> = match field(x, "tasks") {
@@ -1665,8 +1619,6 @@ priv fn facts_criterion_present(c: std.json.Value) -> bool {
     has && last_truthy
 }
 
-/// Full pure contract validation (everything except FS-dependent size checks).
-/// Pass `""` for `request` when there is no request.
 pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
     let e: std.Vec<str> = []
     if !std.json.Value.is_object(c) {
@@ -2046,7 +1998,6 @@ priv fn positive_json_int(v: std.json.Value) -> Option<u64> {
     .None
 }
 
-/// Pure version of Python's `user_limit`: read `context` from parsed roles JSON, else 100000.
 pub fn user_limit(roles: std.json.Value) -> u64 {
     if !std.json.Value.is_object(roles) {
         return CONTEXT_LIMIT
@@ -2060,7 +2011,6 @@ pub fn user_limit(roles: std.json.Value) -> u64 {
     }
 }
 
-/// Pure version of Python's `user_skips`: `skip_topics` if it is a valid string list, else [].
 pub fn user_skips(roles: std.json.Value) -> std.Vec<str> {
     if !std.json.Value.is_object(roles) {
         return []
@@ -2077,12 +2027,10 @@ pub fn user_skips(roles: std.json.Value) -> std.Vec<str> {
     }
 }
 
-/// Skipped stub: needs the project file manifest and file sizes (FS).
 pub fn size_problems(root: str, c: std.json.Value) -> std.Vec<str> {
     []
 }
 
-/// Skipped stub: needs `.bones/conflicts.json` and file existence on disk (FS).
 pub fn conflict_problems(root: str) -> std.Vec<str> {
     []
 }

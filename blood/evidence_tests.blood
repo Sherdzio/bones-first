@@ -595,19 +595,16 @@ test "claims_report rounds percent and direct items" {
             "25% of claims are unverified (limit 20%): find sources or cut them",
         ]
         check_loaded(root, c, mixed, mixed_want, 4, 3, ["something unknown here"])?
-        // from in the file is overridden by all_claims
         put_text(root, ".bones/claims.json", "{\"claims\":[{\"claim\":\"the file has 100 lines\",\"status\":\"sourced\",\"source\":\"nope\",\"from\":\"old\"}]}")?
         let (from_got, from_info) = report_loaded(root, c)
         let from_want: std.Vec<str> = ["claim 1 (lead: 'the file has 100 lines'): 'sourced' needs a URL or path:line"]
         assert same_list(from_got, from_want)
         assert info_ok(from_info, 1, 1, [])
-        // long claim label is truncated to 60 code points before repr
         let long_claim = std.text.repeat("A", 70)
         let cut = std.text.repeat("A", 60)
         let long_arr = "[{\"claim\":\"${long_claim}\",\"status\":\"sourced\",\"source\":\"nope\"}]"
         let long_want: std.Vec<str> = ["claim 1 (lead: '${cut}'): 'sourced' needs a URL or path:line"]
         check_loaded(root, c, long_arr, long_want, 1, 1, [])?
-        // direct items have no from label
         let direct_items = match bones_first.contract.list_items(parse_value(r#"[{"claim":"the file has 100 lines","status":"sourced","source":"nope"}]"#)) {
             .Some(items) => items,
             .None => [],
@@ -620,7 +617,6 @@ test "claims_report rounds percent and direct items" {
             },
             .Err(_) => assert false,
         }
-        // percent thresholds
         set_claims(root, mixed_claims_json(5, 1))?
         let (p15, i15) = report_loaded(root, c)
         assert p15.len() == 0 && info_ok(i15, 5, 0, ["unverified claim number 0"])

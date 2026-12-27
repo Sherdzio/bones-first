@@ -267,7 +267,6 @@ test "textmerge integration merge_file clean conflict and limits" {
         put_text(root, ".bones/work/T1/mk2.txt", "ok\n>>>>>>> in the project now\n")?
         assert markers("T2".clone(), W(root, ["T1", "mk2.txt"])) == true
         assert markers("T2".clone(), W(root, ["T1", "none.txt"])) == false
-        // their_lines golden: what a sync brought into a file.
         put_text(root, ".bones/work/T2.base/t.txt", "base1\nkeep\nold\n")?
         put_text(root, "t.txt", "base1\nkeep\nold\nfrom_them\ngone_later\n")?
         put_text(root, ".bones/work/T2/t.txt", "base1\nkeep\nold\nmine_new\n")?
@@ -306,7 +305,6 @@ test "put_back journal values and stdout golden" {
         assert std.sys.Stdio.Capture.stdout_text()? == want_out
         assert read_text_at(root.clone(), "parts/t1.py")? == "ORIGINAL = 1\n"
         assert read_text_at(root.clone(), ".bones/evidence/T9-written-meanwhile/parts/t1.py")? == "written by a check\n"
-        // Removal of a new file/folder when the journal's new hash matches what is there.
         put_text(root, "newfile.txt", "new\n")?
         put_text(root, "newdir/marker.txt", "m\n")?
         let nh = bones_first.io.file_hash(join_path_t(root.clone(), "newfile.txt"))?
@@ -323,7 +321,6 @@ test "put_back journal values and stdout golden" {
         assert !exists_at(root.clone(), "newfile.txt")?
         assert !exists_at(root.clone(), "newdir")?
         assert read_text_at(root.clone(), "parts/t1.py")? == "ORIGINAL = 1\n"
-        // Journal close removes file and undo folder.
         bones_first.io.write_json(journal(root.clone()), j.clone())?
         close_journal(root.clone(), j.clone())
         assert !exists_at(root.clone(), ".bones/merge.json")?
@@ -410,7 +407,6 @@ test "start task finish task sync task golden scenario" {
             }
             .None => assert false,
         }
-        // T2 was started before T1 finished: sync brings the new file into its copy.
         let (slines, joined) = sync_task(root.clone(), "T2".clone())?
         assert slines == ["  new version of parts/t1.py"]
         assert joined.len() == 0
@@ -574,7 +570,6 @@ test "nested problems and changed outside writes" {
         start_task(root.clone(), "T1".clone())?
         let p1 = nested_problems(root.clone(), c1.clone(), "T1".clone())?
         assert p1 == ["T1 has own_lead: open a bones-first task in its copy and finish it"]
-        // Inner task files exist; make a small inner contract so own_lead + size small is refused.
         let inner = W(root, ["T1"])
         put_text(inner.clone(), ".bones/contract.json", "{\"size\": \"small\"}")?
         let log_data = jobj_pairs([
@@ -585,7 +580,6 @@ test "nested problems and changed outside writes" {
         bones_first.io.record(inner.clone(), "init", log_data)?
         let p2 = nested_problems(root.clone(), c1.clone(), "T1".clone())?
         assert p2 == ["T1 was given its own lead because it is too large for one agent; a task of size small is no split"]
-        // T2 changes a file outside its card.
         start_task(root.clone(), "T2".clone())?
         put_text(root, ".bones/work/T2/app.py", "OUTSIDE\n")?
         match try finish_task(root.clone(), "T2".clone(), "") {
@@ -595,7 +589,6 @@ test "nested problems and changed outside writes" {
                 assert std.text.contains(e.next.clone(), "copy the original from")
             },
         }
-        // T1 also gives changed nothing when copy untouched (use a fresh planless helper below).
     }
 }
 
@@ -608,7 +601,6 @@ test "allow files spawning and show tasks" {
         let c1 = card_json("T1".clone(), ["parts/t1.py"], [], "exit /b 0", false)
         let c2 = card_json("T2".clone(), ["parts/extra.py"], [], "exit /b 0", false)
         setup_project(root.clone(), [c1, c2], .None)?
-        // spawning lock guard
         let lock_path = bones_first.io.P(root.clone(), ["spawn.lock"])
         let maybe = bones_first.io.try_lock(lock_path)?
         match maybe {
@@ -645,7 +637,6 @@ test "allow files spawning and show tasks" {
         let lines = finish_task(root.clone(), "T1".clone(), "")?
         assert lines.len() == 1
         assert read_text_at(root.clone(), "parts/extra.py")? == "EXTRA=1\n"
-        // show_tasks prints the current task rows and a NEXT step.
         std.sys.Stdio.Capture.clear_stdout()
         let s3 = bones_first.state.state(root.clone())?
         show_tasks(root.clone(), s3.clone(), contract.clone())?
@@ -653,7 +644,6 @@ test "allow files spawning and show tasks" {
         assert std.text.contains(out3.clone(), "part T1 exists and returns its value")
         assert std.text.contains(out3.clone(), "part T2 exists and returns its value")
         assert std.text.contains(out3.clone(), "NEXT:")
-        // plan_facts exposes the task graph facts for the layer.
         let facts = plan_facts(root.clone(), contract.clone())
         let l2 = fget(facts, "L2")
         assert f_str_list(l2.clone(), "longest_chain").len() == 1

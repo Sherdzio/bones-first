@@ -267,7 +267,6 @@ priv fn write_roles(root: str, worker_cmd: str, critic_cmd: str) needs { std.sys
     json_file(root, "roles.json", roles.finish())?
 }
 
-// --------------------------------------------------------------------- pure helpers
 
 test "pretty json find_json and role references" {
     let v = parse_j(r#"{"z":1.50,"a":"caf\u00e9 \u2014","arr":[true,null,{"k":"v"}],"empty":[],"obj":{}}"#)
@@ -354,7 +353,6 @@ test "only_the_lead guards a model started by ask" {
     }
 }
 
-// --------------------------------------------------------------------- briefs and reports
 
 test "critic brief report and refusal paths" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -530,7 +528,6 @@ test "worker and diagnose briefs with failures and analyses" {
             .Err(e) => assert std.text.contains(e.problems[0].clone(), "failed 3 times"),
             .Ok(_) => assert false,
         }
-        // task brief without a locked plan and invalid task requests
         let t2 = std.test.TempDir.with_prefix("bones-brief-task-err")?
         defer std.test.TempDir.close_quiet(move t2)
         let r2: str = t2.path()
@@ -691,8 +688,6 @@ test "task brief plans and task table" {
         assert !has_key(m10.clone(), "left_by_the_agent_before_you")
         assert !has_key(m10.clone(), "what_failed_last")
 
-        // task_brief recorded task_taken when the worker had left;
-        // a second call leaves exactly one task_taken record and gives the same text
         let body_again = bones_first.brief.task_brief(root.clone(), .Some("T1".clone()))?
         assert body_again == body
 
@@ -760,7 +755,6 @@ test "task brief plans and task table" {
     }
 }
 
-// --------------------------------------------------------------------- roles and ask
 
 test "roles show set test context skip and errors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -962,7 +956,6 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert asked_n == 1
         assert last_asked(log1.clone()) == .Some("worker/Wendy".clone())
 
-        // worker failure
         write_roles(root.clone(), "echo worker failed badly & exit /b 3".clone(), "echo I cannot answer.".clone())?
         match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "worker".clone() }) {
             .Err(e) => {
@@ -975,7 +968,6 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert count_asked(log2.clone()) == 1
         assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/2.txt"))?
 
-        // critic gives no JSON
         write_roles(root.clone(), "echo ok".clone(), "echo I cannot answer.".clone())?
         match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() }) {
             .Err(e) => {
@@ -988,7 +980,6 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert count_asked(log3.clone()) == 2
         assert last_asked(log3.clone()) == .Some("critic/Carl".clone())
 
-        // critic changes a project file
         let touch_batch = join_path(root.clone(), "critic_touch.cmd")
         put_text(root.clone(), "critic_touch.cmd", "@echo off\r\n> app.py echo changed by reviewer\r\necho I modified app.py.\r\n")?
         write_roles(root.clone(), "echo ok".clone(), "call \"${touch_batch}\"".clone())?
@@ -1001,7 +992,6 @@ test "ask runs the worker saves replies and refuses bad answers" {
         }
         assert count_asked(bones_first.io.load_log(root.clone())?) == 3
 
-        // critic gives a good answer; attribution is added by us
         let response = join_path(root.clone(), "response.json")
         put_text(root.clone(), "response.json", r#"{"findings":[],"by":"model x","contract":"old"}"#)?
         let good_batch = join_path(root.clone(), "critic_good.cmd")
@@ -1025,7 +1015,6 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert text_has(reply.clone(), "by", "critic: Carl")
         assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/5.txt"))?
 
-        // critic leaves an extra new file
         let extra_batch = join_path(root.clone(), "critic_extra.cmd")
         put_text(root.clone(), "critic_extra.cmd", "@echo off\r\n> extra_review_note.txt echo note\r\ntype \"${response}\"\r\n")?
         write_roles(root.clone(), "echo ok".clone(), "call \"${extra_batch}\"".clone())?
@@ -1085,7 +1074,6 @@ priv fn vec_to_list(xs: [str]) -> Vec<str> {
     out
 }
 
-// --------------------------------------------------------------------- messages
 
 priv fn msg_contract() -> std.json.Value {
     parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"small","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"check":"echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/guide.md"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"echo ok"}]}]}"#)

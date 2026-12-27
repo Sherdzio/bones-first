@@ -192,7 +192,6 @@ priv fn contains_part(lines: [str], part: str) -> bool {
     false
 }
 
-// --------------------------------------------------------------------- init
 
 test "init small standard request file and role errors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -237,7 +236,6 @@ test "init small standard request file and role errors" {
         assert fstr_or(d.clone(), "baseline", "") == "44136fa355b3678a"
         assert fstr_or(d.clone(), "request", "") == "Please create a small file with a greeting"
 
-        // a second init refuses before touching anything
         let opts2 = bones_first.cli.InitOptions {
             goal: .Some("Build another tiny thing".clone()),
             request: .Some("Please create a small file with a greeting".clone()),
@@ -250,7 +248,6 @@ test "init small standard request file and role errors" {
         assert_lines(res2, [])
         assert_error(res2, ["a task is already open here".clone()], "bones.py status, or bones.py archive to put it away", false)
 
-        // standard init needs the chosen roles and keeps the request word for word
         let t2 = std.test.TempDir.with_prefix("cmd-core-init-std")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -286,7 +283,6 @@ test "init small standard request file and role errors" {
         let first_layer = (bones_first.contract.list_items(fget(c2.clone(), "layers")) ?? [])[0].clone()
         assert fstr_or(first_layer, "name", "") == "Frame"
 
-        // request from a UTF-8 BOM file
         let proj2 = join_path(root2.clone(), "proj2")
         std.sys.Fs.make_dir_all(proj2.clone())?
         put_text(root2.clone(), "req.txt", "\u{feff}Please do the standard request from file")?
@@ -303,7 +299,6 @@ test "init small standard request file and role errors" {
         let log4 = bones_first.io.load_log(proj2)?
         assert fstr_or(fget(log4[0].clone(), "data"), "request", "") == "Please do the standard request from file"
 
-        // missing roles produces the combined user-facing refusal
         let proj3 = join_path(root2.clone(), "proj3")
         std.sys.Fs.make_dir_all(proj3.clone())?
         let missing_roles = join_path(root2.clone(), "nope.json")
@@ -324,7 +319,6 @@ test "init small standard request file and role errors" {
             want_missing,
         ], "ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - by you as a fresh subagent, or by a command of its own? Then bones.py roles --set ROLE NAME [COMMAND] for each, bones.py roles --test, and init again. Details: references/models.md", true)
 
-        // standard init with a missing request prints the roles line, then refuses
         let t3 = std.test.TempDir.with_prefix("cmd-core-init-missing")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -345,7 +339,6 @@ test "init small standard request file and role errors" {
     }
 }
 
-// --------------------------------------------------------------------- critic
 
 priv fn review_file(root: str, name: str, dg: str, findings: [std.json.Value]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let r = std.json.object()
@@ -399,13 +392,11 @@ test "critic bad review serious finding disappeared and accepted" {
         assert findings.len() == 1
         assert fstr_or(findings[0].clone(), "severity", "") == "major"
 
-        // the same finding cannot silently disappear while the contract stays unchanged
         let accepted = review_file(root.clone(), "ok.json", dg.clone(), [])?
         let res3 = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: accepted })
         assert_lines(res3, [])
         assert_error(res3, ["this finding disappeared or became minor although the contract is unchanged: The check only echoes ok and proves little".clone()], "change the contract, or keep the finding as rejected with a reason", false)
 
-        // fresh contract accepts an empty findings list
         let t2 = std.test.TempDir.with_prefix("cmd-core-critic-ok")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -421,7 +412,6 @@ test "critic bad review serious finding disappeared and accepted" {
     }
 }
 
-// --------------------------------------------------------------------- lock and amend
 
 test "lock happy path errors and early changes" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -450,7 +440,6 @@ test "lock happy path errors and early changes" {
         assert_error(res2, ["already locked".clone()], "bones.py status", false)
         assert !res2.then_status
 
-        // a file changed before the lock is refused unless prepared
         let t2 = std.test.TempDir.with_prefix("cmd-core-lock-early")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -460,7 +449,6 @@ test "lock happy path errors and early changes" {
         assert_lines(res3, [])
         assert_error(res3, ["app.py was changed before the lock".clone()], "the work starts after the lock: undo it, or list files made for the checks in prepared", false)
 
-        // standard contract requires a passed review
         let t3 = std.test.TempDir.with_prefix("cmd-core-lock-review")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -506,7 +494,6 @@ test "amend unchanged short and recorded" {
     }
 }
 
-// --------------------------------------------------------------------- check
 
 test "check success failure and dry fail" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -538,7 +525,6 @@ test "check success failure and dry fail" {
         let st = bones_first.state.state(root.clone())?
         assert st.closed.contains_str("L1")
 
-        // failing check records results and prints the criterion tail
         let t2 = std.test.TempDir.with_prefix("cmd-core-check-fail")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -561,7 +547,6 @@ test "check success failure and dry fail" {
         assert fstr_or(r2s[0].clone(), "why", "") == "exit code 3"
         assert fstr_or(r2s[0].clone(), "tail", "") == "nope"
 
-        // dry run prints but records nothing
         let t3 = std.test.TempDir.with_prefix("cmd-core-check-dry")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -579,7 +564,6 @@ test "check success failure and dry fail" {
 
 test "check dry judge and missing verdict" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
-        // dry run with only a judge: nothing recorded, next points at the verifier
         let t4 = std.test.TempDir.with_prefix("cmd-core-check-dryj")?
         defer std.test.TempDir.close_quiet(move t4)
         let root4: str = t4.path()
@@ -596,7 +580,6 @@ test "check dry judge and missing verdict" {
         assert !res4.then_status
         std.sys.Env.Test.unset("BONES_ROLES")
 
-        // a missing verdict is recorded as counts=false with failed=[]
         let t5 = std.test.TempDir.with_prefix("cmd-core-check-need")?
         defer std.test.TempDir.close_quiet(move t5)
         let root5: str = t5.path()
@@ -618,7 +601,6 @@ test "check dry judge and missing verdict" {
     }
 }
 
-// --------------------------------------------------------------------- verdicts
 
 priv fn verdict_json(root: str, name: str, layer: str, dg: str, verdicts: [std.json.Value]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let o = std.json.object()
@@ -674,7 +656,6 @@ test "verdict pass fail doubt all layers and validation" {
         let tried = bones_first.contract.list_items(fget(vd, "tried_to_break")) ?? []
         assert tried.len() == 2
 
-        // failed verdict records and points to repair
         let t2 = std.test.TempDir.with_prefix("cmd-core-verdict-fail")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -690,7 +671,6 @@ test "verdict pass fail doubt all layers and validation" {
         assert fget(vs2[0].clone(), "pass") == .Bool { value: false }
         assert fstr_or(vs2[0].clone(), "watch", "") == "bc6317938df3b6c1"
 
-        // doubt on a command criterion
         let t3 = std.test.TempDir.with_prefix("cmd-core-verdict-doubt")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -709,7 +689,6 @@ test "verdict pass fail doubt all layers and validation" {
         let st3 = bones_first.state.state(root3.clone())?
         assert st3.doubts.contains_str("C2")
 
-        // unknown layer and validation errors
         let t4 = std.test.TempDir.with_prefix("cmd-core-verdict-bad")?
         defer std.test.TempDir.close_quiet(move t4)
         let root4: str = t4.path()
@@ -718,7 +697,6 @@ test "verdict pass fail doubt all layers and validation" {
         let res4 = bones_first.commands_core.cmd_verdict(root4.clone(), bones_first.cli.FileOptions { file: fbad })
         assert_lines(res4, [])
         assert_error(res4, ["unknown layer 'L9'".clone()], "use one of ['L1']", false)
-        // short tried_to_break with no verdicts
         let short_o = std.json.object()
         short_o.push("layer", .Str("L1".clone()))
         short_o.push("contract", .Str(dg.clone()))
@@ -733,7 +711,6 @@ test "verdict pass fail doubt all layers and validation" {
             "verdicts: a list with one entry per judged criterion".clone(),
         ], "fix the verdict file", false)
 
-        // "all" at the end files verdicts layer by layer
         let t6 = std.test.TempDir.with_prefix("cmd-core-verdict-all")?
         defer std.test.TempDir.close_quiet(move t6)
         let root6: str = t6.path()
@@ -748,7 +725,6 @@ test "verdict pass fail doubt all layers and validation" {
         let vd6 = fget(log6[log6.len() - 1].clone(), "data")
         assert fstr_or(vd6.clone(), "layer", "") == "L1"
 
-        // failed earlier verdict blocks an unchanged pass unless overruled
         let t7 = std.test.TempDir.with_prefix("cmd-core-verdict-overrule")?
         defer std.test.TempDir.close_quiet(move t7)
         let root7: str = t7.path()
@@ -776,7 +752,6 @@ test "verdict pass fail doubt all layers and validation" {
     }
 }
 
-// --------------------------------------------------------------------- diagnose
 
 priv fn diagnosis_obj(dg: str, proof: std.json.Value) -> std.json.Value {
     let o = std.json.object()
@@ -864,7 +839,6 @@ test "diagnose bad proof failure and accepted" {
         assert (bones_first.contract.list_items(fget(rec_d.clone(), "looked_at")) ?? []).len() == 3
         assert fstr_or(fget(rec_d, "proof"), "files", "") == ""
 
-        // no layer needs a wider search now
         let t2 = std.test.TempDir.with_prefix("cmd-core-diag-none")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -877,7 +851,6 @@ test "diagnose bad proof failure and accepted" {
     }
 }
 
-// --------------------------------------------------------------------- run / out
 
 test "run and out golden cases" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -941,7 +914,6 @@ test "run and out golden cases" {
     }
 }
 
-// --------------------------------------------------------------------- reopen / decide / note / pause
 
 test "reopen decide note and pause" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -968,7 +940,6 @@ test "reopen decide note and pause" {
         assert_lines(res2, [])
         assert_error(res2, ["unknown layer L9".clone()], "use one of ['L1']", false)
 
-        // reopen short reason on a closed layer
         let t2 = std.test.TempDir.with_prefix("cmd-core-reopen-short")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -980,7 +951,6 @@ test "reopen decide note and pause" {
         let res5 = bones_first.commands_core.cmd_reopen(root2.clone(), bones_first.cli.ReopenOptions { layer: "L1".clone(), why: "The guide example is wrong now".clone() })
         assert_error(res5, ["L1 is not closed".clone()], "bones.py status", false)
 
-        // decide: nothing escalated, stop allowed, short quote refused
         let t3 = std.test.TempDir.with_prefix("cmd-core-decide")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -1001,7 +971,6 @@ test "reopen decide note and pause" {
         let d3 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "no".clone() })
         assert_error(d3, ["quote the user's words".clone()], "bones.py decide --choice ... --quote \"...\"", false)
 
-        // critic loop stalls before the lock: only retry or stop
         let t4 = std.test.TempDir.with_prefix("cmd-core-stall")?
         defer std.test.TempDir.close_quiet(move t4)
         let root4: str = t4.path()
@@ -1020,7 +989,6 @@ test "reopen decide note and pause" {
         let st4 = bones_first.state.state(root4.clone())?
         assert st4.critic_rounds == 0
 
-        // accept unreviewed finished work writes the report and records unreviewed=true
         let t5 = std.test.TempDir.with_prefix("cmd-core-accept")?
         defer std.test.TempDir.close_quiet(move t5)
         let root5: str = t5.path()
@@ -1067,7 +1035,6 @@ test "note and pause golden" {
     }
 }
 
-// --------------------------------------------------------------------- claims / cover
 
 test "claims add report and cover" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -1099,7 +1066,6 @@ test "claims add report and cover" {
         assert empty.error is .None
         assert_lines(empty, ["0 claim(s) of lead taken.".clone()])
 
-        // report ok with sourced claims
         let t2 = std.test.TempDir.with_prefix("cmd-core-claims-ok")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
@@ -1109,7 +1075,6 @@ test "claims add report and cover" {
         assert ok.error is .None
         assert_lines(ok, ["claims 2, unsupported 0, unverified 0".clone(), "Claims ok.".clone()])
 
-        // cover hashes, missing log, completed coverage, no read_fully
         let t3 = std.test.TempDir.with_prefix("cmd-core-cover")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -1134,7 +1099,6 @@ test "claims add report and cover" {
     }
 }
 
-// --------------------------------------------------------------------- finish
 
 test "finish success open again and broken" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -1199,7 +1163,6 @@ test "finish success open again and broken" {
     }
 }
 
-// --------------------------------------------------------------------- alone
 
 test "alone success already recorded and command refused" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -1236,7 +1199,6 @@ test "alone success already recorded and command refused" {
     }
 }
 
-// --------------------------------------------------------------------- gate
 
 test "gate pass changes unreviewed and rerun" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -1262,13 +1224,11 @@ test "gate pass changes unreviewed and rerun" {
         let g3 = bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false })
         assert_error(g3, ["claims changed after the task was finished".clone()], "bones.py reopen LAYER --why \"...\"", false)
 
-        // unreviewed work blocks gate until the user accepts it
         let t2 = std.test.TempDir.with_prefix("cmd-core-gate-unrev")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
         setup(root2.clone(), c.clone(), true, true)?
         rec(root2.clone(), "alone", parse_j("{\"why\":\"No fresh context is available and the user cannot help with reviews now\"}"))?
-        // finish over unreviewed work: report is written, gate still explains the limitation
         let fin2 = bones_first.commands_core.cmd_finish(root2.clone())
         assert fin2.error is .None
         let g4 = bones_first.commands_core.cmd_gate(root2.clone(), bones_first.cli.GateOptions { rerun: false })
@@ -1279,7 +1239,6 @@ test "gate pass changes unreviewed and rerun" {
         assert g5.error is .None
         assert_lines(g5, ["GATE PASSED".clone()])
 
-        // rerun checks the finished work and reports changes to work files
         let t3 = std.test.TempDir.with_prefix("cmd-core-gate-rerun")?
         defer std.test.TempDir.close_quiet(move t3)
         let root3: str = t3.path()
@@ -1299,7 +1258,6 @@ test "gate pass changes unreviewed and rerun" {
         assert_lines(g7, [])
         assert_error(g7, ["app.py was changed after the task was finished".clone()], "the finished state cannot be reproduced", false)
 
-        // not finished states
         let t4 = std.test.TempDir.with_prefix("cmd-core-gate-notfin")?
         defer std.test.TempDir.close_quiet(move t4)
         let root4: str = t4.path()
@@ -1315,7 +1273,6 @@ test "gate pass changes unreviewed and rerun" {
     }
 }
 
-// --------------------------------------------------------------------- hook-stop / archive
 
 priv fn hook_memo_n(root: str) -> i64 needs { std.sys.Fs } fails { bones_first.io.Error } {
     let v = bones_first.io.read_json(bones_first.io.P(root.clone(), ["hook.json"]), "hook memo")?

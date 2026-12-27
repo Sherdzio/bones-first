@@ -60,7 +60,6 @@ priv fn lower_bound(ends: Vec<u64>, want: u64) -> u64 {
     lo
 }
 
-/// Lines that stand exactly once on both sides, in the longest order that both sides share.
 priv fn anchors(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Pair> {
     let seen: Map<Vec<u8>, u64> = Map.new()
     for i in 0..a.len() {
@@ -123,14 +122,11 @@ priv fn anchors(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Pair> {
     out
 }
 
-/// Equal runs for long texts of ever the same lines (Myers' algorithm).
-/// Too different: nothing is equal, so it is a conflict.
 priv fn few_edits(a: [Vec<u8>], b: [Vec<u8>], most: u64) -> Vec<Block> {
     let la: u64 = a.len()
     let lb: u64 = b.len()
     let total: u64 = la + lb
     let limit: u64 = if total < most { total } else { most }
-    // Intern the lines so the hot Myers loop compares u64 ids instead of bytes.
     let ids: Map<Vec<u8>, u64> = Map.new()
     let counts: Vec<u64> = []
     let aid: Vec<u64> = Vec.with_capacity(la)
@@ -249,7 +245,6 @@ priv fn few_edits(a: [Vec<u8>], b: [Vec<u8>], most: u64) -> Vec<Block> {
     []
 }
 
-/// Longest matching block in a[alo..ahi] and b[blo..bhi], earliest in a then earliest in b.
 priv fn longest_match(a: [Vec<u8>], b: [Vec<u8>], alo: u64, ahi: u64, blo: u64, bhi: u64) -> Block {
     let na: u64 = ahi - alo
     let nb: u64 = bhi - blo
@@ -281,7 +276,6 @@ priv fn longest_match(a: [Vec<u8>], b: [Vec<u8>], alo: u64, ahi: u64, blo: u64, 
     Block { a: besti, b: bestj, n: bestsize }
 }
 
-/// Equal runs like difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks().
 priv fn matching_blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
     let la: u64 = a.len()
     let lb: u64 = b.len()
@@ -326,7 +320,6 @@ priv fn matching_blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
     non
 }
 
-/// Equal runs of a and b as (start in a, start in b, length).
 priv fn blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
     let out: Vec<Block> = []
     let todo: Vec<Range4> = [Range4 { i: 0, k: a.len(), j: 0, m: b.len() }]
@@ -387,7 +380,6 @@ priv fn blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
     out
 }
 
-/// Runs of base that neither side changed: (start in base, in a, in b, length), with an empty one at the end.
 priv fn stable_lines(base: [Vec<u8>], a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Stable> {
     let x = blocks(base, a)
     let y = blocks(base, b)
@@ -494,7 +486,6 @@ priv fn marker_line(prefix: str, body: str, crlf: bool) -> Vec<u8> {
     v
 }
 
-/// The byte-line core of merge.
 priv fn merge_lines(base: [Vec<u8>], mine: [Vec<u8>], theirs: [Vec<u8>], names: (str, str)) -> (Vec<Vec<u8>>, u64) {
     let stables = stable_lines(base, mine, theirs)
     let out: Vec<Vec<u8>> = []
@@ -544,8 +535,6 @@ priv fn byte_lines(lines: [str]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Three-way merge of UTF-8 lines (each keeps its line end).
-/// Returns the merged lines and the number of conflicts; a conflict stands between markers.
 pub fn merge(base: [str], mine: [str], theirs: [str], names: (str, str)) -> (Vec<str>, u64) {
     let bb = byte_lines(base)
     let mm = byte_lines(mine)
@@ -633,7 +622,6 @@ priv fn lf_to_crlf(x: [u8]) -> Vec<u8> {
     out
 }
 
-/// Split on LF kept as line ends (CRLF stays one ending). Lone CR was rejected as binary.
 priv fn split_lines(x: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     let start: u64 = 0
@@ -655,8 +643,6 @@ priv fn split_lines(x: [u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// The same for whole files. None if it is no text (NUL, lone CR, or more than MAX_LINES lines).
-/// The line ends of `theirs` win: an editor may have changed them all.
 pub fn merge_bytes(base: [u8], mine: [u8], theirs: [u8], names: (str, str)) -> Option<(Vec<u8>, u64)> {
     if is_binary(base) || is_binary(mine) || is_binary(theirs) {
         return .None

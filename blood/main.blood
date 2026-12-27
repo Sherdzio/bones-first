@@ -1,7 +1,5 @@
-/// Complete Blood CLI entry point: port of bones.py's main and dispatch.
 namespace bones_first
 
-// --------------------------------------------------------------------- output helpers
 
 priv fn write_stdout_raw(text: str) -> bool needs { std.sys.Stdio } {
     match try std.sys.Stdio.write_out(std.bytes.of_str(text.clone())) {
@@ -58,7 +56,6 @@ priv fn eprint_lines(lines: [str]) needs { std.sys.Stdio } {
     }
 }
 
-// --------------------------------------------------------------------- user routing in copies
 
 priv fn split_path_parts(path: str) -> Vec<str> {
     let parts: Vec<str> = []
@@ -140,7 +137,6 @@ pub fn for_the_user(root: str, nxt: str) -> str needs { std.sys.Fs, std.sys.Env 
     }
 }
 
-// --------------------------------------------------------------------- error reporting
 
 priv fn report_error(root: str, e: bones_first.state.StateError) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     for p in e.problems.clone() {
@@ -159,7 +155,6 @@ priv fn report_error(root: str, e: bones_first.state.StateError) -> i32 needs { 
     1
 }
 
-// --------------------------------------------------------------------- result dispatch
 
 priv fn process_core(root: str, result: bones_first.commands_core.CommandResult) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     if !print_lines(result.lines.clone()) {
@@ -199,7 +194,6 @@ priv fn process_lines(lines: [str]) -> i32 needs { std.sys.Stdio } {
     0
 }
 
-// --------------------------------------------------------------------- ask integration
 
 priv fn latest_out_number(root: str) -> Option<u64> needs { std.sys.Fs } {
     let dir = bones_first.io.P(root.clone(), ["out".clone()])
@@ -235,7 +229,6 @@ priv fn raw_from_out_file(root: str, n: u64) -> Option<str> needs { std.sys.Fs }
         .Ok(t) => t.clone(),
         .Err(_) => return .None,
     }
-    // Stored file: "$ command\n[exit ...]\n" followed by raw output.
     let idx = 0
     let seen_header = false
     for i in 0..text.len() {
@@ -441,7 +434,6 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
     match try bones_first.brief.cmd_ask(root.clone(), ask_opts) {
         .Ok(res) => {
             if is_worker {
-                // Asking line, the stored output preview, then the changed/next lines.
                 if !res.lines.is_empty() {
                     if !print_line(res.lines[0].clone()) {
                         return 0
@@ -524,7 +516,6 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
     }
 }
 
-// --------------------------------------------------------------------- command dispatch
 
 priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let _ = root_arg
@@ -644,7 +635,6 @@ priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocati
     }
 }
 
-/// Run the CLI with arguments after the program name.
 pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let parsed = match bones_first.cli.parse(argv) {
         .Ok(p) => p,
@@ -653,7 +643,6 @@ pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process,
             return e.exit_code
         },
     }
-    // Help and version exit during argument parsing in Python argparse.
     match parsed.invocation.clone() {
         .Help(target) => {
             let text = match target {
@@ -704,7 +693,6 @@ pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     dispatch(root_arg, root, parsed.invocation)
 }
 
-/// Program entry point: `std.os.args()` starts at the first argument (no argv[0]).
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()

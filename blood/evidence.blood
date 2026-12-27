@@ -1,4 +1,3 @@
-/// FS-dependent validation: token-size budgets, conflicts.json, references, claims, reading coverage.
 namespace bones_first.evidence
 
 pub const READ_FACTOR: f64 = 2.5
@@ -226,10 +225,7 @@ priv fn truncate_chars(s: str, max_chars: u64) -> str {
     out
 }
 
-// --------------------------------------------------------------------- sizes
 
-/// Rough number of tokens for the files in `man` matching `patterns`.
-/// Pass `man` from `bones_first.io.manifest`; `size_of_tree` computes it without ignored patterns.
 pub fn size_of(root: str, patterns: [str], man: [(str, str)], in_full: [str]) -> u64 needs { std.sys.Fs } {
     let total: u64 = 0
     for entry in man {
@@ -258,13 +254,11 @@ pub fn size_of(root: str, patterns: [str], man: [(str, str)], in_full: [str]) ->
     2000 + (total * 5) / 8
 }
 
-/// `size_of` without a supplied manifest: walks `root` with no ignored patterns.
 pub fn size_of_tree(root: str, patterns: [str], in_full: [str]) -> u64 needs { std.sys.Fs } {
     let man = bones_first.io.manifest(root, [])
     size_of(root, patterns, man, in_full)
 }
 
-/// Read the pure user limit from `BONES_ROLES` / `~/.bones-first/roles.json`, else 100000.
 pub fn current_user_limit() -> u64 needs { std.sys.Fs, std.sys.Env } {
     let path_opt: Option<str> = match std.sys.Env.var("BONES_ROLES") {
         .Some(p) => if !p.is_empty() {
@@ -305,12 +299,10 @@ priv fn home_roles_path() -> Option<str> needs { std.sys.Env } {
     }
 }
 
-/// Size-budget validation with default user limit from the roles file.
 pub fn size_problems(root: str, c: std.json.Value) -> std.Vec<str> needs { std.sys.Fs, std.sys.Env } {
     size_problems_with_limit(root, c, current_user_limit())
 }
 
-/// Size-budget validation with an explicit user limit.
 pub fn size_problems_with_limit(root: str, c: std.json.Value, top: u64) -> std.Vec<str> needs { std.sys.Fs } {
     if field_str_eq(c, "size", "small") {
         return []
@@ -383,7 +375,6 @@ priv fn field_opt_int(v: std.json.Value, key: str) -> Option<i64> {
     }
 }
 
-// --------------------------------------------------------------------- conflicts
 
 priv fn conflict_area_name(i: u64) -> Option<str> {
     if i == 0 {
@@ -424,7 +415,6 @@ priv fn item_area_eq(items: [std.json.Value], want: str) -> bool {
     false
 }
 
-/// Validate `.bones/conflicts.json` and its file references.
 pub fn conflict_problems(root: str) -> Result<std.Vec<str>, bones_first.io.Error> needs { std.sys.Fs } {
     let path = bones_first.io.P(root, ["conflicts.json"])
     let data = match read_json_py(path, "conflict check") {
@@ -480,9 +470,7 @@ pub fn conflict_problems(root: str) -> Result<std.Vec<str>, bones_first.io.Error
     .Ok(e)
 }
 
-// --------------------------------------------------------------------- references
 
-/// Check a path:line reference against the project files.
 pub fn ref_problem(root: str, path: str, line: str) -> Option<str> needs { std.sys.Fs } {
     let full = join_root(root, path)
     match try std.sys.Fs.read(full) {
@@ -622,7 +610,6 @@ priv fn strip_urls(s: str) -> str {
     out
 }
 
-/// Free text: complain only about what clearly names a file.
 pub fn bad_refs(root: str, s: str) -> std.Vec<str> needs { std.sys.Fs } {
     let text = strip_urls(s)
     let out: std.Vec<str> = []
@@ -749,7 +736,6 @@ priv fn split_source_line(trimmed: str) -> Option<(str, str)> {
     .None
 }
 
-/// Check a claim source: URL or path:line.
 pub fn bad_source(root: str, src: str) -> Option<str> needs { std.sys.Fs } {
     if url_source_ok(src) {
         return .None
@@ -761,7 +747,6 @@ pub fn bad_source(root: str, src: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-// --------------------------------------------------------------------- claims
 
 priv fn list_of_objects(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
     match bones_first.contract.list_items(v) {
@@ -777,7 +762,6 @@ priv fn list_of_objects(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
     }
 }
 
-/// Parse one claims JSON file (`{"claims": [...]}`).
 pub fn claims_in(path: str) -> Result<std.Vec<std.json.Value>, bones_first.io.Error> needs { std.sys.Fs } {
     let data = match read_json_py(path, "claims") {
         .Ok(v) => v,
@@ -857,7 +841,6 @@ priv fn with_from(x: std.json.Value, from: str) -> std.json.Value {
     o.finish()
 }
 
-/// The lead's claims.json and every registered task's claims/Task.json under claims/.
 pub fn all_claims(root: str) -> Result<std.Vec<std.json.Value>, bones_first.io.Error> needs { std.sys.Fs } {
     let parts: std.Vec<(str, str)> = []
     let lead_path = bones_first.io.P(root, ["claims.json"])
@@ -982,8 +965,6 @@ priv fn add_round_source(mut by_round: Map<i64, std.Vec<str>>, rnd: i64, src: st
     by_round.insert(rnd, bucket)
 }
 
-/// Validate claims and return `(problems, info)`. `items` are full claim objects (with optional
-/// `from`); pass `.None` to load via `all_claims(root)`. `also` is a running task's copy root.
 pub fn claims_report(
     root: str,
     c: std.json.Value,
@@ -1114,12 +1095,10 @@ pub fn claims_report(
     .Ok((e, ClaimsInfo { claims: list.len(), unsupported: bad, unverified: unv }))
 }
 
-/// `claims_report` with claims loaded via `all_claims` and no running-copy root.
 pub fn claims_report_loaded(root: str, c: std.json.Value) -> Result<(std.Vec<str>, ClaimsInfo), bones_first.io.Error> needs { std.sys.Fs } {
     claims_report(root, c, .None, .None)
 }
 
-// --------------------------------------------------------------------- coverage
 
 priv fn read_lossy_text(path: str) -> Result<str, bones_first.io.Error> needs { std.sys.Fs } {
     match try std.sys.Fs.read(path) {
@@ -1177,7 +1156,6 @@ priv fn parse_range_pattern(s: str) -> Option<(u64, u64)> {
     .Some((a, b))
 }
 
-/// Validate `.bones/coverage.json` against files listed in `read_fully`.
 pub fn coverage_report(root: str, c: std.json.Value) -> Result<std.Vec<str>, bones_first.io.Error> needs { std.sys.Fs } {
     let files = field_strings(c, "read_fully")
     if files.is_empty() {

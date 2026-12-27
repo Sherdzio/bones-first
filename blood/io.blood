@@ -59,7 +59,6 @@ priv fn error_text(kind: ErrorKind, msg: str, path: str) -> Error {
     Error { kind: kind, message: msg.clone(), path: path.clone() }
 }
 
-// --------------------------------------------------------------------- JSON/digest
 
 priv fn push_hex4(mut out: std.bytes.Bytes, v: u32) {
     let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
@@ -109,7 +108,6 @@ priv fn push_json_string(mut out: std.bytes.Bytes, s: str, ascii_only: bool) {
 }
 
 priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
-    // s is from std.text.push_f64_shortest: mantissa [e|E] [-|+]digits
     let ep: u64 = s.len()
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -383,7 +381,6 @@ pub fn digest_text(json_text: str) -> str fails { Error } {
     digest(v)
 }
 
-// --------------------------------------------------------------------- paths/files
 
 pub fn P(root: str, parts: [str]) -> str {
     let out = join_host(root, DIR)
@@ -471,7 +468,6 @@ pub fn skip_file_name(name: str) -> bool {
         || std.text.ends_with(n, ".pyo")
 }
 
-// --------------------------------------------------------------------- glob
 
 @derive(Copy, Eq)
 priv enum GlobTok {
@@ -610,7 +606,6 @@ pub fn matches_everything(pattern: str) -> bool {
     glob_match("zq/xq/wq.zzz", pattern) && glob_match("vq/uq.yy", pattern)
 }
 
-// --------------------------------------------------------------------- manifest
 
 priv fn walk_manifest(root: str, rel_dir: str, ignore: [str], mut out: Vec<(str, str)>) needs { std.sys.Fs } {
     let dir: str = if rel_dir.is_empty() { root.clone() } else { join_host(root, rel_dir) }
@@ -708,7 +703,6 @@ pub fn inside(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-// --------------------------------------------------------------------- locks/log
 
 pub fn try_lock(path: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { Error } {
     match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
@@ -877,7 +871,6 @@ pub fn record(root: str, kind: str, data: std.json.Value) -> () needs { std.sys.
     }
 }
 
-// --------------------------------------------------------------------- commands/output
 
 priv fn exit_code(ex: std.sys.Exit) -> i32 {
     match ex {

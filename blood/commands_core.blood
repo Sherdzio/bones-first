@@ -1,24 +1,8 @@
-/// Core state-changing command handlers: port of bones.py's cmd_init, cmd_critic,
-/// cmd_lock, cmd_amend, cmd_check, cmd_verdict/submit_verdict, cmd_diagnose,
-/// cmd_run, cmd_out, cmd_reopen, cmd_decide, cmd_note, cmd_pause, cmd_claims,
-/// cmd_cover, cmd_finish, cmd_alone, cmd_gate, cmd_hook_stop and cmd_archive.
-///
-/// Handlers return all handler-specific stdout lines in `CommandResult.lines`
-/// (without trailing newlines) rather than printing them directly. A few paths
-/// reuse existing modules that already write to std.sys.Stdio (`checks.evaluate`,
-/// `checks.run_final`, `io.show_output`) or need a line before such a call; those
-/// lines are emitted directly and are not repeated in `lines`, preserving the
-/// Python print order when the dispatcher prints `lines` afterwards.
 namespace bones_first.commands_core
 
 pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones.py decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
 pub const REPAIR: str = "find the part at fault, then bones.py task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones.py check"
 
-/// Result of one command handler. `lines` are stdout lines for the dispatcher
-/// to print; `stderr_lines` go to stderr; `then_status` asks the dispatcher to
-/// run `cmd_status` after printing lines (deferred to avoid a dependency on
-/// commands_b/commands_tasks at compile time); `error` is a Python `Stop` that
-/// should be reported after `lines` have been printed.
 @derive(Eq)
 pub struct CommandResult {
     pub lines: Vec<str> = []
@@ -36,7 +20,6 @@ pub fn failed_after(lines: Vec<str>, e: bones_first.state.StateError) -> Command
     CommandResult { lines: lines.clone(), error: .Some(e.clone()) }
 }
 
-// --------------------------------------------------------------------- helpers
 
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
@@ -568,7 +551,6 @@ priv fn indexed(xs: Vec<str>, needle: str) -> Option<u64> {
     .None
 }
 
-// --------------------------------------------------------------------- shared predicates
 
 pub fn not_independent(s: bones_first.state.State, c: std.json.Value, by: std.json.Value) -> bool {
     let alone: bool = match s.alone {
@@ -633,7 +615,6 @@ pub fn unreviewed(s: bones_first.state.State) -> Vec<str> {
     out
 }
 
-// --------------------------------------------------------------------- cmd_init
 
 priv fn user_skips_now() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let path_opt = bones_first.state.roles_path()
@@ -829,7 +810,6 @@ pub fn cmd_init(root_arg: Option<str>, opts: bones_first.cli.InitOptions) -> Com
     }
 }
 
-// --------------------------------------------------------------------- cmd_critic
 
 priv fn critic_problems_and_size(root: str, c: std.json.Value, request: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let p = bones_first.contract.contract_problems(c.clone(), request)
@@ -1119,7 +1099,6 @@ pub fn cmd_critic(root: str, opts: bones_first.cli.FileOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- cmd_lock
 
 priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -1340,7 +1319,6 @@ pub fn cmd_lock(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std
     }
 }
 
-// --------------------------------------------------------------------- cmd_amend
 
 priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -1410,7 +1388,6 @@ pub fn cmd_amend(root: str, opts: bones_first.cli.AmendOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- cmd_check
 
 priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -1642,7 +1619,6 @@ pub fn cmd_check(root: str, opts: bones_first.cli.CheckOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- verdicts
 
 priv fn sorted_strings(xs: Vec<str>) -> Vec<str> {
     let out = xs.clone()
@@ -2218,7 +2194,6 @@ pub fn cmd_verdict(root: str, opts: bones_first.cli.FileOptions) -> CommandResul
     }
 }
 
-// --------------------------------------------------------------------- small regex engine for `out --grep`
 
 priv enum ReNode {
     Empty
@@ -2616,7 +2591,6 @@ priv fn re_parse_class(mut p: ReParser) -> u64 {
     re_push_node(mut p, .Empty)
 }
 
-// ---------------------------- regex matcher
 
 priv fn re_lower_cp(c: u32) -> u32 {
     if c >= 65 && c <= 90 {
@@ -2885,7 +2859,6 @@ priv fn re_search(pat: str, line: str, ci: bool) -> Result<bool, str> {
     .Ok(false)
 }
 
-// --------------------------------------------------------------------- cmd_diagnose
 
 priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -3150,7 +3123,6 @@ pub fn cmd_diagnose(root: str, opts: bones_first.cli.FileOptions) -> CommandResu
     }
 }
 
-// --------------------------------------------------------------------- cmd_run / cmd_out
 
 priv fn win_contains_ws(s: str) -> bool {
     for c in s.chars() {
@@ -3438,7 +3410,6 @@ pub fn cmd_out(root: str, opts: bones_first.cli.OutOptions) -> CommandResult nee
     }
 }
 
-// --------------------------------------------------------------------- cmd_reopen / decide / note / pause
 
 priv fn cmd_reopen_impl(root: str, opts: bones_first.cli.ReopenOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -3548,7 +3519,6 @@ pub fn cmd_pause(root: str, opts: bones_first.cli.PauseOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- cmd_claims / cover
 
 priv fn cmd_claims_impl(root: str, opts: bones_first.cli.ClaimsOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -3681,7 +3651,6 @@ pub fn cmd_cover(root: str, opts: bones_first.cli.CoverOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- cmd_finish / alone
 
 priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
@@ -3810,7 +3779,6 @@ pub fn cmd_alone(root: str, opts: bones_first.cli.AloneOptions) -> CommandResult
     }
 }
 
-// --------------------------------------------------------------------- cmd_gate
 
 priv fn done_value_truthy(opt: Option<std.json.Value>) -> bool {
     match opt {
@@ -3915,7 +3883,6 @@ pub fn cmd_gate(root: str, opts: bones_first.cli.GateOptions) -> CommandResult n
     }
 }
 
-// --------------------------------------------------------------------- cmd_hook_stop
 
 priv fn hook_load_waiting(root: str) -> Result<bool, bones_first.state.StateError> needs { std.sys.Fs, std.sys.Env } {
     let loaded = match try bones_first.state.load(root.clone()) {
@@ -4020,7 +3987,6 @@ pub fn cmd_hook_stop(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env
     }
 }
 
-// --------------------------------------------------------------------- cmd_archive
 
 priv fn pad_num(mut out: str, val: u64, width: u64) {
     let digits = "${val}"

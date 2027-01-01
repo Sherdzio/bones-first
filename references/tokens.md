@@ -1,17 +1,7 @@
-# Fewer tokens, same rigour
+# Tokens and long outputs (v20)
 
-The idea comes from Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mode-mcp/): give the model a way to **search** and a way to **execute**, and keep everything in between out of the conversation. This skill does the same with command output, without any service.
+v20 has no `bones run`/`bones out` output-cache commands like the legacy CLI; do not assume they exist. Run commands directly in your shell, keep long outputs out of your own reasoning/context (redirect to files or extract focused lines), and reference real files/hashes in evidence/certificates.
 
-| Instead of | Do |
-|---|---|
-| running a command and reading all it prints | `bones.py run COMMAND`: exit code, error lines, last lines |
-| running it again to find one line | `bones.py out N --grep WORD` or `--lines 200-240` |
-| ten tool calls, each result read by the model | one script that does all ten steps and prints the answer |
-| pasting files into a brief | naming the path; the reader opens what it needs |
-| loading 50 tool definitions | one tool to search them, one to run them (that is Code Mode) |
-| reading web pages as HTML | asking for Markdown: `curl -H "Accept: text/markdown" URL`, where the site supports it |
+The script runs proof commands for real: `row check`/`row pass`, analysis certificates (`repro_command` + `experiment_command`), dispute (`control_cases` on old/new proofs), foundation evidence commands, and final gate tests, with `--timeout` seconds (default 30, runner caps/uses `bones_first.io.run_command`). Huge output is summarized by output hash, not dumped into the model response; command exit codes and output hashes are what matter.
 
-Limits:
-- It saves on long output and long chains of steps. A single short command saves nothing.
-- Never shorten what has to be read in full. `read_fully` still means every line.
-- If the shown lines do not explain a failure, search the stored output. Do not guess.
+User/host decision "tokens" are Ed25519-signed JSON files created only in a separate interactive trusted terminal (real TTY + typed confirmation; pipes exit 2). Run `user keygen`/`host keygen` interactively before `init`: they refuse to overwrite existing pub/role trust key, write only `.bones/v20/*.pub`, register/update trust anchor `~/.bones-first/trust.json` (`user_pub_hex`,`host_pub_hex`; outside repo; protect with OS permissions; agents must not edit), and print `seed_hex` once. Seed exists only in env `BONES_USER_SEED`/`BONES_HOST_SEED` (32-byte hex) in that terminal; sign checks env pub equals pinned/trust key, missing/invalid/mismatch exits 2 without token. `host sign-close` token signs cause (work|unknown|infra, default unknown) and evidence_path/evidence_hash (`--cause`, `--evidence-file PATH` required for infra project-relative existing file hash); non-host_close tokens must keep cause/evidence fields empty. `host attest [--out FILE]` requires TTY `CONFIRM state attest` + host seed and signs `state_attest` over `{state_hash,audit_hash,scope_hash,tree_hash}` after refresh (default `.bones/v20/state.attest.json`); gate run requires fresh valid attestation verified with trust host key for current basis (stale/invalid/missing rejected), and gate --rerun requires fresh attestation after first gate commit. `load_verified_state` checks state pinned keys == trust; state/audit self-hash+chain are self-consistency (same-account rehash with same pinned keys passes load — documented limit; full protection needs OS isolation/permissions/separate user/service). BONES_TTY or any env is not a bypass. Output remains compact manifests/reports/refs/hashes.

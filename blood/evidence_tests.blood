@@ -1,0 +1,860 @@
+namespace bones_first.evidence
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn put_bytes(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        },
+        .Err(_) => {},
+    }
+    std.sys.Fs.write(path, bytes)?
+}
+
+priv fn same_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_value(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ?? std.json.Value.Null
+}
+
+priv fn numbered_lines() -> str {
+    let content = ""
+    for i in 1..=100 {
+        content.push("line ${i}\n")
+    }
+    content
+}
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn set_claims(root: str, array_json: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = "{\"claims\": "
+    s.push(array_json)
+    s.push("}")
+    put_text(root, ".bones/claims.json", s)?
+}
+
+priv fn set_coverage(root: str, data_json: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_text(root, ".bones/coverage.json", data_json)?
+}
+
+priv fn claims_items_from_array(root: str, array_json: str) -> std.Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root, "claims.json")
+    let s = "{\"claims\": "
+    s.push(array_json)
+    s.push("}")
+    put_text(root, "claims.json", s)?
+    match claims_in(path) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn summary(items: std.Vec<std.json.Value>) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for x in items {
+        let from = bones_first.contract.py_str_opt(bones_first.contract.field(x, "from"))
+        let claim = bones_first.contract.py_str_opt(bones_first.contract.field(x, "claim"))
+        out.push("${from}:${claim}")
+    }
+    out
+}
+
+priv fn entries_of(items: std.Vec<std.json.Value>) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for x in items {
+        let claim = bones_first.contract.py_str_opt(bones_first.contract.field(x, "claim"))
+        out.push(claim)
+    }
+    out
+}
+
+priv fn matches_lit(lit: str, want: str) -> bool {
+    lit == want
+}
+
+priv fn info_ok(info: ClaimsInfo, claims: u64, bad: u64, unv: [str]) -> bool {
+    if info.claims != claims || info.unsupported != bad || info.unverified.len() != unv.len() {
+        return false
+    }
+    for i in 0..unv.len() {
+        if bones_first.contract.py_str(info.unverified[i]) != unv[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn report_loaded(root: str, c: std.json.Value) -> (std.Vec<str>, ClaimsInfo) needs { std.sys.Fs } {
+    match claims_report_loaded(root, c) {
+        .Ok(pair) => pair,
+        .Err(_) => ([], ClaimsInfo { claims: 0, unsupported: 0, unverified: [] }),
+    }
+}
+
+priv fn check_loaded(root: str, c: std.json.Value, array_json: str, want: std.Vec<str>, want_claims: u64, want_bad: u64, want_unv: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    set_claims(root, array_json)?
+    let (got, info) = report_loaded(root, c)
+    assert same_list(got, want)
+    assert info_ok(info, want_claims, want_bad, want_unv)
+}
+
+priv fn coverage_ok(root: str, c: std.json.Value) -> std.Vec<str> needs { std.sys.Fs } {
+    match coverage_report(root, c) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn conflict_ok(root: str) -> std.Vec<str> needs { std.sys.Fs } {
+    match conflict_problems(root) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn mixed_claims_json(total: u64, unverified_count: u64) -> str {
+    let s = "["
+    for i in 0..unverified_count {
+        if i > 0 {
+            s.push(",")
+        }
+        s.push("{\"claim\":\"unverified claim number ${i}\",\"status\":\"unverified\"}")
+    }
+    for i in 0..(total - unverified_count) {
+        if i > 0 || unverified_count > 0 {
+            s.push(",")
+        }
+        s.push("{\"claim\":\"sourced claim number ${i}\",\"status\":\"sourced\",\"source\":\"https://example.com/${i}\"}")
+    }
+    s.push("]")
+    s
+}
+
+test "size_of caps matched files and applies manifest and in_full" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-sizeof")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "src/a.py", std.text.repeat("x", 400))?
+        put_text(root, "src/b.py", std.text.repeat("y", 100))?
+        put_text(root, "docs/readme.md", std.text.repeat("d", 50))?
+        put_text(root, "big.txt", std.text.repeat("z", 50000))?
+        let man = bones_first.io.manifest(root, [])
+        let none: [(str, str)] = []
+        assert size_of(root, ["src/**"], man, []) == 2312
+        assert size_of(root, ["src/**"], man, ["src/b.py"]) == 2312
+        assert size_of(root, ["big.txt"], man, []) == 32000
+        assert size_of(root, ["big.txt"], man, ["big.txt"]) == 33250
+        assert size_of(root, ["**"], man, []) == 32343
+        assert size_of(root, ["nope/**"], man, []) == 2000
+        assert size_of(root, ["src/a.py", "docs/**"], man, []) == 2281
+        assert size_of(root, ["src\\**"], man, []) == 2312
+        assert size_of(root, ["**"], none, []) == 2000
+        assert size_of_tree(root, ["**"], []) == 32343
+        let man2 = bones_first.io.manifest(root, ["docs/**", "big.txt"])
+        assert size_of(root, ["**"], man2, []) == 2312
+    }
+}
+
+test "size_problems enforces limits folders and touch budgets" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-sizep")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "src/a.py", std.text.repeat("x", 400))?
+        put_text(root, "src/b.py", std.text.repeat("y", 100))?
+        put_text(root, "big.txt", std.text.repeat("z", 50000))?
+        put_text(root, ".bones/state", "x")?
+        let small = parse_value("{\"size\":\"small\",\"context_limit\":10,\"layers\":[]}")
+        assert size_problems_with_limit(root, small, 100000).len() == 0
+        let over = parse_value("{\"size\":\"standard\",\"context_limit\":200000,\"layers\":[]}")
+        let over_got = size_problems_with_limit(root, over, 100000)
+        let over_want: std.Vec<str> = ["context_limit 200,000 is more than one agent may need (100,000): cut the work instead. Only the user can raise it"]
+        assert same_list(over_got, over_want)
+        let over2 = parse_value("{\"size\":\"standard\",\"context_limit\":1234567,\"layers\":[]}")
+        let over2_want: std.Vec<str> = ["context_limit 1,234,567 is more than one agent may need (100,000): cut the work instead. Only the user can raise it"]
+        assert same_list(size_problems_with_limit(root, over2, 100000), over2_want)
+        let over3 = parse_value("{\"size\":\"standard\",\"context_limit\":2000,\"layers\":[]}")
+        let over3_want: std.Vec<str> = ["context_limit 2,000 is more than one agent may need (1,234): cut the work instead. Only the user can raise it"]
+        assert same_list(size_problems_with_limit(root, over3, 1234), over3_want)
+        let ok_simple = parse_value("{\"size\":\"standard\",\"layers\":[]}")
+        assert size_problems_with_limit(root, ok_simple, 100000).len() == 0
+        let over_task = parse_value("{\"size\":\"standard\",\"context_limit\":2200,\"ignore\":[],\"read_fully\":[],\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"src/a.py\"],\"writes\":[\"src/a.py\"]}]}]}")
+        let over_task_want: std.Vec<str> = ["T1: about 2,250 tokens for one agent, the limit is 2,200: name the files it really needs instead of whole folders, cut it, or set own_lead (its agent then splits it again)"]
+        assert same_list(size_problems_with_limit(root, over_task, 100000), over_task_want)
+        let own = parse_value("{\"size\":\"standard\",\"context_limit\":2200,\"ignore\":[],\"read_fully\":[],\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"src/a.py\"],\"writes\":[\"src/a.py\"],\"own_lead\":true}]}]}")
+        assert size_problems_with_limit(root, own, 100000).len() == 0
+        let folders = parse_value("{\"size\":\"standard\",\"context_limit\":100000,\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"src\"],\"writes\":[\"src\"]}]}]}")
+        let folders_want: std.Vec<str> = ["T1: src is a folder: write src/", "T1: src is a folder: write src/"]
+        assert same_list(size_problems_with_limit(root, folders, 100000), folders_want)
+        let slash = parse_value("{\"size\":\"standard\",\"context_limit\":100000,\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"src/\"],\"writes\":[\"src/\"],\"shares\":[\"src/\"]}]}]}")
+        assert size_problems_with_limit(root, slash, 100000).len() == 0
+        let touch = parse_value("{\"size\":\"standard\",\"context_limit\":2200,\"layers\":[{\"id\":\"L1\",\"touch\":[\"src/a.py\"]},{\"id\":\"L2\",\"touch\":[\"big.txt\"]}]}")
+        let touch_want: std.Vec<str> = [
+            "L1: about 2,250 tokens for one agent, the limit is 2,200: cut it into tasks, or name in touch only the files it really changes",
+            "L2: about 32,000 tokens for one agent, the limit is 2,200: cut it into tasks, or name in touch only the files it really changes",
+        ]
+        assert same_list(size_problems_with_limit(root, touch, 100000), touch_want)
+        let ignored = parse_value("{\"size\":\"standard\",\"context_limit\":2200,\"ignore\":[\"big.txt\"],\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"big.txt\"],\"writes\":[\"big.txt\"]}]}]}")
+        assert size_problems_with_limit(root, ignored, 100000).len() == 0
+        let full = parse_value("{\"size\":\"standard\",\"context_limit\":32500,\"read_fully\":[\"big.txt\"],\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"big.txt\"],\"writes\":[\"big.txt\"]}]}]}")
+        let full_want: std.Vec<str> = ["T1: about 33,250 tokens for one agent, the limit is 32,500: name the files it really needs instead of whole folders, cut it, or set own_lead (its agent then splits it again)"]
+        assert same_list(size_problems_with_limit(root, full, 100000), full_want)
+    }
+}
+
+test "conflict_problems reads file and reports exact problems in order" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-conf")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, ".bones/state", "x")?
+        let conf_path = bones_first.io.P(root, ["conflicts.json"])
+        let missing = conflict_problems(root)
+        match missing {
+            .Err(e) => {
+                assert e.kind == .Missing
+                assert e.message == "conflict check is missing: ${conf_path}"
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, ".bones/conflicts.json", "{bad")?
+        let bad_json = conflict_problems(root)
+        match bad_json {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message.starts_with("conflict check is not valid JSON")
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, ".bones/conflicts.json", "[]")?
+        assert same_list(conflict_ok(root), ["conflicts.json: needs {\"items\": [...]}"])
+        put_text(root, ".bones/conflicts.json", "{\"items\": \"x\"}")?
+        assert same_list(conflict_ok(root), ["conflicts.json: needs {\"items\": [...]}"])
+        put_text(root, ".bones/conflicts.json", "{\"items\": [1]}")?
+        assert same_list(conflict_ok(root), ["conflicts.json: needs {\"items\": [...]}"])
+        put_text(root, ".bones/conflicts.json", "{\"items\": []}")?
+        let all_missing: std.Vec<str> = [
+            "conflicts.json: 'dependents' was not checked (who or what relies on the thing being changed)",
+            "conflicts.json: 'dependencies' was not checked (what it relies on, and in which version)",
+            "conflicts.json: 'names' was not checked (names and terms already in use)",
+            "conflicts.json: 'settings' was not checked (configuration, rules and limits that apply)",
+            "conflicts.json: 'data' was not checked (formats, records and structures it reads or writes)",
+        ]
+        assert same_list(conflict_ok(root), all_missing)
+        put_text(root, ".bones/conflicts.json", "{\"items\":[{\"area\":\"dependents\",\"result\":\"clear\",\"evidence\":\"x.txt:1\"}]}")?
+        let one_want: std.Vec<str> = [
+            "conflicts.json: 'dependencies' was not checked (what it relies on, and in which version)",
+            "conflicts.json: 'names' was not checked (names and terms already in use)",
+            "conflicts.json: 'settings' was not checked (configuration, rules and limits that apply)",
+            "conflicts.json: 'data' was not checked (formats, records and structures it reads or writes)",
+            "conflict dependents: evidence is missing (path:line, or the command you ran and what it printed)",
+        ]
+        assert same_list(conflict_ok(root), one_want)
+        put_text(root, "file.txt", "a\nb\n")?
+        put_text(root, "pkg/keep.txt", "k\n")?
+        let ok_items = "{\"items\":[{\"area\":\"dependents\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"dependencies\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"names\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"settings\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"data\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"}]}"
+        put_text(root, ".bones/conflicts.json", ok_items)?
+        assert conflict_ok(root).len() == 0
+        let complex = "{\"items\":[{\"area\":\"dependents\",\"result\":\"bad\",\"evidence\":\"x\"},{\"area\":\"dependencies\",\"result\":\"n/a\",\"evidence\":\"na!\"},{\"area\":\"names\",\"result\":\"n/a\",\"evidence\":\"x\"},{\"area\":\"settings\",\"result\":\"conflict\",\"evidence\":\"see file.txt:99 and ghost.py:3\",\"resolution\":\"short\"},{\"area\":\"data\",\"result\":\"conflict\",\"evidence\":\"see `file.txt`:2 in pkg/ghost:1 and 12:30 https://a.org/x\",\"resolution\":\"we agree on the shared format\"}]}"
+        put_text(root, ".bones/conflicts.json", complex)?
+        let complex_want: std.Vec<str> = [
+            "conflict dependents: result must be clear, conflict or n/a",
+            "conflict dependents: evidence is missing (path:line, or the command you ran and what it printed)",
+            "conflict names: evidence is missing (path:line, or the command you ran and what it printed)",
+            "conflict settings: file.txt has 3 lines, not 99",
+            "conflict settings: ghost.py does not exist",
+            "conflict settings: report it and write how it will be resolved before starting",
+            "conflict data: pkg/ghost does not exist",
+        ]
+        assert same_list(conflict_ok(root), complex_want)
+        let missing_none = "{\"items\":[{\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"dependents\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"dependencies\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"names\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"settings\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"data\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"}]}"
+        put_text(root, ".bones/conflicts.json", missing_none)?
+        assert conflict_ok(root).len() == 0
+        let area_other = "{\"items\":[{\"area\":\"dependents\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"dependencies\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"names\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"settings\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"},{\"area\":\"other\",\"result\":\"clear\",\"evidence\":\"file.txt:1\"}]}"
+        put_text(root, ".bones/conflicts.json", area_other)?
+        assert same_list(conflict_ok(root), ["conflicts.json: 'data' was not checked (formats, records and structures it reads or writes)"])
+    }
+}
+
+test "ref_problem bad_source and bad_refs match python" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-refs")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "a.txt", "x\n")?
+        put_text(root, "empty.txt", "")?
+        put_text(root, "notrail.txt", "one\ntwo")?
+        put_text(root, "Makefile", "all:\n\techo hi\n")?
+        put_text(root, ".github/w.yml", "a: 1\n")?
+        put_text(root, "my notes.txt", "one\ntwo\n")?
+        put_text(root, "foo(bar.py", "a\nb\n")?
+        put_text(root, "pkg/sub/keep.txt", "k\n")?
+        assert ref_problem(root, "a.txt", "1") is .None
+        assert ref_problem(root, "a.txt", "2") is .None
+        assert matches_lit(ref_problem(root, "a.txt", "3") ?? "", "a.txt has 2 lines, not 3")
+        assert matches_lit(ref_problem(root, "a.txt", "0") ?? "", "a.txt has 2 lines, not 0")
+        assert ref_problem(root, "empty.txt", "1") is .None
+        assert matches_lit(ref_problem(root, "empty.txt", "2") ?? "", "empty.txt has 1 lines, not 2")
+        assert ref_problem(root, "notrail.txt", "2") is .None
+        assert matches_lit(ref_problem(root, "notrail.txt", "3") ?? "", "notrail.txt has 2 lines, not 3")
+        assert ref_problem(root, "./a.txt", "1") is .None
+        assert matches_lit(ref_problem(root, "./a.txt", "3") ?? "", "./a.txt has 2 lines, not 3")
+        assert matches_lit(ref_problem(root, "ghost.py", "1") ?? "", "ghost.py does not exist")
+        assert matches_lit(ref_problem(root, "pkg", "1") ?? "", "pkg does not exist")
+        assert matches_lit(ref_problem(root, "pkg/sub", "1") ?? "", "pkg/sub does not exist")
+        assert ref_problem(root, "my notes.txt", "3") is .None
+        assert matches_lit(ref_problem(root, "my notes.txt", "0") ?? "", "my notes.txt has 3 lines, not 0")
+
+        assert bad_source(root, "https://example.com/a") is .None
+        assert bad_source(root, "http://a.b") is .None
+        assert bad_source(root, "https://a.b/c") is .None
+        assert bad_source(root, "https://a.b.") is .None
+        assert matches_lit(bad_source(root, "https://a.") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "http://a/b.c") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "https://example") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "ftp://a.b:1") ?? "", "ftp://a.b does not exist")
+        assert bad_source(root, "a.txt:1") is .None
+        assert matches_lit(bad_source(root, "a.txt:3") ?? "", "a.txt has 2 lines, not 3")
+        assert bad_source(root, "./a.txt:1") is .None
+        assert bad_source(root, " a.txt:1 ") is .None
+        assert bad_source(root, "my notes.txt:1-3") is .None
+        assert bad_source(root, "a.txt:2-5") is .None
+        assert matches_lit(bad_source(root, "a.txt:3-5") ?? "", "a.txt has 2 lines, not 3")
+        assert matches_lit(bad_source(root, "a.txt") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "a.txt:x") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "a.txt:1x") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, ":1") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "a.txt:1-") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "a.txt:1-2-3") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, "") ?? "", "'sourced' needs a URL or path:line")
+        assert matches_lit(bad_source(root, " https://a.b ") ?? "", "'sourced' needs a URL or path:line")
+        assert bad_source(root, "empty.txt:1") is .None
+        assert matches_lit(bad_source(root, "empty.txt:2") ?? "", "empty.txt has 1 lines, not 2")
+        assert bad_source(root, "notrail.txt:2") is .None
+        assert matches_lit(bad_source(root, "notrail.txt:3") ?? "", "notrail.txt has 2 lines, not 3")
+
+        assert bad_refs(root, "it says so in a.txt:1, see there").len() == 0
+        let r1 = bad_refs(root, "see a.txt:99 and ghost.py:3")
+        let r1_want: std.Vec<str> = ["a.txt has 2 lines, not 99", "ghost.py does not exist"]
+        assert same_list(r1, r1_want)
+        let r2 = bad_refs(root, "see pkg/ghost:1 and nodir/ghost:1 and pkg/ghost.py:1")
+        let r2_want: std.Vec<str> = ["pkg/ghost does not exist", "pkg/ghost.py does not exist"]
+        assert same_list(r2, r2_want)
+        let r3 = bad_refs(root, "in `a.txt`:2 and \"a.txt\":1 and 'a.txt':3")
+        assert same_list(r3, ["a.txt has 2 lines, not 3"])
+        let r4 = bad_refs(root, "see my notes.txt:2 and my notes.txt:5")
+        assert same_list(r4, ["my notes.txt has 3 lines, not 5"])
+        assert bad_refs(root, "see (my notes.txt:2").len() == 0
+        assert bad_refs(root, "foo(bar.py:2").len() == 0
+        let r5 = bad_refs(root, "see nope(bar.py:2")
+        assert same_list(r5, ["nope(bar.py does not exist"])
+        assert bad_refs(root, "https://a.org/x and 10.0.0.1:8080 and postgres.local:5432 at 12:30, image library/node:20, ratio 16/9:1").len() == 0
+        assert same_list(bad_refs(root, "see empty.txt:1 and empty.txt:2"), ["empty.txt has 1 lines, not 2"])
+        assert same_list(bad_refs(root, "see notrail.txt:2 and notrail.txt:3"), ["notrail.txt has 2 lines, not 3"])
+        assert bad_refs(root, "a.txt:1-5 and a.txt:1,2").len() == 0
+        assert bad_refs(root, "https://a.org/x https://b.org/y").len() == 0
+        assert bad_refs(root, "url https://a.org/a.txt:99 then a.txt:2").len() == 0
+        assert same_list(bad_refs(root, "see a.txt:0"), ["a.txt has 2 lines, not 0"])
+        assert bad_refs(root, "http://a.b/c http://d.e/f").len() == 0
+    }
+}
+
+test "claims_in validates shape and errors" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-claims-in")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let path = join_path(root, "c.json")
+        let missing = claims_in(path)
+        match missing {
+            .Err(e) => {
+                assert e.kind == .Missing
+                assert e.message == "claims is missing: ${path}"
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, "c.json", "{bad")?
+        let bad_json = claims_in(path)
+        match bad_json {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message.starts_with("claims is not valid JSON")
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, "c.json", "[]")?
+        let shape = claims_in(path)
+        match shape {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message == "${path}: needs {\"claims\": [...]}"
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, "c.json", "{\"claims\": [1]}")?
+        let shape2 = claims_in(path)
+        match shape2 {
+            .Err(e) => assert e.message == "${path}: needs {\"claims\": [...]}",
+            .Ok(_) => assert false,
+        }
+        put_text(root, "c.json", "{\"claims\": []}")?
+        let empty = claims_in(path)
+        match empty {
+            .Ok(v) => assert v.len() == 0,
+            .Err(_) => assert false,
+        }
+        put_text(root, "c.json", "{\"claims\": [{\"claim\": \"the file has 100 lines\", \"status\": \"sourced\"}]}")?
+        let one = claims_in(path)
+        match one {
+            .Ok(v) => {
+                assert v.len() == 1
+                assert bones_first.contract.as_str(bones_first.contract.field(v[0], "claim") ?? std.json.Value.Null) == .Some("the file has 100 lines")
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "all_claims gathers lead and registered task claims sorted" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-allclaims")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let empty = all_claims(root)
+        match empty {
+            .Ok(v) => assert v.len() == 0,
+            .Err(_) => assert false,
+        }
+        put_text(root, ".bones/claims.json", "{\"claims\":[{\"claim\":\"lead claim about the notes file\",\"status\":\"unverified\",\"from\":\"old\"}]}")?
+        put_text(root, ".bones/contract.json", "{\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\"},{\"id\":\"T2\"}]}]}")?
+        put_text(root, ".bones/contract.locked.json", "{\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T3\"}]}]}")?
+        put_text(root, ".bones/claims/T1.json", "{\"claims\":[{\"claim\":\"T1 found the first fact here\",\"status\":\"sourced\",\"source\":\"https://example.com/a\"}]}")?
+        put_text(root, ".bones/claims/T2.json", "{\"claims\":[{\"claim\":\"T2 found the second fact here\",\"status\":\"inference\",\"basis\":\"from T1\"}]}")?
+        put_text(root, ".bones/claims/T3.json", "{\"claims\":[{\"claim\":\"T3 found the locked task fact\",\"status\":\"unverified\"}]}")?
+        put_text(root, ".bones/claims/lead.json", "{\"claims\":[{\"claim\":\"lead directory claim about notes\",\"status\":\"unverified\"}]}")?
+        put_text(root, ".bones/claims/other.json", "{\"claims\":[{\"claim\":\"other file not registered\",\"status\":\"unverified\"}]}")?
+        put_text(root, ".bones/claims/T9.json", "{\"claims\":[{\"claim\":\"T9 not in the contract\",\"status\":\"unverified\"}]}")?
+        put_text(root, ".bones/claims/notes.txt", "ignored")?
+        let got = match all_claims(root) {
+            .Ok(v) => v,
+            .Err(_) => [],
+        }
+        let want: std.Vec<str> = [
+            "lead:lead claim about the notes file",
+            "T1:T1 found the first fact here",
+            "T2:T2 found the second fact here",
+            "T3:T3 found the locked task fact",
+            "lead:lead directory claim about notes",
+        ]
+        assert same_list(summary(got), want)
+
+        let t2 = std.test.TempDir.with_prefix("bones-ev-allclaims2")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        put_text(root2, ".bones/claims/T1.json", "{\"claims\":[{\"claim\":\"T1 unregistered when contract is missing\",\"status\":\"unverified\"}]}")?
+        put_text(root2, ".bones/claims/lead.json", "{\"claims\":[{\"claim\":\"lead directory still included\",\"status\":\"unverified\"}]}")?
+        let got2 = match all_claims(root2) {
+            .Ok(v) => v,
+            .Err(_) => [],
+        }
+        assert same_list(summary(got2), ["lead:lead directory still included"])
+
+        put_text(root2, ".bones/contract.json", "{\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\"}]}]}")?
+        put_text(root2, ".bones/claims/T1.json", "{bad")?
+        let bad_json = all_claims(root2)
+        match bad_json {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message.starts_with("claims is not valid JSON")
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root2, ".bones/claims/T1.json", "[]")?
+        let bad_shape = all_claims(root2)
+        match bad_shape {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message == "${bones_first.io.P(root2, ["claims", "T1.json"])}: needs {\"claims\": [...]}"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "claims_report handles sourced inference unverified and info" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-claimsr")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "in.txt", std.text.repeat("line\n", 100))?
+        let c = parse_value("{\"max_unverified_share\":0.2}")
+        let (none_got, none_info) = report_loaded(root, c)
+        let none_want = "${bones_first.io.P(root, ["claims.json"])}: needs {\"claims\": [...]} with at least one claim (references/contract.md)"
+        assert same_list(none_got, [none_want.clone()])
+        assert info_ok(none_info, 0, 0, [])
+        set_claims(root, "[]")?
+        let (empty_got, empty_info) = report_loaded(root, c)
+        assert same_list(empty_got, [none_want])
+        assert info_ok(empty_info, 0, 0, [])
+
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a"}]"#,
+            [], 1, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"in.txt:100"}]"#,
+            [], 1, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"everyone knows"}]"#,
+            ["claim 1 (lead: 'the file has 100 lines'): 'sourced' needs a URL or path:line"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"in.txt:900"}]"#,
+            ["claim 1 (lead: 'the file has 100 lines'): in.txt has 101 lines, not 900"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":".bones/work/T1/in.txt:1"}]"#,
+            ["claim 1 (lead: 'the file has 100 lines'): .bones/work/T1/in.txt:1 lies in a copy that will be gone: name the file as it is called in the project"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":".bones\\work\\T1\\in.txt:1"}]"#,
+            ["claim 1 (lead: 'the file has 100 lines'): .bones\\work\\T1\\in.txt:1 lies in a copy that will be gone: name the file as it is called in the project"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"a conclusion here","status":"inference"}]"#,
+            ["claim 1 (lead: 'a conclusion here'): 'inference' needs basis - what it follows from"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"a conclusion here","status":"inference","basis":"short"}]"#,
+            ["claim 1 (lead: 'a conclusion here'): 'inference' needs basis - what it follows from"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"a conclusion here","status":"inference","basis":"follows from the first claim"}]"#,
+            [], 1, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"something unknown here","status":"unverified"},{"claim":"the file has 100 lines","status":"sourced","source":"in.txt:100"},{"claim":"another sourced fact","status":"sourced","source":"https://example.com/b"},{"claim":"third sourced fact","status":"sourced","source":"https://example.com/c"},{"claim":"fourth sourced fact","status":"sourced","source":"https://example.com/d"}]"#,
+            [], 5, 0, ["something unknown here"])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"true"}]"#,
+            ["claim 1 (lead: 'the file has 100 lines'): status must be sourced, inference or unverified"], 1, 1, [])?
+        check_loaded(root, c, r#"[{"claim":"short","status":"sourced","source":"https://example.com/a"}]"#,
+            ["claim 1 (lead: 'short'): text is missing"], 1, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"short","status":"sourced","source":"nope"}]"#,
+            ["claim 1 (lead: 'short'): text is missing", "claim 1 (lead: 'short'): 'sourced' needs a URL or path:line"], 1, 1, [])?
+    }
+}
+
+test "claims_report rounds percent and direct items" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-rounds")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "in.txt", std.text.repeat("line\n", 100))?
+        let c = parse_value("{\"max_unverified_share\":0.2}")
+        let base_claim = r#"{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a"}"#
+        let bad_round_bool = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a","round":true}]"#
+        let bad_round_zero = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a","round":0}]"#
+        let bad_round_float = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a","round":1.5}]"#
+        let bad_round_str = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a","round":"2"}]"#
+        let round_want: std.Vec<str> = ["claim 1 (lead: 'the file has 100 lines'): round must be 1, 2, 3..."]
+        check_loaded(root, c, bad_round_bool, round_want, 1, 0, [])?
+        check_loaded(root, c, bad_round_zero, round_want, 1, 0, [])?
+        check_loaded(root, c, bad_round_float, round_want, 1, 0, [])?
+        check_loaded(root, c, bad_round_str, round_want, 1, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a","round":2}]"#,
+            [], 1, 0, [])?
+        let repeats = "[${base_claim},{\"claim\":\"second finding text\",\"status\":\"sourced\",\"source\":\"https://example.com/a\",\"round\":2}]"
+        let repeats_want: std.Vec<str> = ["research round 2 brought no new source: a deeper pass must look somewhere new"]
+        check_loaded(root, c, repeats, repeats_want, 2, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"the file has 100 lines","status":"sourced","source":"https://example.com/a"},{"claim":"second finding text","status":"sourced","source":"https://example.com/b","round":2}]"#,
+            [], 2, 0, [])?
+        let r23 = "[${base_claim},{\"claim\":\"second finding text\",\"status\":\"sourced\",\"source\":\"https://example.com/b\",\"round\":2},{\"claim\":\"third finding text\",\"status\":\"sourced\",\"source\":\"https://example.com/b\",\"round\":3}]"
+        let r23_want: std.Vec<str> = ["research round 3 brought no new source: a deeper pass must look somewhere new"]
+        check_loaded(root, c, r23, r23_want, 3, 0, [])?
+        let rorder = "[${base_claim},{\"claim\":\"third finding text\",\"status\":\"sourced\",\"source\":\"https://example.com/c\",\"round\":3},{\"claim\":\"second finding text\",\"status\":\"sourced\",\"source\":\"https://example.com/c\",\"round\":2}]"
+        check_loaded(root, c, rorder, r23_want, 3, 0, [])?
+        check_loaded(root, c, r#"[{"claim":"second finding text","status":"sourced","source":"https://example.com/b","round":2}]"#,
+            [], 1, 0, [])?
+        let mixed = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"in.txt:900"},{"claim":"short","status":"inference","basis":""},{"claim":"something unknown here","status":"unverified"},{"claim":"bad status claim","status":"weird"}]"#
+        let mixed_want: std.Vec<str> = [
+            "claim 1 (lead: 'the file has 100 lines'): in.txt has 101 lines, not 900",
+            "claim 2 (lead: 'short'): text is missing",
+            "claim 2 (lead: 'short'): 'inference' needs basis - what it follows from",
+            "claim 4 (lead: 'bad status claim'): status must be sourced, inference or unverified",
+            "25% of claims are unverified (limit 20%): find sources or cut them",
+        ]
+        check_loaded(root, c, mixed, mixed_want, 4, 3, ["something unknown here"])?
+        put_text(root, ".bones/claims.json", "{\"claims\":[{\"claim\":\"the file has 100 lines\",\"status\":\"sourced\",\"source\":\"nope\",\"from\":\"old\"}]}")?
+        let (from_got, from_info) = report_loaded(root, c)
+        let from_want: std.Vec<str> = ["claim 1 (lead: 'the file has 100 lines'): 'sourced' needs a URL or path:line"]
+        assert same_list(from_got, from_want)
+        assert info_ok(from_info, 1, 1, [])
+        let long_claim = std.text.repeat("A", 70)
+        let cut = std.text.repeat("A", 60)
+        let long_arr = "[{\"claim\":\"${long_claim}\",\"status\":\"sourced\",\"source\":\"nope\"}]"
+        let long_want: std.Vec<str> = ["claim 1 (lead: '${cut}'): 'sourced' needs a URL or path:line"]
+        check_loaded(root, c, long_arr, long_want, 1, 1, [])?
+        let direct_items = match bones_first.contract.list_items(parse_value(r#"[{"claim":"the file has 100 lines","status":"sourced","source":"nope"}]"#)) {
+            .Some(items) => items,
+            .None => [],
+        }
+        let direct_res = claims_report(root, c, .Some(direct_items), .None)
+        match direct_res {
+            .Ok(pair) => {
+                assert same_list(pair.0, ["claim 1: 'sourced' needs a URL or path:line"])
+                assert info_ok(pair.1, 1, 1, [])
+            },
+            .Err(_) => assert false,
+        }
+        set_claims(root, mixed_claims_json(5, 1))?
+        let (p15, i15) = report_loaded(root, c)
+        assert p15.len() == 0 && info_ok(i15, 5, 0, ["unverified claim number 0"])
+        set_claims(root, mixed_claims_json(4, 1))?
+        let (p14, i14) = report_loaded(root, c)
+        assert same_list(p14, ["25% of claims are unverified (limit 20%): find sources or cut them"])
+        assert info_ok(i14, 4, 0, ["unverified claim number 0"])
+        set_claims(root, mixed_claims_json(3, 1))?
+        let (p13, i13) = report_loaded(root, c)
+        assert same_list(p13, ["33% of claims are unverified (limit 20%): find sources or cut them"])
+        assert info_ok(i13, 3, 0, ["unverified claim number 0"])
+        let c10 = parse_value("{\"max_unverified_share\":0.1}")
+        set_claims(root, mixed_claims_json(8, 1))?
+        let (p18, i18) = report_loaded(root, c10)
+        assert same_list(p18, ["12% of claims are unverified (limit 10%): find sources or cut them"])
+        assert info_ok(i18, 8, 0, ["unverified claim number 0"])
+        set_claims(root, mixed_claims_json(8, 3))?
+        let (p38, i38) = report_loaded(root, c)
+        assert same_list(p38, ["38% of claims are unverified (limit 20%): find sources or cut them"])
+        assert info_ok(i38, 8, 0, ["unverified claim number 0", "unverified claim number 1", "unverified claim number 2"])
+        set_claims(root, mixed_claims_json(1, 0))?
+        let (p10, i10) = report_loaded(root, c)
+        assert p10.len() == 0 && info_ok(i10, 1, 0, [])
+        let c1 = parse_value("{\"max_unverified_share\":1}")
+        set_claims(root, mixed_claims_json(1, 1))?
+        let (p11, i11) = report_loaded(root, c1)
+        assert p11.len() == 0 && info_ok(i11, 1, 0, ["unverified claim number 0"])
+    }
+}
+
+test "claims_report also copy root semantics" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-also")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "root.txt", "x\ny\n")?
+        put_text(root, "badline.txt", "x\ny\n")?
+        put_text(root, "copy/copy.txt", "x\n")?
+        put_text(root, "copy/badline.txt", "x\ny\n")?
+        let copy_root = join_path(root, "copy")
+        let c = parse_value("{\"max_unverified_share\":0.2}")
+        let mk = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"copy.txt:1"}]"#
+        let only_copy = claims_items_from_array(root, mk)?
+        let res1 = claims_report(root, c, .Some(only_copy), .Some(copy_root.clone()))
+        match res1 {
+            .Ok(pair) => assert pair.0.len() == 0,
+            .Err(_) => assert false,
+        }
+        let mk2 = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"root.txt:1"}]"#
+        let only_root = claims_items_from_array(root, mk2)?
+        let res2 = claims_report(root, c, .Some(only_root), .Some(copy_root.clone()))
+        match res2 {
+            .Ok(pair) => assert pair.0.len() == 0,
+            .Err(_) => assert false,
+        }
+        let mk3 = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"neither.txt:1"}]"#
+        let neither = claims_items_from_array(root, mk3)?
+        let res3 = claims_report(root, c, .Some(neither), .Some(copy_root.clone()))
+        match res3 {
+            .Ok(pair) => assert same_list(pair.0, ["claim 1: neither.txt does not exist"]),
+            .Err(_) => assert false,
+        }
+        let mk4 = r#"[{"claim":"the file has 100 lines","status":"sourced","source":"badline.txt:5"}]"#
+        let badline = claims_items_from_array(root, mk4)?
+        let res4 = claims_report(root, c, .Some(badline), .Some(copy_root))
+        match res4 {
+            .Ok(pair) => assert same_list(pair.0, ["claim 1: badline.txt has 3 lines, not 5"]),
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "coverage_report validates logs hashes ranges and notes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-cov")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "in.txt", numbered_lines())?
+        let c_none = parse_value("{\"read_fully\":[]}")
+        assert coverage_ok(root, c_none).len() == 0
+        let c = parse_value("{\"read_fully\":[\"in.txt\"]}")
+        let cov_path = bones_first.io.P(root, ["coverage.json"])
+        let missing = coverage_report(root, c)
+        match missing {
+            .Err(e) => {
+                assert e.kind == .Missing
+                assert e.message == "reading log is missing: ${cov_path}"
+            },
+            .Ok(_) => assert false,
+        }
+        set_coverage(root, "{bad")?
+        let bad_json = coverage_report(root, c)
+        match bad_json {
+            .Err(e) => {
+                assert e.kind == .BadJson
+                assert e.message.starts_with("reading log is not valid JSON")
+            },
+            .Ok(_) => assert false,
+        }
+        let h = "b4c395cc55a76980"
+        set_coverage(root, "[]")?
+        assert same_list(coverage_ok(root, c), ["in.txt: no reading log"])
+        set_coverage(root, "{}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: no reading log"])
+        set_coverage(root, "{\"in.txt\":\"x\"}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: no reading log"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":\"x\"}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: no reading log"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\"}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: no reading log"])
+        let a_note = "numbered lines, first part"
+        let b_note = "numbered lines, second part"
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"},{\"lines\":\"61-100\",\"note\":\"${b_note}\"}]}}")?
+        assert coverage_ok(root, c).len() == 0
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"x\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"},{\"lines\":\"61-100\",\"note\":\"${b_note}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: changed since it was read (hash now ${h}) - read it again"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: 40 lines not read, first at line 61"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-100\",\"note\":\"${a_note}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 1-100: a part covers at most 80 lines"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[1,{\"lines\":\"1-60\",\"note\":\"${a_note}\"},{\"lines\":\"61-100\",\"note\":\"${b_note}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: every part needs lines such as \"1-40\""])
+        let longnote = "long enough note text here"
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"x\",\"note\":\"${longnote}\"},{\"lines\":\"1-2-3\",\"note\":\"${longnote}\"},{\"lines\":\"1-\",\"note\":\"${longnote}\"}]}}")?
+        let bad_lines_want: std.Vec<str> = [
+            "in.txt: every part needs lines such as \"1-40\"",
+            "in.txt: every part needs lines such as \"1-40\"",
+            "in.txt: every part needs lines such as \"1-40\"",
+            "in.txt: 100 lines not read, first at line 1",
+        ]
+        assert same_list(coverage_ok(root, c), bad_lines_want)
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"note\":\"${longnote}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: every part needs lines such as \"1-40\"", "in.txt: 100 lines not read, first at line 1"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":null,\"note\":\"${longnote}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: every part needs lines such as \"1-40\"", "in.txt: 100 lines not read, first at line 1"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":5,\"note\":\"read line five only\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: 99 lines not read, first at line 1"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"0-2\",\"note\":\"${longnote}\"},{\"lines\":\"5-3\",\"note\":\"${longnote}\"},{\"lines\":\"101-102\",\"note\":\"${longnote}\"}]}}")?
+        let outside_want: std.Vec<str> = [
+            "in.txt 0-2: outside the file (1-101)",
+            "in.txt 5-3: outside the file (1-101)",
+            "in.txt 101-102: outside the file (1-101)",
+            "in.txt: 100 lines not read, first at line 1",
+        ]
+        assert same_list(coverage_ok(root, c), outside_want)
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-81\",\"note\":\"${longnote}\"},{\"lines\":\"82-100\",\"note\":\"another long enough note here\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 1-81: a part covers at most 80 lines"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"short\"},{\"lines\":\"61-100\",\"note\":\"   short   \"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 1-60: note what these lines say", "in.txt 61-100: note what these lines say"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"},{\"lines\":\"61-100\",\"note\":\"${a_note}\"},{\"lines\":\"1-2\",\"note\":\"  NUMBERED LINES, FIRST PART  \"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 61-100: same note as 1-60", "in.txt 1-2: same note as 61-100"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"},{\"lines\":\"70-100\",\"note\":\"numbered lines, last part\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt: 9 lines not read, first at line 61"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"001-060\",\"note\":\"short\"},{\"lines\":\"61-100\",\"note\":\"${b_note}\"}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 1-60: note what these lines say"])
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\"},{\"lines\":\"61-100\",\"note\":null}]}}")?
+        assert same_list(coverage_ok(root, c), ["in.txt 1-60: note what these lines say", "in.txt 61-100: note what these lines say"])
+    }
+}
+
+test "coverage_report handles blanks multi files crlf and missing files" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-cov2")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "in.txt", numbered_lines())?
+        put_text(root, "blanks.txt", "a\n\n \nb\n")?
+        put_text(root, "two.txt", "hello\nworld\n")?
+        put_text(root, "crlf.txt", "aa\r\nbb\r\n")?
+        put_text(root, "adir/keep.txt", "k\n")?
+        let h = "b4c395cc55a76980"
+        let full_blanks = join_path(root, "blanks.txt")
+        let hb = bones_first.io.file_hash(full_blanks)?
+        let c_blanks = parse_value("{\"read_fully\":[\"blanks.txt\"]}")
+        set_coverage(root, "{\"blanks.txt\":{\"hash\":\"${hb}\",\"parts\":[{\"lines\":\"1-4\",\"note\":\"numbered lines, first part\"}]}}")?
+        assert coverage_ok(root, c_blanks).len() == 0
+        set_coverage(root, "{\"blanks.txt\":{\"hash\":\"${hb}\",\"parts\":[{\"lines\":\"1-1\",\"note\":\"numbered lines, first part\"}]}}")?
+        assert same_list(coverage_ok(root, c_blanks), ["blanks.txt: 1 lines not read, first at line 4"])
+        let full_two = join_path(root, "two.txt")
+        let h2 = bones_first.io.file_hash(full_two)?
+        let c_multi = parse_value("{\"read_fully\":[\"in.txt\",\"missing.txt\",\"adir\",\"two.txt\"]}")
+        let a_note = "numbered lines, first part"
+        set_coverage(root, "{\"in.txt\":{\"hash\":\"${h}\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"${a_note}\"}]},\"two.txt\":{\"hash\":\"${h2}\",\"parts\":[{\"lines\":\"1-2\",\"note\":\"both lines are covered\"}]}}")?
+        let multi_want: std.Vec<str> = [
+            "in.txt: 40 lines not read, first at line 61",
+            "missing.txt: file not found",
+            "adir: file not found",
+        ]
+        assert same_list(coverage_ok(root, c_multi), multi_want)
+        let c_crlf = parse_value("{\"read_fully\":[\"crlf.txt\"]}")
+        set_coverage(root, "{\"crlf.txt\":{\"hash\":\"329d670e59ead154\",\"parts\":[{\"lines\":\"1-2\",\"note\":\"both lines are covered\"}]}}")?
+        assert coverage_ok(root, c_crlf).len() == 0
+    }
+}
+
+test "contract file on disk feeds size and coverage validation" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-contract")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "src/a.py", std.text.repeat("x", 400))?
+        put_text(root, "in.txt", numbered_lines())?
+        let contract_json = "{\"size\":\"standard\",\"context_limit\":2200,\"read_fully\":[\"in.txt\"],\"layers\":[{\"id\":\"L2\",\"tasks\":[{\"id\":\"T1\",\"reads\":[\"src/a.py\"],\"writes\":[\"src/a.py\"]}]}]}"
+        put_text(root, ".bones/contract.json", contract_json)?
+        let c = bones_first.io.read_json(bones_first.io.P(root, ["contract.json"]), "contract")?
+        let size_want: std.Vec<str> = ["T1: about 2,250 tokens for one agent, the limit is 2,200: name the files it really needs instead of whole folders, cut it, or set own_lead (its agent then splits it again)"]
+        assert same_list(size_problems_with_limit(root, c, 100000), size_want)
+        match coverage_report(root, c) {
+            .Err(e) => {
+                assert e.kind == .Missing
+                assert e.message == "reading log is missing: ${bones_first.io.P(root, ["coverage.json"])}"
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root, ".bones/coverage.json", "{\"in.txt\":{\"hash\":\"b4c395cc55a76980\",\"parts\":[{\"lines\":\"1-60\",\"note\":\"numbered lines, first part\"},{\"lines\":\"61-100\",\"note\":\"numbered lines, second part\"}]}}")?
+        assert coverage_ok(root, c).len() == 0
+    }
+}
+
+test "current_user_limit reads BONES_ROLES or falls back" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-ev-roles")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        provide { std.sys.Env.Test } {
+            assert current_user_limit() == 100000
+            let roles_path = join_path(root, "roles.json")
+            put_text(root, "roles.json", "{\"context\":50000}")?
+            std.sys.Env.Test.set("BONES_ROLES", roles_path)
+            assert current_user_limit() == 50000
+            put_text(root, "roles.json", "{\"context\":0}")?
+            assert current_user_limit() == 100000
+            put_text(root, "roles.json", "{}")?
+            assert current_user_limit() == 100000
+            put_text(root, "roles.json", "{bad")?
+            assert current_user_limit() == 100000
+            std.sys.Env.Test.set("BONES_ROLES", join_path(root, "missing.json"))
+            assert current_user_limit() == 100000
+        }
+    }
+}

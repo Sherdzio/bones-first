@@ -1,0 +1,764 @@
+﻿namespace bones_first.cli
+
+priv fn ok(args: [str]) -> ParsedCommand {
+    match parse(args) {
+        .Ok(p) => p,
+        .Err(e) => {
+            assert false
+            ParsedCommand { root: .None, invocation: Invocation.Version }
+        }
+    }
+}
+
+priv fn bad(args: [str]) -> ParseError {
+    match parse(args) {
+        .Err(e) => e,
+        .Ok(p) => {
+            assert false
+            ParseError { exit_code: 0, program: "", message: "", usage: "", diagnostic: "" }
+        }
+    }
+}
+
+priv fn expect_error(args: [str], program: str, message: str) {
+    let e = bad(args)
+    assert e.exit_code == 2
+    assert e.program == program
+    assert e.message == message
+    let want = e.usage.clone()
+    want.push(e.program.clone())
+    want.push(": error: ")
+    want.push(e.message.clone())
+    want.push("\n")
+    assert e.diagnostic == want
+    assert e.usage.starts_with("usage: bones")
+}
+
+priv fn same_strs(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_sets(a: [Vec<str>], b: [Vec<str>]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if !same_strs(a[i], b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn empty_str_vec(o: Option<Vec<str>>) -> bool {
+    match o {
+        .Some(v) => v.is_empty(),
+        .None => false,
+    }
+}
+
+priv fn empty_vecs(o: Option<Vec<Vec<str>>>) -> bool {
+    match o {
+        .Some(v) => v.is_empty(),
+        .None => false,
+    }
+}
+
+priv fn first_set_count(p: ParsedCommand) -> u64 {
+    match p.set_values() {
+        .Some(v) => v.len(),
+        .None => 0,
+    }
+}
+
+test "top-level help version and command names" {
+    assert VERSION == "2.2.1"
+    assert version_text() == "2.2.1\n"
+    let top = help_text()
+    assert top.starts_with("usage: bones [-h] [--root ROOT] [--version]\n")
+    assert top.contains("bones-first: the big picture first, details later, proof always.")
+    assert top.contains("hook-stop           for agent stop hooks")
+    let names = command_names()
+    assert names.len() == 32
+    for n in names {
+        assert top.contains("    ${n}")
+        match command_from_name(n) {
+            .Some(c) => assert Command.name(c) == n,
+            .None => assert false,
+        }
+        let h = help_for_name(n) ?? ""
+        assert h.starts_with("usage: bones ${n} ")
+        assert h.contains("options:")
+        assert h.contains("-h, --help")
+    }
+    assert command_from_name("INIT") is .None
+    assert command_from_name("claim") is .None
+    assert help_for_name("bogus") is .None
+
+    let pv = ok(["--version"])
+    assert pv.is_version()
+    assert !pv.is_help()
+    assert pv.command_name() == "version"
+    assert pv.command_kind() is .None
+    assert (pv.output_text() ?? "") == "2.2.1\n"
+    assert pv.root == .None
+
+    let ph = ok(["-h"])
+    assert ph.is_help()
+    assert ph.command_name() == "help"
+    assert ph.help_target() is .None
+    assert (ph.output_text() ?? "") == top
+    assert (ok(["--help"]).output_text() ?? "") == top
+    assert (ok(["--h"]).output_text() ?? "") == top
+    assert (ok(["--he"]).output_text() ?? "") == top
+    assert (ok(["-hx"]).output_text() ?? "") == top
+    assert (ok(["-hh"]).output_text() ?? "") == top
+    assert ok(["--help", "status"]).help_target() is .None
+    assert ok(["--bogus", "--help"]).help_target() is .None
+    assert ok(["--version", "status"]).is_version()
+    assert ok(["--bogus", "--version"]).is_version()
+    assert ok(["--root", "r", "--version"]).is_version()
+    assert ok(["-h", "status"]).help_target() is .None
+    expect_error(["--", "--help"], "bones", "argument cmd: invalid choice: '--' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+
+    let subh = ok(["status", "-h"])
+    assert subh.is_help()
+    assert subh.help_target() is .Some(.Status)
+    assert subh.command_name() == "help"
+    assert (subh.output_text() ?? "") == help_for(.Status)
+    let bh = ok(["brief", "--help"])
+    assert bh.help_target() is .Some(.Brief)
+    assert ok(["init", "-h", "--kind", "x"]).help_target() is .Some(.Init)
+    assert ok(["status", "--wat", "-h"]).help_target() is .Some(.Status)
+    assert ok(["note", "--help"]).help_target() is .Some(.Note)
+    assert ok(["note", "x", "--help"]).help_target() is .Some(.Note)
+    assert ok(["run", "-h"]).help_target() is .Some(.Run)
+    assert ok(["run", "-hfoo"]).help_target() is .Some(.Run)
+    assert ok(["run", "--help", "echo"]).help_target() is .Some(.Run)
+    assert ok(["--root", "r", "status", "-h"]).root == .Some("r")
+    assert ok(["--root", "r", "status", "-h"]).help_target() is .Some(.Status)
+
+    assert help_for(.Status) == "usage: bones status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n"
+    assert help_for(.Run) == "usage: bones run [-h] [--timeout TIMEOUT] ...\n\npositional arguments:\n  command\n\noptions:\n  -h, --help         show this help message and exit\n  --timeout TIMEOUT\n"
+    assert help_for(.Check) == "usage: bones check [-h] [--dry]\n\noptions:\n  -h, --help  show this help message and exit\n  --dry\n"
+}
+
+test "all commands minimal parse and defaults" {
+    let p = ok(["status"])
+    assert p.command_name() == "status"
+    assert p.command_kind() is .Some(.Status)
+    assert p.root == .None
+    assert p.output_text() is .None
+    assert ok(["tasks"]).command_name() == "tasks"
+    assert ok(["lock"]).command_name() == "lock"
+    assert ok(["finish"]).command_name() == "finish"
+    assert ok(["report"]).command_name() == "report"
+    assert ok(["hook-stop"]).command_name() == "hook-stop"
+
+    let i = ok(["init"])
+    assert i.command_name() == "init"
+    assert i.goal() is .None
+    assert i.request() is .None
+    assert i.request_file() is .None
+    assert (i.kind() ?? "") == "general"
+    assert (i.size() ?? "") == "standard"
+    assert (i.worker() ?? "") == "worker"
+
+    let b = ok(["brief", "critic"])
+    assert (b.role() ?? "") == "critic"
+    assert b.id() is .None
+    assert b.layer() is .None
+    assert b.only() is .None
+    let bt = ok(["brief", "task"])
+    assert (bt.role() ?? "") == "task"
+    assert bt.id() is .None
+
+    let r = ok(["roles"])
+    assert r.set_values() is .None
+    assert r.context() is .None
+    assert r.skip() is .None
+    assert (r.quote() ?? "") == ""
+    assert r.test_flag() is .Some(false)
+    assert r.timeout() is .Some(180)
+
+    let a = ok(["ask", "critic"])
+    assert (a.role() ?? "") == "critic"
+    assert a.layer() is .None
+    assert a.only() is .None
+    assert a.say() is .None
+    assert a.timeout() is .Some(3600)
+
+    let t = ok(["task", "start"])
+    assert (t.do() ?? "") == "start"
+    assert same_strs(t.ids() ?? [], [])
+    assert (t.why() ?? "") == ""
+    assert (t.kept() ?? "") == ""
+    assert (t.note() ?? "") == ""
+
+    assert ok(["spawn"]).timeout() is .Some(3600)
+
+    let tl = ok(["tell", "lead", "question", "hello"])
+    assert (tl.sender() ?? "") == "lead"
+    assert (tl.message_type() ?? "") == "question"
+    assert (tl.text() ?? "") == "hello"
+    assert tl.to() is .None
+
+    let ib = ok(["inbox", "T1"])
+    assert (ib.who() ?? "") == "T1"
+    assert ib.wait() is .Some(0)
+
+    assert ok(["wait"]).seconds() is .Some(100)
+
+    let rp = ok(["reply", "1", "T1", "text"])
+    assert (rp.reply_n() ?? "") == "1"
+    assert (rp.who() ?? "") == "T1"
+    assert (rp.text() ?? "") == "text"
+
+    let cr = ok(["critic", "review.json"])
+    assert (cr.file() ?? "") == "review.json"
+    assert (ok(["verdict", "verdict.json"]).file() ?? "") == "verdict.json"
+    assert (ok(["diagnose", "diag.json"]).file() ?? "") == "diag.json"
+
+    assert (ok(["amend", "--reason", "why"]).reason() ?? "") == "why"
+    assert ok(["check"]).dry() is .Some(false)
+
+    let rn = ok(["run"])
+    assert rn.timeout() is .Some(900)
+    assert same_strs(rn.command() ?? [], [])
+
+    let out = ok(["out", "3"])
+    assert out.out_n() is .Some(3)
+    assert out.grep() is .None
+    assert out.lines() is .None
+
+    let re = ok(["reopen", "L1", "--why", "wrong"])
+    assert (re.layer() ?? "") == "L1"
+    assert (re.why() ?? "") == "wrong"
+
+    let dec = ok(["decide", "--choice", "retry", "--quote", "try"])
+    assert (dec.choice() ?? "") == "retry"
+    assert (dec.quote() ?? "") == "try"
+
+    assert (ok(["note", "remember this"]).text() ?? "") == "remember this"
+    assert (ok(["alone", "--why", "no reviewer"]).why() ?? "") == "no reviewer"
+    assert (ok(["pause", "--waiting-for", "the user"]).waiting_for() ?? "") == "the user"
+
+    let cl = ok(["claims"])
+    assert (cl.who() ?? "") == "lead"
+    assert cl.add() is .None
+    assert ok(["cover"]).hashes() is .Some(false)
+    assert ok(["gate"]).rerun() is .Some(false)
+    assert ok(["archive"]).unfinished() is .Some(false)
+}
+
+test "every option of every command" {
+    let i = ok(["init", "--goal", "g", "--request", "r", "--request-file", "f.txt", "--kind", "code", "--worker", "me"])
+    assert (i.goal() ?? "") == "g"
+    assert (i.request() ?? "") == "r"
+    assert (i.request_file() ?? "") == "f.txt"
+    assert (i.kind() ?? "") == "code"
+    assert (i.size() ?? "") == "standard"
+    assert (i.worker() ?? "") == "me"
+
+    let b = ok(["brief", "task", "T1", "--layer", "L2", "--only", "L2.1,L2.2"])
+    assert (b.role() ?? "") == "task"
+    assert (b.id() ?? "") == "T1"
+    assert (b.layer() ?? "") == "L2"
+    assert (b.only() ?? "") == "L2.1,L2.2"
+
+    let r = ok(["roles", "--set", "critic", "thinker", "--set", "worker", "writer", "run me", "--context", "300000", "--skip", "fashion", "football", "--quote", "holds a million", "--test", "--timeout", "9"])
+    let sets = r.set_values() ?? []
+    assert sets.len() == 2
+    assert same_strs(sets[0], ["critic", "thinker"])
+    assert same_strs(sets[1], ["worker", "writer", "run me"])
+    assert r.context() is .Some(300000)
+    assert same_strs(r.skip() ?? [], ["fashion", "football"])
+    assert (r.quote() ?? "") == "holds a million"
+    assert r.test_flag() is .Some(true)
+    assert r.timeout() is .Some(9)
+
+    let a = ok(["ask", "verifier", "--layer", "L2", "--only", "L2.1", "--say", "check the guide", "--timeout", "42"])
+    assert (a.role() ?? "") == "verifier"
+    assert (a.layer() ?? "") == "L2"
+    assert (a.only() ?? "") == "L2.1"
+    assert (a.say() ?? "") == "check the guide"
+    assert a.timeout() is .Some(42)
+
+    let t = ok(["task", "allow", "T1", "parts/core.py", "--why", "needs the file", "--kept", "kept note", "--note", "handed over"])
+    assert (t.do() ?? "") == "allow"
+    assert same_strs(t.ids() ?? [], ["T1", "parts/core.py"])
+    assert (t.why() ?? "") == "needs the file"
+    assert (t.kept() ?? "") == "kept note"
+    assert (t.note() ?? "") == "handed over"
+
+    assert ok(["spawn", "--timeout", "77"]).timeout() is .Some(77)
+
+    let tl = ok(["tell", "T1", "blocked", "need an answer", "--to", "T2,T3,lead"])
+    assert (tl.sender() ?? "") == "T1"
+    assert (tl.message_type() ?? "") == "blocked"
+    assert (tl.text() ?? "") == "need an answer"
+    assert (tl.to() ?? "") == "T2,T3,lead"
+
+    let ib = ok(["inbox", "T1", "--wait", "30"])
+    assert (ib.who() ?? "") == "T1"
+    assert ib.wait() is .Some(30)
+
+    assert ok(["wait", "--seconds", "0"]).seconds() is .Some(0)
+
+    let rp = ok(["reply", "1,2,5", "T2", "my part never gets a list"])
+    assert (rp.reply_n() ?? "") == "1,2,5"
+    assert (rp.who() ?? "") == "T2"
+    assert (rp.text() ?? "") == "my part never gets a list"
+
+    assert (ok(["critic", "c.json"]).file() ?? "") == "c.json"
+    assert (ok(["verdict", "v.json"]).file() ?? "") == "v.json"
+    assert (ok(["diagnose", "d.json"]).file() ?? "") == "d.json"
+
+    assert (ok(["amend", "--reason", "goal posts moved"]).reason() ?? "") == "goal posts moved"
+
+    let ck = ok(["check", "--dry"])
+    assert ck.dry() is .Some(true)
+
+    let rn = ok(["run", "--timeout", "5", "echo", "--flag", "x"])
+    assert rn.timeout() is .Some(5)
+    assert same_strs(rn.command() ?? [], ["echo", "--flag", "x"])
+
+    let o = ok(["out", "3", "--grep", "row 4321 ", "--lines", "1-40"])
+    assert o.out_n() is .Some(3)
+    assert (o.grep() ?? "") == "row 4321 "
+    assert (o.lines() ?? "") == "1-40"
+
+    let re = ok(["reopen", "L2", "--why", "the guide needs another sentence"])
+    assert (re.layer() ?? "") == "L2"
+    assert (re.why() ?? "") == "the guide needs another sentence"
+
+    let dec = ok(["decide", "--choice", "accept", "--quote", "tak, zostaw to"])
+    assert (dec.choice() ?? "") == "accept"
+    assert (dec.quote() ?? "") == "tak, zostaw to"
+
+    assert (ok(["note", "--", "-x"]).text() ?? "") == "-x"
+    assert (ok(["alone", "--why", "the worker has no subagents"]).why() ?? "") == "the worker has no subagents"
+    assert (ok(["pause", "--waiting-for", "a reviewer from the user"]).waiting_for() ?? "") == "a reviewer from the user"
+
+    let cl = ok(["claims", "--from", "T1", "--add", "claims.json"])
+    assert (cl.who() ?? "") == "T1"
+    assert (cl.add() ?? "") == "claims.json"
+    assert ok(["cover", "--hashes"]).hashes() is .Some(true)
+    assert ok(["gate", "--rerun"]).rerun() is .Some(true)
+    assert ok(["archive", "--unfinished"]).unfinished() is .Some(true)
+}
+
+test "choices values and repeated stores" {
+    assert (ok(["init", "--kind", "research"]).kind() ?? "") == "research"
+    assert (ok(["init", "--kind", "code", "--kind", "research"]).kind() ?? "") == "research"
+    assert (ok(["init", "--worker=w"]).size() ?? "") == "standard"
+    assert (ok(["init", "--worker=w"]).worker() ?? "") == "w"
+    assert (ok(["ask", "worker"]).role() ?? "") == "worker"
+    assert (ok(["ask", "diagnose"]).role() ?? "") == "diagnose"
+    assert (ok(["brief", "verifier"]).role() ?? "") == "verifier"
+    assert (ok(["task", "again", "T1"]).do() ?? "") == "again"
+    assert (ok(["task", "done", "T1"]).do() ?? "") == "done"
+    assert (ok(["task", "sync", "T1"]).do() ?? "") == "sync"
+    assert (ok(["task", "handover", "T1"]).do() ?? "") == "handover"
+    for k in ["assumption", "change", "question", "blocked"] {
+        let p = ok(["tell", "T1", k.clone(), "msg"])
+        assert (p.message_type() ?? "") == k
+    }
+    assert (ok(["decide", "--choice", "stop", "--quote", "q"]).choice() ?? "") == "stop"
+    assert (ok(["claims", "--from", "T1"]).who() ?? "") == "T1"
+    assert (ok(["claims", "--from", "T1", "--from", "T2"]).who() ?? "") == "T2"
+    assert (ok(["claims", "--add", "a.json", "--add", "b.json"]).add() ?? "") == "b.json"
+    assert ok(["check", "--dry", "--dry"]).dry() is .Some(true)
+    assert ok(["gate", "--rerun", "--rerun"]).rerun() is .Some(true)
+    assert ok(["cover", "--hashes", "--hashes"]).hashes() is .Some(true)
+    assert (ok(["amend", "--reason", "a", "--reason", "b"]).reason() ?? "") == "b"
+    assert (ok(["reopen", "L1", "--why", "a", "--why", "b"]).why() ?? "") == "b"
+    assert (ok(["decide", "--choice", "retry", "--choice", "accept", "--quote", "a", "--quote", "b"]).quote() ?? "") == "b"
+    assert ok(["roles", "--timeout", "5", "--timeout", "6"]).timeout() is .Some(6)
+    assert ok(["roles", "--context", "10", "--context=20"]).context() is .Some(20)
+    assert (ok(["init", "--request-file", "a", "--request-file", "b"]).request_file() ?? "") == "b"
+
+    let r1 = ok(["roles", "--set", "critic"])
+    assert same_sets(r1.set_values() ?? [], [["critic"]])
+    assert first_set_count(ok(["roles", "--set", "a", "b", "c", "d"])) == 1
+    let r2 = ok(["roles", "--set", "a", "b", "--set", "c", "--timeout", "5"])
+    assert same_sets(r2.set_values() ?? [], [["a", "b"], ["c"]])
+    assert r2.timeout() is .Some(5)
+    let r3 = ok(["roles", "--set=critic"])
+    assert same_sets(r3.set_values() ?? [], [["critic"]])
+    let s1 = ok(["roles", "--skip"])
+    assert empty_str_vec(s1.skip())
+    let s2 = ok(["roles", "--skip", "a", "b"])
+    assert same_strs(s2.skip() ?? [], ["a", "b"])
+    let s3 = ok(["roles", "--skip", "a", "--skip", "b"])
+    assert same_strs(s3.skip() ?? [], ["b"])
+    let s4 = ok(["roles", "--skip", "a", "b", "--skip"])
+    assert empty_str_vec(s4.skip())
+    let s5 = ok(["roles", "--skip", "--quote", "q", "--test"])
+    assert empty_str_vec(s5.skip())
+    assert (s5.quote() ?? "") == "q"
+    assert s5.test_flag() is .Some(true)
+    let s6 = ok(["roles", "--skip=--x"])
+    assert same_strs(s6.skip() ?? [], ["--x"])
+    let s7 = ok(["roles", "--set", "a", "-5"])
+    assert same_sets(s7.set_values() ?? [], [["a", "-5"]])
+
+    assert (ok(["init", "--goal=-x", "--kind=code"]).goal() ?? "") == "-x"
+    assert (ok(["init", "--goal=g=h", "--goal", "="]).goal() ?? "") == "="
+    assert (ok(["init", "--kind", "code", "--request=x=y"]).request() ?? "") == "x=y"
+    assert (ok(["out", "3", "--grep=-x"]).grep() ?? "") == "-x"
+    assert (ok(["out", "3", "--lines=-1"]).lines() ?? "") == "-1"
+    assert (ok(["amend", "--reason="]).reason() ?? "") == ""
+    assert (ok(["claims", "--add=-f"]).add() ?? "") == "-f"
+    assert (ok(["task", "start", "--why=-x"]).why() ?? "") == "-x"
+    assert (ok(["brief", "--layer=-x", "critic"]).layer() ?? "") == "-x"
+    assert (ok(["init", "--goal", "-5"]).goal() ?? "") == "-5"
+    assert (ok(["init", "--goal", "-3.5"]).goal() ?? "") == "-3.5"
+    assert (ok(["init", "--goal", "-x y"]).goal() ?? "") == "-x y"
+    assert (ok(["init", "--goal", "-"]).goal() ?? "") == "-"
+    assert (ok(["init", "--goal", " -x"]).goal() ?? "") == " -x"
+    assert ok(["init", "--goal", ""]).goal() is .Some("")
+    assert ok(["note", ""]).text() is .Some("")
+
+    assert ok(["roles", "--timeout", "+5"]).timeout() is .Some(5)
+    assert ok(["roles", "--timeout", " 5"]).timeout() is .Some(5)
+    assert ok(["roles", "--timeout", "5_0"]).timeout() is .Some(50)
+    assert ok(["roles", "--timeout", "-5"]).timeout() is .Some(-5)
+    assert ok(["roles", "--timeout=-5"]).timeout() is .Some(-5)
+    assert ok(["roles", "--context=1_0"]).context() is .Some(10)
+    assert ok(["roles", "--context", "+0"]).context() is .Some(0)
+    assert ok(["out", " 3"]).out_n() is .Some(3)
+    assert ok(["out", "+3"]).out_n() is .Some(3)
+    assert ok(["out", "03"]).out_n() is .Some(3)
+    assert ok(["out", "1_0"]).out_n() is .Some(10)
+    assert ok(["out", "-3"]).out_n() is .Some(-3)
+    assert ok(["out", "--", "3"]).out_n() is .Some(3)
+    assert ok(["inbox", "--wait", "-1", "T1"]).wait() is .Some(-1)
+    assert ok(["inbox", "--wait=-1", "T1"]).wait() is .Some(-1)
+    assert (ok(["out", "3", "--lines", "-1"]).lines() ?? "") == "-1"
+}
+
+test "abbreviations and option ordering" {
+    assert ok(["--ro", "r", "status"]).root == .Some("r")
+    assert ok(["--root=r", "status"]).root == .Some("r")
+    assert ok(["--root=", "status"]).root is .Some("")
+    assert ok(["--root=-x", "status"]).root == .Some("-x")
+    assert ok(["--root", "-5", "status"]).root == .Some("-5")
+    assert ok(["--root", "-x y", "status"]).root == .Some("-x y")
+    assert ok(["--root", "", "status"]).root is .Some("")
+    assert (ok(["init", "--k", "code"]).kind() ?? "") == "code"
+    assert (ok(["init", "--request-f", "f"]).request_file() ?? "") == "f"
+    assert first_set_count(ok(["roles", "--se", "a"])) == 1
+    assert empty_str_vec(ok(["roles", "--sk"]).skip())
+    assert ok(["check", "--d"]).dry() is .Some(true)
+    assert ok(["gate", "--r"]).rerun() is .Some(true)
+    assert ok(["archive", "--u"]).unfinished() is .Some(true)
+    assert ok(["cover", "--ha"]).hashes() is .Some(true)
+    assert (ok(["claims", "--f", "T1"]).who() ?? "") == "T1"
+    assert ok(["run", "--t", "5"]).timeout() is .Some(5)
+    assert ok(["status", "--he"]).help_target() is .Some(.Status)
+    assert ok(["critic", "--hel"]).help_target() is .Some(.Critic)
+    assert (ok(["init", "--kind=code", "--ki=research"]).kind() ?? "") == "research"
+    assert (ok(["task", "--why", "w", "start"]).why() ?? "") == "w"
+    let one_id = ok(["task", "--why", "w", "start", "T1"])
+    assert same_strs(one_id.ids() ?? [], ["T1"])
+    assert (ok(["brief", "--layer", "L", "task", "T1"]).role() ?? "") == "task"
+    assert (ok(["tell", "--to", "T1", "lead", "question", "hi"]).to() ?? "") == "T1"
+    assert (ok(["tell", "lead", "--to", "T1", "question", "hi"]).to() ?? "") == "T1"
+    assert (ok(["tell", "lead", "question", "--to=T1", "hi"]).to() ?? "") == "T1"
+    assert (ok(["tell", "lead", "question", "hi", "--to", "T1"]).to() ?? "") == "T1"
+    assert (ok(["reopen", "--why", "w", "L1"]).layer() ?? "") == "L1"
+    assert (ok(["claims", "--add", "f", "--from", "T1"]).who() ?? "") == "T1"
+    expect_error(["task", "start", "T1", "--why", "w", "T2"], "bones", "unrecognized arguments: T2")
+    expect_error(["brief", "critic", "--layer", "L", "T1"], "bones", "unrecognized arguments: T1")
+    expect_error(["roles", "--set", "a", "--timeout", "5", "b"], "bones", "unrecognized arguments: b")
+}
+
+test "double dash and remainder behavior" {
+    assert (ok(["note", "--", "-x"]).text() ?? "") == "-x"
+    assert (ok(["note", "--", "--help"]).text() ?? "") == "--help"
+    assert (ok(["note", "--", "-h"]).text() ?? "") == "-h"
+    assert (ok(["note", "--", "--why"]).text() ?? "") == "--why"
+    assert (ok(["note", "hello", "--"]).text() ?? "") == "hello"
+    assert (ok(["critic", "--", "-f"]).file() ?? "") == "-f"
+    assert (ok(["critic", "--", "-"]).file() ?? "") == "-"
+    assert (ok(["verdict", "--", "--x"]).file() ?? "") == "--x"
+    assert (ok(["diagnose", "--", "--x"]).file() ?? "") == "--x"
+    assert (ok(["reply", "--", "-1", "T1", "text"]).reply_n() ?? "") == "-1"
+    assert (ok(["reply", "1", "T1", "--", "-text"]).text() ?? "") == "-text"
+    assert (ok(["inbox", "--", "--wait"]).who() ?? "") == "--wait"
+    assert (ok(["inbox", "T1", "--"]).who() ?? "") == "T1"
+    assert (ok(["inbox", "--", "T1"]).who() ?? "") == "T1"
+    let id1 = ok(["task", "start", "--", "--why"])
+    assert same_strs(id1.ids() ?? [], ["--why"])
+    assert (id1.why() ?? "") == ""
+    let ts = ok(["task", "start", "T1", "--", "T2", "--why"])
+    assert same_strs(ts.ids() ?? [], ["T1", "T2", "--why"])
+    assert (ts.why() ?? "") == ""
+    let ts2 = ok(["task", "start", "T1", "--", "--why", "w"])
+    assert same_strs(ts2.ids() ?? [], ["T1", "--why", "w"])
+    expect_error(["reopen", "L1", "--why", "w", "--", "-L2"], "bones", "unrecognized arguments: -- -L2")
+    assert (ok(["reopen", "--why", "w", "--", "-L1"]).layer() ?? "") == "-L1"
+    assert (ok(["brief", "task", "--", "-x"]).id() ?? "") == "-x"
+    assert ok(["out", "--", "3"]).out_n() is .Some(3)
+    assert (ok(["note", "-"]).text() ?? "") == "-"
+    let dash_task = ok(["task", "start", "-"])
+    assert same_strs(dash_task.ids() ?? [], ["-"])
+
+    let r1 = ok(["run", "--timeout", "5", "echo", "--flag", "x"])
+    assert same_strs(r1.command() ?? [], ["echo", "--flag", "x"])
+    let r2 = ok(["run", "echo", "--timeout", "5"])
+    assert r2.timeout() is .Some(900)
+    assert same_strs(r2.command() ?? [], ["echo", "--timeout", "5"])
+    let r3 = ok(["run", "--", "echo", "--timeout", "5"])
+    assert r3.timeout() is .Some(900)
+    assert same_strs(r3.command() ?? [], ["--", "echo", "--timeout", "5"])
+    let r4 = ok(["run", "--timeout=6", "--", "echo"])
+    assert r4.timeout() is .Some(6)
+    assert same_strs(r4.command() ?? [], ["--", "echo"])
+    let r5 = ok(["run", "--timeout", "5", "--", "echo"])
+    assert same_strs(r5.command() ?? [], ["--", "echo"])
+    let r6 = ok(["run", "echo", "--"])
+    assert same_strs(r6.command() ?? [], ["echo", "--"])
+    let r7 = ok(["run", "x", "--help"])
+    assert r7.timeout() is .Some(900)
+    assert same_strs(r7.command() ?? [], ["x", "--help"])
+    let r8 = ok(["run", "--timeout", "3"])
+    assert r8.timeout() is .Some(3)
+    assert same_strs(r8.command() ?? [], [])
+    let r9 = ok(["run", "echo", "-h"])
+    assert same_strs(r9.command() ?? [], ["echo", "-h"])
+    let r10 = ok(["run", "--timeout", "3", "-h"])
+    assert r10.is_help()
+    assert r10.help_target() is .Some(.Run)
+
+    expect_error(["status", "--"], "bones", "unrecognized arguments: --")
+    expect_error(["status", "--", "x"], "bones", "unrecognized arguments: -- x")
+    expect_error(["init", "--goal=g", "--"], "bones", "unrecognized arguments: --")
+    expect_error(["out", "--", "3", "--grep", "x"], "bones", "unrecognized arguments: --grep x")
+    expect_error(["inbox", "T1", "--", "--wait"], "bones", "unrecognized arguments: --wait")
+    expect_error(["wait", "--", "--seconds"], "bones", "unrecognized arguments: -- --seconds")
+    expect_error(["roles", "--set", "a", "--"], "bones", "unrecognized arguments: --")
+    expect_error(["roles", "--set", "a", "--", "b"], "bones", "unrecognized arguments: -- b")
+    expect_error(["note", "--", "-x", "extra"], "bones", "unrecognized arguments: extra")
+    expect_error(["note", "x", "--", "--y"], "bones", "unrecognized arguments: --y")
+}
+
+test "weird tokens and argparse edge cases" {
+    assert ok(["--root", "r", "status"]).root == .Some("r")
+    let e = bad(["--", "status"])
+    assert e.program == "bones"
+    assert e.message == "argument cmd: invalid choice: '--' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')"
+    expect_error(["--root", "r", "--", "status"], "bones", e.message)
+    expect_error(["-x"], "bones", "the following arguments are required: cmd")
+    expect_error(["-"], "bones", "argument cmd: invalid choice: '-' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["--Version"], "bones", "the following arguments are required: cmd")
+    expect_error(["-x", "status"], "bones", "unrecognized arguments: -x")
+    expect_error(["status", "--wat"], "bones", "unrecognized arguments: --wat")
+    expect_error(["status", "extra"], "bones", "unrecognized arguments: extra")
+    expect_error(["status", "--root", "r"], "bones", "unrecognized arguments: --root r")
+    expect_error(["--wat", "status", "--bogus"], "bones", "unrecognized arguments: --wat --bogus")
+    expect_error(["status", "--wat", "x"], "bones", "unrecognized arguments: --wat x")
+    expect_error(["--node", "x"], "bones", "argument cmd: invalid choice: 'x' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["status", "--version"], "bones", "unrecognized arguments: --version")
+    expect_error(["init", "--kind", "code", "--version"], "bones", "unrecognized arguments: --version")
+    expect_error(["init", "--wat", "--kind", "code"], "bones", "unrecognized arguments: --wat")
+    expect_error(["run", "--bogus", "echo"], "bones", "unrecognized arguments: --bogus")
+    expect_error(["run", "--bogus"], "bones", "unrecognized arguments: --bogus")
+    expect_error(["run", "-x", "echo"], "bones", "unrecognized arguments: -x")
+    expect_error(["status", "--x=y"], "bones", "unrecognized arguments: --x=y")
+    expect_error(["note", "-x"], "bones note", "the following arguments are required: text")
+    expect_error(["note", "-x", "--"], "bones note", "the following arguments are required: text")
+    expect_error(["note", "-x", "y"], "bones", "unrecognized arguments: -x")
+    expect_error(["note", "y", "-x"], "bones", "unrecognized arguments: -x")
+    expect_error(["critic", "-f"], "bones critic", "the following arguments are required: file")
+    expect_error(["critic", "-x", "file"], "bones", "unrecognized arguments: -x")
+    expect_error(["critic", "file", "-x"], "bones", "unrecognized arguments: -x")
+    expect_error(["wait", "-x"], "bones", "unrecognized arguments: -x")
+    expect_error(["reopen", "-L1", "--why", "w"], "bones reopen", "the following arguments are required: layer")
+    expect_error(["reopen", "--why", "w", "-L1"], "bones reopen", "the following arguments are required: layer")
+    expect_error(["out", "3", "--grep", "-x"], "bones out", "argument --grep: expected one argument")
+    expect_error(["out", "-1e2"], "bones out", "the following arguments are required: n")
+    expect_error(["init", "--goal", "-1e2"], "bones init", "argument --goal: expected one argument")
+    expect_error(["init", "--goal", "-x"], "bones init", "argument --goal: expected one argument")
+    expect_error(["init", "--goal", "-h"], "bones init", "argument --goal: expected one argument")
+    expect_error(["init", "--goal", "--help"], "bones init", "argument --goal: expected one argument")
+    expect_error(["init", "--goal", "--", "g"], "bones init", "argument --goal: expected one argument")
+    expect_error(["init", "--kind", "--", "code"], "bones init", "argument --kind: expected one argument")
+    expect_error(["--root", "-x", "status"], "bones", "argument --root: expected one argument")
+    expect_error(["--root", "-1e2", "status"], "bones", "argument --root: expected one argument")
+    expect_error(["--root", "--", "status"], "bones", "argument --root: expected one argument")
+    expect_error(["--root", "--version"], "bones", "argument --root: expected one argument")
+    expect_error(["init", "--kind", "--help"], "bones init", "argument --kind: expected one argument")
+    expect_error(["roles", "--timeout", "--test"], "bones roles", "argument --timeout: expected one argument")
+    expect_error(["roles", "--timeout", "--", "5"], "bones roles", "argument --timeout: expected one argument")
+    expect_error(["roles", "--set", "--quote", "q"], "bones roles", "argument --set: expected at least one argument")
+    expect_error(["roles", "--set", "--"], "bones roles", "argument --set: expected at least one argument")
+    expect_error(["out", "3", "--grep", "--", "pat"], "bones out", "argument --grep: expected one argument")
+    assert (ok(["roles", "--quote", "-x y"]).quote() ?? "") == "-x y"
+    expect_error(["init", "--kind", "x", "-h"], "bones init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
+    expect_error(["wait", "--seconds", "x", "-h"], "bones wait", "argument --seconds: invalid int value: 'x'")
+    expect_error(["bogus", "-h"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["bogus", "--version"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["out", "3", "--grep", "--help"], "bones out", "argument --grep: expected one argument")
+    assert ok(["out", "--help", "3"]).help_target() is .Some(.Out)
+    assert ok(["out", "-h", "3"]).help_target() is .Some(.Out)
+    assert ok(["run", "--help", "--bogus"]).help_target() is .Some(.Run)
+}
+
+test "errors missing commands values and invalid choices" {
+    expect_error([], "bones", "the following arguments are required: cmd")
+    expect_error(["--root", "x"], "bones", "the following arguments are required: cmd")
+    expect_error(["--root"], "bones", "argument --root: expected one argument")
+    expect_error(["--root="], "bones", "the following arguments are required: cmd")
+    expect_error(["--wat", "init"], "bones", "unrecognized arguments: --wat")
+
+    expect_error(["bogus"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["INIT"], "bones", "argument cmd: invalid choice: 'INIT' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["claim"], "bones", "argument cmd: invalid choice: 'claim' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+
+    expect_error(["init", "--kind", "x"], "bones init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
+    expect_error(["init", "--kind", "CODE"], "bones init", "argument --kind: invalid choice: 'CODE' (choose from 'general', 'code', 'research')")
+    expect_error(["init", "--kind="], "bones init", "argument --kind: invalid choice: '' (choose from 'general', 'code', 'research')")
+    expect_error(["init", "--size", "x"], "bones", "unrecognized arguments: --size x")
+    expect_error(["init", "--size", "large"], "bones", "unrecognized arguments: --size large")
+    expect_error(["init", "--kind"], "bones init", "argument --kind: expected one argument")
+    expect_error(["init", "extra"], "bones", "unrecognized arguments: extra")
+    expect_error(["ask", "task"], "bones ask", "argument role: invalid choice: 'task' (choose from 'critic', 'worker', 'verifier', 'diagnose')")
+    expect_error(["brief"], "bones brief", "the following arguments are required: role")
+    expect_error(["brief", "bogus"], "bones brief", "argument role: invalid choice: 'bogus' (choose from 'critic', 'worker', 'verifier', 'diagnose', 'task')")
+    expect_error(["tell", "lead", "bogus", "hi"], "bones tell", "argument type: invalid choice: 'bogus' (choose from 'assumption', 'change', 'question', 'blocked')")
+    expect_error(["decide", "--choice", "x", "--quote", "q"], "bones decide", "argument --choice: invalid choice: 'x' (choose from 'retry', 'accept', 'stop')")
+    expect_error(["task", "T1"], "bones task", "argument do: invalid choice: 'T1' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow')")
+    expect_error(["task", "", "start"], "bones task", "argument do: invalid choice: '' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow')")
+
+    expect_error(["critic"], "bones critic", "the following arguments are required: file")
+    expect_error(["verdict"], "bones verdict", "the following arguments are required: file")
+    expect_error(["diagnose"], "bones diagnose", "the following arguments are required: file")
+    expect_error(["inbox"], "bones inbox", "the following arguments are required: who")
+    expect_error(["inbox", "T1", "T2"], "bones", "unrecognized arguments: T2")
+    expect_error(["out"], "bones out", "the following arguments are required: n")
+    expect_error(["note"], "bones note", "the following arguments are required: text")
+    expect_error(["note", "hello", "world"], "bones", "unrecognized arguments: world")
+    expect_error(["reply"], "bones reply", "the following arguments are required: n, who, text")
+    expect_error(["reply", "1"], "bones reply", "the following arguments are required: who, text")
+    expect_error(["tell"], "bones tell", "the following arguments are required: sender, type, text")
+    expect_error(["tell", "lead"], "bones tell", "the following arguments are required: type, text")
+    expect_error(["task"], "bones task", "the following arguments are required: do, ids")
+    expect_error(["task", "--why", "w"], "bones task", "the following arguments are required: do, ids")
+    expect_error(["brief", "task", "T1", "T2"], "bones", "unrecognized arguments: T2")
+    expect_error(["reopen", "L1"], "bones reopen", "the following arguments are required: --why")
+    expect_error(["reopen", "--why", "w"], "bones reopen", "the following arguments are required: layer")
+    expect_error(["reopen"], "bones reopen", "the following arguments are required: layer, --why")
+    expect_error(["amend"], "bones amend", "the following arguments are required: --reason")
+    expect_error(["amend", "--reason"], "bones amend", "argument --reason: expected one argument")
+    expect_error(["alone"], "bones alone", "the following arguments are required: --why")
+    expect_error(["pause"], "bones pause", "the following arguments are required: --waiting-for")
+    expect_error(["pause", "--waiting-for"], "bones pause", "argument --waiting-for: expected one argument")
+    expect_error(["decide"], "bones decide", "the following arguments are required: --choice, --quote")
+    expect_error(["decide", "--choice", "retry"], "bones decide", "the following arguments are required: --quote")
+    expect_error(["decide", "--quote", "q"], "bones decide", "the following arguments are required: --choice")
+    expect_error(["decide", "--choice", "retry", "--quote"], "bones decide", "argument --quote: expected one argument")
+    expect_error(["roles", "--set"], "bones roles", "argument --set: expected at least one argument")
+    expect_error(["roles", "--context"], "bones roles", "argument --context: expected one argument")
+    expect_error(["wait", "--seconds"], "bones wait", "argument --seconds: expected one argument")
+    expect_error(["inbox", "--wait"], "bones inbox", "argument --wait: expected one argument")
+    expect_error(["claims", "--add"], "bones claims", "argument --add: expected one argument")
+    expect_error(["claims", "--from"], "bones claims", "argument --from: expected one argument")
+    expect_error(["out", "3", "--lines"], "bones out", "argument --lines: expected one argument")
+    expect_error(["out", "3", "--grep"], "bones out", "argument --grep: expected one argument")
+    expect_error(["run", "--timeout"], "bones run", "argument --timeout: expected one argument")
+    expect_error(["run", "--timeout", "x", "cmd"], "bones run", "argument --timeout: invalid int value: 'x'")
+    expect_error(["run", "--timeout=-"], "bones run", "argument --timeout: invalid int value: '-'")
+    expect_error(["run", "--timeout="], "bones run", "argument --timeout: invalid int value: ''")
+    expect_error(["roles", "--timeout", "5.5"], "bones roles", "argument --timeout: invalid int value: '5.5'")
+    expect_error(["roles", "--context", "5.5"], "bones roles", "argument --context: invalid int value: '5.5'")
+    expect_error(["roles", "--timeout", "0x10"], "bones roles", "argument --timeout: invalid int value: '0x10'")
+    expect_error(["roles", "--context=+0x1"], "bones roles", "argument --context: invalid int value: '+0x1'")
+    expect_error(["roles", "--context="], "bones roles", "argument --context: invalid int value: ''")
+    expect_error(["roles", "--context", "1__0"], "bones roles", "argument --context: invalid int value: '1__0'")
+    expect_error(["roles", "--context", "1_"], "bones roles", "argument --context: invalid int value: '1_'")
+    expect_error(["roles", "--context", "_1"], "bones roles", "argument --context: invalid int value: '_1'")
+    expect_error(["roles", "--context", "1 0"], "bones roles", "argument --context: invalid int value: '1 0'")
+    expect_error(["inbox", "--wait=x", "T1"], "bones inbox", "argument --wait: invalid int value: 'x'")
+    expect_error(["inbox", "T1", "--wait", "x"], "bones inbox", "argument --wait: invalid int value: 'x'")
+    expect_error(["inbox", "T1", "--wait", "1.0"], "bones inbox", "argument --wait: invalid int value: '1.0'")
+    expect_error(["out", "abc"], "bones out", "argument n: invalid int value: 'abc'")
+    expect_error(["out", "-"], "bones out", "argument n: invalid int value: '-'")
+    expect_error(["out", "-3.5"], "bones out", "argument n: invalid int value: '-3.5'")
+    expect_error(["wait", "--seconds=x"], "bones wait", "argument --seconds: invalid int value: 'x'")
+
+    expect_error(["check", "--dry=true"], "bones check", "argument --dry: ignored explicit argument 'true'")
+    expect_error(["check", "--dry=x"], "bones check", "argument --dry: ignored explicit argument 'x'")
+    expect_error(["roles", "--test=1"], "bones roles", "argument --test: ignored explicit argument '1'")
+    expect_error(["--version=1"], "bones", "argument --version: ignored explicit argument '1'")
+    expect_error(["--help=x"], "bones", "argument -h/--help: ignored explicit argument 'x'")
+    expect_error(["-h=x"], "bones", "argument -h/--help: ignored explicit argument 'x'")
+    expect_error(["-h="], "bones", "argument -h/--help: ignored explicit argument ''")
+    expect_error(["-h=-x"], "bones", "argument -h/--help: ignored explicit argument '-x'")
+    expect_error(["-h--"], "bones", "argument -h/--help: ignored explicit argument '--'")
+    expect_error(["-hh=x"], "bones", "argument -h/--help: ignored explicit argument 'x'")
+    expect_error(["critic", "--help=1"], "bones critic", "argument -h/--help: ignored explicit argument '1'")
+    expect_error(["note", "--help=x"], "bones note", "argument -h/--help: ignored explicit argument 'x'")
+
+    expect_error(["init", "--r"], "bones init", "ambiguous option: --r could match --request, --request-file")
+    expect_error(["init", "--re"], "bones init", "ambiguous option: --re could match --request, --request-file")
+    expect_error(["roles", "--s"], "bones roles", "ambiguous option: --s could match --set, --skip")
+    expect_error(["roles", "--t"], "bones roles", "ambiguous option: --t could match --test, --timeout")
+    expect_error(["cover", "--h"], "bones cover", "ambiguous option: --h could match --help, --hashes")
+    expect_error(["init", "--kind", "x", "--r"], "bones init", "ambiguous option: --r could match --request, --request-file")
+}
+
+test "exact argparse diagnostic golden" {
+    let e0 = bad([])
+    assert e0.exit_code == 2
+    assert e0.program == "bones"
+    assert e0.message == "the following arguments are required: cmd"
+    assert e0.usage == "usage: bones [-h] [--root ROOT] [--version]\n                {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n"
+    let want0 = e0.usage.clone()
+    want0.push("bones: error: the following arguments are required: cmd\n")
+    assert e0.diagnostic == want0
+
+    let e1 = bad(["init", "--kind", "x"])
+    assert e1.program == "bones init"
+    assert e1.usage == "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--worker WORKER]\n"
+    let want1 = e1.usage.clone()
+    want1.push("bones init: error: argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')\n")
+    assert e1.diagnostic == want1
+
+    let e2 = bad(["status", "--wat"])
+    assert e2.program == "bones"
+    assert e2.usage == e0.usage
+    assert e2.message == "unrecognized arguments: --wat"
+    let want2 = e0.usage.clone()
+    want2.push("bones: error: unrecognized arguments: --wat\n")
+    assert e2.diagnostic == want2
+
+    let e3 = bad(["task"])
+    assert e3.program == "bones task"
+    assert e3.message == "the following arguments are required: do, ids"
+    assert e3.usage == "usage: bones task [-h] [--why WHY] [--kept KEPT] [--note NOTE]\n                     {start,done,sync,again,handover,allow} [ids ...]\n"
+    let want3 = e3.usage.clone()
+    want3.push("bones task: error: the following arguments are required: do, ids\n")
+    assert e3.diagnostic == want3
+}
+
+test "reply selector stays a raw positional string" {
+    for n in ["1", "all", "1,2,5", "x", "-1"] {
+        let p = ok(["reply", n.clone(), "T1", "answer text"])
+        assert (p.reply_n() ?? "") == n
+        assert (p.who() ?? "") == "T1"
+        assert (p.text() ?? "") == "answer text"
+    }
+    assert (ok(["reply", "all", "lead", "yes"]).reply_n() ?? "") == "all"
+    let e = bad(["reply", "1", "T1"])
+    assert e.message == "the following arguments are required: text"
+}

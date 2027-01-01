@@ -6,16 +6,42 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15-intel]
-        python: ["3.9", "3.13"]
-    runs-on: ${{ matrix.os }}
+  blood:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        working-directory: blood
+        run: blood check
+      - name: Build target CLI
+        working-directory: blood
+        run: blood build bones_first.v20.main -o bones
+      - name: Build smoke
+        working-directory: blood
+        run: |
+          test -x bones
+          ./bones version
+          ./bones help > /dev/null
+          ./bones help | grep -q "host attest"
+          ./bones help | grep -q "provider health"
+          ./bones help | grep -q -- "--cause work|unknown|infra"
+          ./bones help | grep -q "resume_provider"
+          ./bones help | grep -q "threat model"
+          ./bones help | grep -q "review_snapshot"
+          ./bones help | grep -q "active lease/copy on from row"
+          ./bones help | grep -q "merged copy must be cleaned"
+          ./bones help | grep -q "expected_final_manifest"
+          ./bones help | grep -q "path boundary matching"
+          ./bones help | grep -q "root + canonical path"
+          ./bones help | grep -q "bound_scope_hash/accepted_scope_hash"
+      - name: E2E tests (built binary)
+        working-directory: blood
+        run: blood test -k "E2E"
+      - name: Test
+        working-directory: blood
+        run: blood test

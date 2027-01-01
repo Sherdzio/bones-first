@@ -1,92 +1,15 @@
-# Cutting the work into tasks
+# Splitting work, cards and K rows (v20)
 
-Do this while planning, without being asked. Two questions:
+Full mode always: there is no `--size` / `--size small`; the lead decides the number of rows, writers and evaluators from the work itself. Big picture first, then details (see order.md).
 
-1. **Does it have to be cut?** The script estimates how much one agent would need. Above the limit (100,000 tokens, unless the user chose another) it refuses the plan. You cannot raise it: cut, name the files that are really needed instead of whole folders, or set `own_lead`. A file above 48 kB counts as searched, not read; list it in `read_fully` if it has to be read to the end.
-2. **Can it be cut?** If parts do not wait for each other, cut even when one agent could do it all. Twelve independent checks are twelve tasks.
+## Plan and rows
 
-Do not cut when a part would have to guess what another one decides, or when handing over costs more than doing it.
+Plan/card/order edits by lead+critic use `bones recut --file RECUT.json` with reason, fresh active unused critic lease critic:{actor_id,lease_id}, real evidence_refs, plan/card/order fields via changes/top-level plan/cards/order/waves/notes/tasks/why_no_split, and from/new or rows:[{from,new}] mapping; from must exist with state open (closed/replaced rejected). Old from row becomes state=replaced/replaced_by new (lineage/history preserved); new row inherits history/counters/swing and records replaced_from; finish_check/gate ignore replaced rows. K extension recut validates from exists with state open (closed/replaced rejected), new absent, marks old replaced/replaced_by and new replaced_from. Structural recut (>1 row/card/task, shares, multiple modules, structural_risk:true) requires valid coupling_report for current scope (check_coupling_report_real), else rejected. `bones contract amend` no longer accepts plan/card/order fields; allows derived criteria (new_criterion with parent_criterion_id, approved effect_hash, equivalently_decomposes:true, fresh plan_critic actor/lease; no plan_critic_id) and non-replacing new_prepared. Protected fields require foundation gates + signed user token.
 
-## How
+Rows are PREP, T1..Tn, INTEGRACJA, K1..Kn; each with copy, writer_id/lease bound row, prompt manifest, 12-event loop, max 3 analyses, 2 direction controllers (thresholds 6/9), swing/history/report. F8: `task copy --row R --lease Lw [--dest PATH]` requires lease.row_id==R and row state open (closed/replaced rejected), copies project tree outside .bones/reports, enforces max_parallel default 32 and one active copy per row, records base_manifest/base_hash and lease.copy; active read_only lease blocks copy/merge. Active task copies block finish_check/gate_run_real with `task copy not merged: PATH`; merged copies without cleanup block with `task copy not cleaned: PATH`; cleanup_temp marks a merged copy cleaned=true preserving status merged only when removed path equals full copy path or is a parent directory on `/` boundary (`copy_path` starts removed+"/"); partial copy subdir does not mark cleaned (parent `.bones/work/T1` marks T1/W1,T1/W2 but not T10/W1), so gate requires merge AND cleanup. Cleanup canonicalizes `.`/`//` aliases, rejects `..`/absolute/drive/empty, removes root + canonical path, and checks canonical full path or `/` boundary (`a==b || starts_with(a,b+"/") || starts_with(b,a+"/")`); active lease/copy nested in or containing cleaned path blocks; T1/T10 unrelated prefixes never block. `task merge --row R --copy DEST` requires active copy/no active lease on it, backs up every touched file bytes/existence, runs contract neighbor_checks via real run_shell_checked after writes, rolls back exact state on I/O/delete/neighbor failure collecting rollback_problems with restored:true only on actual success (else restored:false + rollback_problems; neighbor_results/neighbor_hashes), conflicts cause no partial write: non-open row reopens via history reopen detail reason merge_conflict replay (row_reopened:true/state_changed:true), open row preserves events/analyses/controllers/history with merge_conflict_warning:true/row_reopened:false/state_changed:false; CLI force-commits only when state_changed/row_reopened true (copy-not-found/active-lease/backup errors exit 2 without state write); success sets merged/merged_hash/neighbor_hash and refreshes scope. recut lineage preserved; no deleting card with failures/analyses/swing without successor; clean state only new RUN. Claims/read_fully validated with claims submit/cover: coverage stores file_hash, stale coverage (file changed since read) fails with "stale coverage for PATH: file changed since read; resubmit" until resubmit new hash; ranges accumulate only same hash; gate re-validates cover_validate and fails gate_failed/read_fully_status invalid if stale/missing/incomplete/fake; alarm record scope+alarm_seq blocks pass/merge/gate without post-alarm N5 (checkpoint.alarm_seq >= alarm.alarm_seq).
 
-1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Empty files the skeleton needs belong into `touch` of the skeleton as well, otherwise they count as early work of the later layer. Everything a task would otherwise have to guess belongs there.
-2. Cut the next layer where the fewest things cross the line: by result (export, search, chapter 3), not by job title (design, coding, testing).
-3. One card per task, in `tasks` of that layer:
+## Coupling cases K
 
-```json
-{"id": "T2",
- "goal": "the API returns every report of a month",
- "needs": [],
- "reads": ["docs/format.md", "src/db.py"],
- "writes": ["src/api/**", "tests/test_api.py"],
- "gives": "GET /reports?month=YYYY-MM returns a JSON list as described in docs/format.md; an empty month gives []",
- "assumes": ["dates are UTC", "amounts are whole cents"],
- "uses": ["test database"],
- "check": "python -m pytest tests/test_api.py"}
-```
+When coupling finding requires repair within fixed goal, register K row (`k register`) with from reference and ALWAYS fresh active unused critic lease in distinctness ({distinct:true, overlapping_K_ids:[], actor_id, lease_id, reason, evidence_refs, evidence_artifacts?}); script computes case_key only from core interfaces U dependency_edges U criteria (non-empty), rejects overlaps/shared core/from collisions, maps overlap to existing K reopen, and validates real evidence_refs (refs_problems) + evidence_artifacts/evidence_hashes (check_hash_artifacts) with root; fake file/line/hash rejected. `k extend` registers aliases/components; evidence-only attaches without reopen/swing; ANY extension containing new_criteria/new_proofs/new_tasks/recut requires active unused plan_critic lease (purpose k_extension, marked used); K recut:{from,new} validates from exists with state open and no active lease/copy on from row (closed/replaced/active lease/copy rejected; host confirm/merge/cleanup first), new absent, marks old replaced/replaced_by and new replaced_from inherited; validates criteria parent/effect/equivalence and proof criterion/version/duplicates/real check good+bad control cases or judge question/watch; follows K state table. Explicit alarm (real refs) records scope_hash, alarm_seq (incremented), created_ms and sets coupling_alarm/alarm_required; row pass, merge and gate require valid N5 checkpoint for current scope with checkpoint.alarm_seq >= alarm.alarm_seq (active unused critic lease, current scope, refs, findings/checklist, checkpoint stores alarm_seq/created_ms; pre-alarm checkpoint stale) else row not pass/merge fails/gate n5_status missing.
 
-| Field | Meaning |
-|---|---|
-| `needs` | Tasks that must be merged first. Only if this one really uses their result, not because both change the same file |
-| `why_waits` | Needed with `needs`: which result it uses. Also needed when a card in a later layer reads nothing that the layer before makes; the better answer is to move that card forward |
-| `reads` | Files it has to understand |
-| `writes` | Files only this task changes, including its own tests |
-| `shares` | Single files that several tasks change in different places: a big module, a route table. They are joined line by line; the same line changed twice is shown to the later one |
-| `gives` | What others may rely on |
-| `assumes` | What it takes for granted. The critic compares these lists: here hidden links show up |
-| `uses` | Things that are not files and cannot be shared: a database, a port, a device. Never used twice at the same time |
-| `check` | Shows that this task is done, without tasks it does not need. `expect`, `must_fail` and `timeout` work as for criteria |
-| `replaces` | Tasks whose result this one may correct, for example a second reader who undoes wrong repairs of the first. When it is done, its check counts instead of theirs |
-| `own_lead` | `true` for a task that is still too large: its worker cuts again |
-
-4. Give the layer a criterion that tests **all parts together**. Tasks prove the parts, only this proves the whole.
-5. `bones.py status` shows the waves and the longest chain. More agents do not shorten that chain, a format settled earlier does.
-
-**Searching, checking, reading a lot?** One agent overlooks things, and no command can show what is missing. Plan a second wave: fresh readers for the same material who first look themselves and only then compare (`needs` and `replaces` the first).
-
-## When two tasks may run at the same time
-
-The script checks every pair:
-
-- neither changes a file the other reads or changes. The exception are files in `shares`: several may share one, and others may read it; whoever only reads it has to look at the new version before handing in,
-- neither waits for the other,
-- they do not need the same thing in `uses` (such pairs simply take turns).
-
-The critic checks what a script cannot see: whether they assume the same.
-
-**A file everybody needs to change** is no reason to queue. If each one touches a different place, put it into `shares` of each. If they would touch the same lines (one long list, one version number), give it one owner: a last task that puts it together, or an earlier layer that prepares a place for each part.
-
-**Several requests at once** (a list of bugs, chapters, records) are usually as many independent tasks. Start from one card per item and join only those that really need each other's result or would change the same lines.
-
-## Running it
-
-```
-bones.py spawn                 the worker has its own command: everything runs by itself. It takes as long as
-                               the work does: start it in the background if your shell stops long commands
-bones.py task start            otherwise: prints one short prompt per task; start all of them at once
-bones.py wait                  returns when a worker asks something, hands in, or a place gets free
-bones.py tasks                 who is ready, running, done
-```
-
-Each worker gets its own copy of the project and hands in with `task done`. Then the script brings in what others have merged, runs its check there, merges, and repeats the quick checks (up to two seconds) of finished tasks in the project, the related ones first, for a few seconds in all, because everybody else waits meanwhile. If one fails, the merge is undone. A slow check is proven in the copy only; the quick ones of the others still run. `bones.py check` always runs all of them in the project, side by side: they must not write into the project.
-
-Start the workers in the background if you can, then `bones.py wait` in a loop: a question answered at once saves a whole new worker. If you can only start them and wait for all, look at the messages as soon as you are back.
-
-Read the results, not the way there. As lead you answer questions, decide what crosses the lines, and otherwise keep your hands off files that belong to a running task.
-
-| Happens | Do |
-|---|---|
-| A worker asks | `bones.py reply N lead "..."`. If the answer concerns others: `bones.py tell lead assumption "..."` |
-| A running task needs a file outside its card | Nothing, if the file is in `in_scope` and on no other card: it is taken along and reported. Otherwise `bones.py task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
-| The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
-| A finished task needs a repair | `bones.py task again ID --why "..."` |
-| A fact or its source is wrong | `bones.py claims --from T1 --add FILE` replaces the list of that task, also when it is done |
-| A task failed three times | The joint search for the cause, as for a layer |
-| A worker is gone or full | `bones.py tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
-| Everything is done, but the layer fails | Find the part at fault, `task again`. A few lines you may repair yourself in the project |
-
-With more than eight open tasks, an `assumption` has to be answered only by the tasks it is linked to; the others can read it.
-
-A worker should do one task and end. Pieces so small that they take minutes: put them into one card.
-
-The copy leaves out the git folder and links installed packages (`node_modules`, `.venv`). Symbolic links are refused at the hand-in; make those yourself. An "executable" mark is merged. What file managers and editors write (`.DS_Store`, `.vscode`) never counts.
+Reports in reports/ excluded from scope_hash; must reference real files/lines/hashes. K rows participate in 12-event engine/gate and must be closed or validly accepted. alone_review N6/coupling/verifier reports follow mode rules: N6 never skipped; unreviewed requires same-session read-only alone-review lease with frozen `review_snapshot:{root_manifest, copies:[{path,manifest,base_manifest}], expected_final_manifest, contract_hash, plan_hash}` and `files_hash=digest(review_snapshot)` (root manifest without .bones/reports/verdicts; copies = every active task_copies at start plus unregistered parent.copy with base_manifest=root_manifest; expected_final_manifest overlays changes/new/deletions via base_manifest; conflicting different edits to same path reject alone-review; contract_hash=contract_scope_fingerprint; plan_hash=digest(plan)), parent_lease + report flag unreviewed/alone; submit recomputes current root manifest, manifests of all snapshot copies and contract/plan, requires match + parent lease state active and run not paused (saved review_snapshot/files_hash/parent_active_at_submit/submitted_ms survives cleanup); edit after creation (repo or any snapshot copy) or parent close/revoke/finish-without-token/pause rejects; read_only lease only report submissions, active read_only blocks copy/merge; active copies block finish/gate and merged copies need cleanup (full copy path or parent dir on boundary; partial subdir not cleaned); gate does NOT read mutable copy dirs: computes expected_final_manifest from report.review_snapshot, requires stored expected == computed, current root/contract/plan match and every snapshot copy task_copies[path] merged+cleaned (helper accepts merged or cleaned+merged; finish_check requires cleaned=true); root/any-copy edits after submit or skipped merge/cleanup of any snapshot copy fail gate; valid all-copy merge+cleanup passes; only alone_review reports with valid snapshot rebind to final scope after all-copy merge+cleanup (gate records bound_scope_hash/accepted_scope_hash), normal reports require current scope; gate stays finished_unreviewed NOT PASS until signed acceptance. Trust anchor ~/.bones-first/trust.json outside repo (protect OS permissions; agents never edit) and fresh host attestation required by gate/rerun; state/audit self-hash+chain are self-consistency (same-account rehash passes load but stale attestation blocks gate; full protection requires OS isolation).

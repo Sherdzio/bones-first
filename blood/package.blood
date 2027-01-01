@@ -1,0 +1,5 @@
+Package {
+    name: "bones_first"
+    version: "20.0.0"
+    entry: "bones_first.v20.main"
+}

@@ -1,5 +1,3 @@
-# Copy to .github/workflows/bones.yml in YOUR project and commit the .bones folder.
-# It proves the finished task again on a machine the agent does not control.
 name: bones-first gate
 on: [pull_request]
 permissions:
@@ -11,11 +9,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: git clone --depth 1 --branch v2.2.0 https://github.com/Sherdzio/bones-first "$RUNNER_TEMP/bones-first"
-      # install what your own checks need here
-      - run: |
-          if [ ! -f .bones/log.jsonl ]; then echo "no bones-first task in this change"; exit 0; fi
-          python "$RUNNER_TEMP/bones-first/scripts/bones.py" gate --rerun
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build bones-first v20
+        run: |
+          git clone --depth 1 https://github.com/Sherdzio/bones-first "$RUNNER_TEMP/bones-first"
+          cd "$RUNNER_TEMP/bones-first/blood"
+          blood build bones_first.v20.main -o bones
+      - name: Gate
+        run: |
+          if [ ! -f .bones/v20/state.json ]; then echo "no bones-first v20 task in this change"; exit 0; fi
+          echo "gate --rerun requires a fresh host state attestation (.bones/v20/state.attest.json) for the checked-out committed state; host attest in trusted terminal/launcher with BONES_HOST_SEED and CONFIRM state attest. state/audit self-hash+chain are self-consistency only; full protection from same-OS-account rewrite needs OS isolation/permissions. Task copies must be merged and cleaned (cleanup canonicalizes paths by dropping empty and . segments so .bones/work/T1/./W1 and .bones/work//T1/W1 alias .bones/work/T1/W1, rejects .. / absolute / drive / empty paths, removes root + canonical path; cleanup sets cleaned=true only for full copy path or parent dir on / boundary, not partial subdir; active/uncleaned copies block gate; cleanup path checks use / boundary so T10/T1 never collide); recut rejects active lease/copy on from row; alone_review reports freeze all active task copies in review_snapshot with expected_final_manifest and rebind after all merges/cleanups (every snapshot copy merged+cleaned; bound_scope_hash/accepted_scope_hash recorded)"
+          "$RUNNER_TEMP/bones-first/blood/bones" gate run --rerun

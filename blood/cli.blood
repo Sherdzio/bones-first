@@ -1,0 +1,2356 @@
+﻿namespace bones_first.cli
+
+pub const VERSION: str = "2.2.1"
+
+@derive(Copy, Eq)
+pub enum Command {
+    Init
+    Status
+    Brief
+    Roles
+    Ask
+    Tasks
+    Task
+    Spawn
+    Tell
+    Inbox
+    Wait
+    Reply
+    Critic
+    Lock
+    Amend
+    Check
+    Verdict
+    Diagnose
+    Run
+    Out
+    Reopen
+    Decide
+    Note
+    Alone
+    Pause
+    Claims
+    Cover
+    Finish
+    Report
+    Gate
+    HookStop
+    Archive
+}
+
+@derive(Eq)
+pub struct InitOptions {
+    pub goal: Option<str>
+    pub request: Option<str>
+    pub request_file: Option<str>
+    pub kind: str
+    pub size: str
+    pub worker: str
+}
+
+@derive(Eq)
+pub struct BriefOptions {
+    pub role: str
+    pub id: Option<str>
+    pub layer: Option<str>
+    pub only: Option<str>
+}
+
+@derive(Eq)
+pub struct RolesOptions {
+    pub set_values: Option<Vec<Vec<str>>>
+    pub context: Option<i64>
+    pub skip: Option<Vec<str>>
+    pub quote: str
+    pub test_flag: bool
+    pub timeout: i64
+}
+
+@derive(Eq)
+pub struct AskOptions {
+    pub role: str
+    pub layer: Option<str>
+    pub only: Option<str>
+    pub say: Option<str>
+    pub timeout: i64
+}
+
+@derive(Eq)
+pub struct TaskOptions {
+    pub do: str
+    pub ids: Vec<str>
+    pub why: str
+    pub kept: str
+    pub note: str
+}
+
+@derive(Eq)
+pub struct SpawnOptions {
+    pub timeout: i64
+}
+
+@derive(Eq)
+pub struct TellOptions {
+    pub sender: str
+    pub message_type: str
+    pub text: str
+    pub to: Option<str>
+}
+
+@derive(Eq)
+pub struct InboxOptions {
+    pub who: str
+    pub wait: i64
+}
+
+@derive(Eq)
+pub struct WaitOptions {
+    pub seconds: i64
+}
+
+@derive(Eq)
+pub struct ReplyOptions {
+    pub n: str
+    pub who: str
+    pub text: str
+}
+
+@derive(Eq)
+pub struct FileOptions {
+    pub file: str
+}
+
+@derive(Eq)
+pub struct AmendOptions {
+    pub reason: str
+}
+
+@derive(Eq)
+pub struct CheckOptions {
+    pub dry: bool
+}
+
+@derive(Eq)
+pub struct RunOptions {
+    pub timeout: i64
+    pub command: Vec<str>
+}
+
+@derive(Eq)
+pub struct OutOptions {
+    pub n: i64
+    pub grep: Option<str>
+    pub lines: Option<str>
+}
+
+@derive(Eq)
+pub struct ReopenOptions {
+    pub layer: str
+    pub why: str
+}
+
+@derive(Eq)
+pub struct DecideOptions {
+    pub choice: str
+    pub quote: str
+}
+
+@derive(Eq)
+pub struct NoteOptions {
+    pub text: str
+}
+
+@derive(Eq)
+pub struct AloneOptions {
+    pub why: str
+}
+
+@derive(Eq)
+pub struct PauseOptions {
+    pub waiting_for: str
+}
+
+@derive(Eq)
+pub struct ClaimsOptions {
+    pub who: str
+    pub add: Option<str>
+}
+
+@derive(Eq)
+pub struct CoverOptions {
+    pub hashes: bool
+}
+
+@derive(Eq)
+pub struct GateOptions {
+    pub rerun: bool
+}
+
+@derive(Eq)
+pub struct ArchiveOptions {
+    pub unfinished: bool
+}
+
+@derive(Eq)
+pub enum Invocation {
+    Init(InitOptions)
+    Status
+    Brief(BriefOptions)
+    Roles(RolesOptions)
+    Ask(AskOptions)
+    Tasks
+    Task(TaskOptions)
+    Spawn(SpawnOptions)
+    Tell(TellOptions)
+    Inbox(InboxOptions)
+    Wait(WaitOptions)
+    Reply(ReplyOptions)
+    Critic(FileOptions)
+    Lock
+    Amend(AmendOptions)
+    Check(CheckOptions)
+    Verdict(FileOptions)
+    Diagnose(FileOptions)
+    Run(RunOptions)
+    Out(OutOptions)
+    Reopen(ReopenOptions)
+    Decide(DecideOptions)
+    Note(NoteOptions)
+    Alone(AloneOptions)
+    Pause(PauseOptions)
+    Claims(ClaimsOptions)
+    Cover(CoverOptions)
+    Finish
+    Report
+    Gate(GateOptions)
+    HookStop
+    Archive(ArchiveOptions)
+    Help(Option<Command>)
+    Version
+}
+
+@derive(Eq)
+pub struct ParsedCommand {
+    pub root: Option<str>
+    pub invocation: Invocation
+}
+
+@derive(Eq)
+pub struct ParseError {
+    pub exit_code: i32
+    pub program: str
+    pub message: str
+    pub usage: str
+    pub diagnostic: str
+}
+
+pub fn help_text() -> str {
+    root_help()
+}
+
+pub fn help_for(command: Command) -> str {
+    command_help(command)
+}
+
+pub fn help_for_name(name: str) -> Option<str> {
+    match command_from_name(name) {
+        .Some(c) => .Some(help_for(c)),
+        .None => .None,
+    }
+}
+
+pub fn version_text() -> str {
+    "2.2.1\n"
+}
+
+pub fn command_names() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("init")
+    out.push("status")
+    out.push("brief")
+    out.push("roles")
+    out.push("ask")
+    out.push("tasks")
+    out.push("task")
+    out.push("spawn")
+    out.push("tell")
+    out.push("inbox")
+    out.push("wait")
+    out.push("reply")
+    out.push("critic")
+    out.push("lock")
+    out.push("amend")
+    out.push("check")
+    out.push("verdict")
+    out.push("diagnose")
+    out.push("run")
+    out.push("out")
+    out.push("reopen")
+    out.push("decide")
+    out.push("note")
+    out.push("alone")
+    out.push("pause")
+    out.push("claims")
+    out.push("cover")
+    out.push("finish")
+    out.push("report")
+    out.push("gate")
+    out.push("hook-stop")
+    out.push("archive")
+    out
+}
+
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .Init => "init",
+        .Status => "status",
+        .Brief => "brief",
+        .Roles => "roles",
+        .Ask => "ask",
+        .Tasks => "tasks",
+        .Task => "task",
+        .Spawn => "spawn",
+        .Tell => "tell",
+        .Inbox => "inbox",
+        .Wait => "wait",
+        .Reply => "reply",
+        .Critic => "critic",
+        .Lock => "lock",
+        .Amend => "amend",
+        .Check => "check",
+        .Verdict => "verdict",
+        .Diagnose => "diagnose",
+        .Run => "run",
+        .Out => "out",
+        .Reopen => "reopen",
+        .Decide => "decide",
+        .Note => "note",
+        .Alone => "alone",
+        .Pause => "pause",
+        .Claims => "claims",
+        .Cover => "cover",
+        .Finish => "finish",
+        .Report => "report",
+        .Gate => "gate",
+        .HookStop => "hook-stop",
+        .Archive => "archive",
+    }
+}
+
+pub fn command_from_name(name: str) -> Option<Command> {
+    if name == "init" {
+        return .Some(.Init)
+    }
+    if name == "status" {
+        return .Some(.Status)
+    }
+    if name == "brief" {
+        return .Some(.Brief)
+    }
+    if name == "roles" {
+        return .Some(.Roles)
+    }
+    if name == "ask" {
+        return .Some(.Ask)
+    }
+    if name == "tasks" {
+        return .Some(.Tasks)
+    }
+    if name == "task" {
+        return .Some(.Task)
+    }
+    if name == "spawn" {
+        return .Some(.Spawn)
+    }
+    if name == "tell" {
+        return .Some(.Tell)
+    }
+    if name == "inbox" {
+        return .Some(.Inbox)
+    }
+    if name == "wait" {
+        return .Some(.Wait)
+    }
+    if name == "reply" {
+        return .Some(.Reply)
+    }
+    if name == "critic" {
+        return .Some(.Critic)
+    }
+    if name == "lock" {
+        return .Some(.Lock)
+    }
+    if name == "amend" {
+        return .Some(.Amend)
+    }
+    if name == "check" {
+        return .Some(.Check)
+    }
+    if name == "verdict" {
+        return .Some(.Verdict)
+    }
+    if name == "diagnose" {
+        return .Some(.Diagnose)
+    }
+    if name == "run" {
+        return .Some(.Run)
+    }
+    if name == "out" {
+        return .Some(.Out)
+    }
+    if name == "reopen" {
+        return .Some(.Reopen)
+    }
+    if name == "decide" {
+        return .Some(.Decide)
+    }
+    if name == "note" {
+        return .Some(.Note)
+    }
+    if name == "alone" {
+        return .Some(.Alone)
+    }
+    if name == "pause" {
+        return .Some(.Pause)
+    }
+    if name == "claims" {
+        return .Some(.Claims)
+    }
+    if name == "cover" {
+        return .Some(.Cover)
+    }
+    if name == "finish" {
+        return .Some(.Finish)
+    }
+    if name == "report" {
+        return .Some(.Report)
+    }
+    if name == "gate" {
+        return .Some(.Gate)
+    }
+    if name == "hook-stop" {
+        return .Some(.HookStop)
+    }
+    if name == "archive" {
+        return .Some(.Archive)
+    }
+    .None
+}
+
+pub fn parse(argv: [str]) -> Result<ParsedCommand, ParseError> {
+    let root_actions = root_actions()
+    let ctx = ParserCtx { prog: "bones", usage: usage_of(root_help()) }
+    match parse_core(ctx, root_actions, argv) {
+        .Err(e) => .Err(e),
+        .Ok(outcome) => match outcome {
+            .Help => .Ok(ParsedCommand { root: .None, invocation: Invocation.Help(.None) }),
+            .Version => .Ok(ParsedCommand { root: .None, invocation: Invocation.Version }),
+            .Parsed(data) => {
+                let root_id = key_id(root_actions, "root")
+                let root_val = last_str(data.occurrences, root_id)
+                let cmd_id = key_id(root_actions, "cmd")
+                let cmd_vals = last_strs(data.occurrences, cmd_id) ?? []
+                if cmd_vals.is_empty() {
+                    return .Err(make_error(ctx, "the following arguments are required: cmd"))
+                }
+                let cmd_name = cmd_vals[0].clone()
+                let rest: Vec<str> = []
+                for i in 1..cmd_vals.len() {
+                    rest.push(cmd_vals[i].clone())
+                }
+                match command_from_name(cmd_name) {
+                    .None => {
+                        return .Err(make_error(ctx, "argument cmd: invalid choice: ${repr_str(cmd_name)}"))
+                    }
+                    .Some(cmd) => {
+                        match parse_subcommand(cmd, rest) {
+                            .Err(e) => .Err(e),
+                            .Ok(sub) => {
+                                if sub.early {
+                                    return .Ok(ParsedCommand { root: root_val, invocation: sub.invocation })
+                                }
+                                let all_extras: Vec<str> = []
+                                for x in data.extras {
+                                    all_extras.push(x.clone())
+                                }
+                                for x in sub.extras {
+                                    all_extras.push(x.clone())
+                                }
+                                if !all_extras.is_empty() {
+                                    let msg = ""
+                                    msg.push("unrecognized arguments: ")
+                                    msg.push(std.text.join(all_extras, " "))
+                                    return .Err(make_error(ctx, msg))
+                                }
+                                .Ok(ParsedCommand { root: root_val, invocation: sub.invocation })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+pub fn ParsedCommand.command_name(p: ParsedCommand) -> str {
+    match p.invocation {
+        .Init(_) => "init",
+        .Status => "status",
+        .Brief(_) => "brief",
+        .Roles(_) => "roles",
+        .Ask(_) => "ask",
+        .Tasks => "tasks",
+        .Task(_) => "task",
+        .Spawn(_) => "spawn",
+        .Tell(_) => "tell",
+        .Inbox(_) => "inbox",
+        .Wait(_) => "wait",
+        .Reply(_) => "reply",
+        .Critic(_) => "critic",
+        .Lock => "lock",
+        .Amend(_) => "amend",
+        .Check(_) => "check",
+        .Verdict(_) => "verdict",
+        .Diagnose(_) => "diagnose",
+        .Run(_) => "run",
+        .Out(_) => "out",
+        .Reopen(_) => "reopen",
+        .Decide(_) => "decide",
+        .Note(_) => "note",
+        .Alone(_) => "alone",
+        .Pause(_) => "pause",
+        .Claims(_) => "claims",
+        .Cover(_) => "cover",
+        .Finish => "finish",
+        .Report => "report",
+        .Gate(_) => "gate",
+        .HookStop => "hook-stop",
+        .Archive(_) => "archive",
+        .Help(_) => "help",
+        .Version => "version",
+    }
+}
+
+pub fn ParsedCommand.command_kind(p: ParsedCommand) -> Option<Command> {
+    match p.invocation {
+        .Init(_) => .Some(.Init),
+        .Status => .Some(.Status),
+        .Brief(_) => .Some(.Brief),
+        .Roles(_) => .Some(.Roles),
+        .Ask(_) => .Some(.Ask),
+        .Tasks => .Some(.Tasks),
+        .Task(_) => .Some(.Task),
+        .Spawn(_) => .Some(.Spawn),
+        .Tell(_) => .Some(.Tell),
+        .Inbox(_) => .Some(.Inbox),
+        .Wait(_) => .Some(.Wait),
+        .Reply(_) => .Some(.Reply),
+        .Critic(_) => .Some(.Critic),
+        .Lock => .Some(.Lock),
+        .Amend(_) => .Some(.Amend),
+        .Check(_) => .Some(.Check),
+        .Verdict(_) => .Some(.Verdict),
+        .Diagnose(_) => .Some(.Diagnose),
+        .Run(_) => .Some(.Run),
+        .Out(_) => .Some(.Out),
+        .Reopen(_) => .Some(.Reopen),
+        .Decide(_) => .Some(.Decide),
+        .Note(_) => .Some(.Note),
+        .Alone(_) => .Some(.Alone),
+        .Pause(_) => .Some(.Pause),
+        .Claims(_) => .Some(.Claims),
+        .Cover(_) => .Some(.Cover),
+        .Finish => .Some(.Finish),
+        .Report => .Some(.Report),
+        .Gate(_) => .Some(.Gate),
+        .HookStop => .Some(.HookStop),
+        .Archive(_) => .Some(.Archive),
+        .Help(_) => .None,
+        .Version => .None,
+    }
+}
+
+pub fn ParsedCommand.is_help(p: ParsedCommand) -> bool {
+    match p.invocation {
+        .Help(_) => true,
+        _ => false,
+    }
+}
+
+pub fn ParsedCommand.is_version(p: ParsedCommand) -> bool {
+    match p.invocation {
+        .Version => true,
+        _ => false,
+    }
+}
+
+pub fn ParsedCommand.help_target(p: ParsedCommand) -> Option<Command> {
+    match p.invocation {
+        .Help(target) => target.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.output_text(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Help(target) => match target {
+            .Some(c) => .Some(help_for(c.clone())),
+            .None => .Some(help_text()),
+        },
+        .Version => .Some(version_text()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.root_path(p: ParsedCommand) -> Option<str> {
+    p.root.clone()
+}
+
+pub fn ParsedCommand.goal(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => o.goal.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.request(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => o.request.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.request_file(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => o.request_file.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.kind(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => .Some(o.kind.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.size(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => .Some(o.size.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.worker(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Init(o) => .Some(o.worker.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.role(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Brief(o) => .Some(o.role.clone()),
+        .Ask(o) => .Some(o.role.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.id(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Brief(o) => o.id.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.layer(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Brief(o) => o.layer.clone(),
+        .Ask(o) => o.layer.clone(),
+        .Reopen(o) => .Some(o.layer.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.only(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Brief(o) => o.only.clone(),
+        .Ask(o) => o.only.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.set_values(p: ParsedCommand) -> Option<Vec<Vec<str>>> {
+    match p.invocation {
+        .Roles(o) => o.set_values.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.context(p: ParsedCommand) -> Option<i64> {
+    match p.invocation {
+        .Roles(o) => o.context.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.skip(p: ParsedCommand) -> Option<Vec<str>> {
+    match p.invocation {
+        .Roles(o) => o.skip.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.quote(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Roles(o) => .Some(o.quote.clone()),
+        .Decide(o) => .Some(o.quote.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.test_flag(p: ParsedCommand) -> Option<bool> {
+    match p.invocation {
+        .Roles(o) => .Some(o.test_flag),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.timeout(p: ParsedCommand) -> Option<i64> {
+    match p.invocation {
+        .Roles(o) => .Some(o.timeout),
+        .Ask(o) => .Some(o.timeout),
+        .Spawn(o) => .Some(o.timeout),
+        .Run(o) => .Some(o.timeout),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.say(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Ask(o) => o.say.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.do(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Task(o) => .Some(o.do.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.ids(p: ParsedCommand) -> Option<Vec<str>> {
+    match p.invocation {
+        .Task(o) => .Some(o.ids.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.why(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Task(o) => .Some(o.why.clone()),
+        .Reopen(o) => .Some(o.why.clone()),
+        .Alone(o) => .Some(o.why.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.kept(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Task(o) => .Some(o.kept.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.note(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Task(o) => .Some(o.note.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.sender(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Tell(o) => .Some(o.sender.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.message_type(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Tell(o) => .Some(o.message_type.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.to(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Tell(o) => o.to.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.text(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Tell(o) => .Some(o.text.clone()),
+        .Reply(o) => .Some(o.text.clone()),
+        .Note(o) => .Some(o.text.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.who(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Inbox(o) => .Some(o.who.clone()),
+        .Reply(o) => .Some(o.who.clone()),
+        .Claims(o) => .Some(o.who.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.wait(p: ParsedCommand) -> Option<i64> {
+    match p.invocation {
+        .Inbox(o) => .Some(o.wait),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.seconds(p: ParsedCommand) -> Option<i64> {
+    match p.invocation {
+        .Wait(o) => .Some(o.seconds),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.reply_n(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Reply(o) => .Some(o.n.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.file(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Critic(o) => .Some(o.file.clone()),
+        .Verdict(o) => .Some(o.file.clone()),
+        .Diagnose(o) => .Some(o.file.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.reason(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Amend(o) => .Some(o.reason.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.dry(p: ParsedCommand) -> Option<bool> {
+    match p.invocation {
+        .Check(o) => .Some(o.dry),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.command(p: ParsedCommand) -> Option<Vec<str>> {
+    match p.invocation {
+        .Run(o) => .Some(o.command.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.out_n(p: ParsedCommand) -> Option<i64> {
+    match p.invocation {
+        .Out(o) => .Some(o.n),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.grep(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Out(o) => o.grep.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.lines(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Out(o) => o.lines.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.choice(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Decide(o) => .Some(o.choice.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.waiting_for(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Pause(o) => .Some(o.waiting_for.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.add(p: ParsedCommand) -> Option<str> {
+    match p.invocation {
+        .Claims(o) => o.add.clone(),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.hashes(p: ParsedCommand) -> Option<bool> {
+    match p.invocation {
+        .Cover(o) => .Some(o.hashes),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.rerun(p: ParsedCommand) -> Option<bool> {
+    match p.invocation {
+        .Gate(o) => .Some(o.rerun),
+        _ => .None,
+    }
+}
+
+pub fn ParsedCommand.unfinished(p: ParsedCommand) -> Option<bool> {
+    match p.invocation {
+        .Archive(o) => .Some(o.unfinished),
+        _ => .None,
+    }
+}
+
+
+priv struct ParserCtx {
+    priv prog: str
+    priv usage: str
+}
+
+@derive(Copy, Eq)
+priv enum SKind {
+    Store
+    Flag
+    Help
+    Version
+}
+
+@derive(Copy, Eq)
+priv enum NKind {
+    Zero
+    One
+    Optional
+    ZeroOrMore
+    OneOrMore
+    Remainder
+    Parser
+}
+
+priv struct Action {
+    priv kind: SKind
+    priv nargs: NKind
+    priv names: Vec<str>
+    priv display: str
+    priv key: str
+    priv required: bool
+    priv int_type: bool
+    priv choices: Vec<str>
+}
+
+priv struct OptEntry {
+    priv name: str
+    priv aid: u64
+}
+
+priv struct OptMatch {
+    priv aid: i64
+    priv option_string: str
+    priv sep: bool
+    priv explicit_arg: Option<str>
+}
+
+priv struct Classified {
+    priv pats: Vec<u8>
+    priv matches: Vec<Option<OptMatch>>
+}
+
+@derive(Eq)
+priv enum RawValue {
+    Empty
+    StrVal(str)
+    IntVal(i64)
+    Strs(Vec<str>)
+}
+
+priv struct Taken {
+    priv action_id: u64
+    priv value: RawValue
+}
+
+priv struct ParseData {
+    priv occurrences: Vec<Taken>
+    priv extras: Vec<str>
+}
+
+priv enum CoreOut {
+    Parsed(ParseData)
+    Help
+    Version
+}
+
+priv enum Step {
+    Advance(u64)
+    Help
+    Version
+}
+
+priv struct SubParsed {
+    priv invocation: Invocation
+    priv extras: Vec<str>
+    priv early: bool
+}
+
+priv fn make_error(ctx: ParserCtx, msg: str) -> ParseError {
+    let diag = ctx.usage.clone()
+    diag.push(ctx.prog)
+    diag.push(": error: ")
+    diag.push(msg)
+    diag.push("\n")
+    ParseError {
+        exit_code: 2,
+        program: ctx.prog.clone(),
+        message: msg.clone(),
+        usage: ctx.usage.clone(),
+        diagnostic: diag,
+    }
+}
+
+priv fn usage_of(help: str) -> str {
+    let n = help.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        if help.byte(i) == '\n' && help.byte(i + 1) == '\n' {
+            return help[0..(i + 1)].clone()
+        }
+        i += 1
+    }
+    help.clone()
+}
+
+priv fn repr_str(s: str) -> str {
+    bones_first.contract.repr_str(s)
+}
+
+priv fn choices_repr(choices: [str]) -> str {
+    let out = ""
+    let first = true
+    for c in choices {
+        if !first {
+            out.push(", ")
+        }
+        first = false
+        out.push(repr_str(c))
+    }
+    out
+}
+
+priv fn is_digit_b(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_negative_number(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != '-' {
+        return false
+    }
+    let n = s.len()
+    let all_digits = true
+    for i in 1..n {
+        if !is_digit_b(s.byte(i)) {
+            all_digits = false
+            break
+        }
+    }
+    if all_digits {
+        return true
+    }
+    let i: u64 = 1
+    while i < n && is_digit_b(s.byte(i)) {
+        i += 1
+    }
+    if i >= n || s.byte(i) != '.' {
+        return false
+    }
+    i += 1
+    if i >= n {
+        return false
+    }
+    while i < n {
+        if !is_digit_b(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn parse_py_int(s: str) -> Option<i64> {
+    let t = std.text.trim(s)
+    let n = t.len()
+    if n == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    let neg = false
+    if t.byte(i) == '+' {
+        i += 1
+    } else if t.byte(i) == '-' {
+        neg = true
+        i += 1
+    }
+    if i >= n {
+        return .None
+    }
+    let bound: u64 = if neg { 9_223_372_036_854_775_808 } else { 9_223_372_036_854_775_807 }
+    let acc: u64 = 0
+    let digits: u64 = 0
+    let prev_digit = false
+    while i < n {
+        let b = t.byte(i)
+        if b == '_' {
+            if !prev_digit || i + 1 >= n || !is_digit_b(t.byte(i + 1)) {
+                return .None
+            }
+            prev_digit = false
+            i += 1
+            continue
+        }
+        if !is_digit_b(b) {
+            return .None
+        }
+        let d: u64 = (b - '0').to_u64()
+        if acc > (bound - d) / 10 {
+            return .None
+        }
+        acc = acc * 10 + d
+        digits += 1
+        prev_digit = true
+        i += 1
+    }
+    if digits == 0 || !prev_digit {
+        return .None
+    }
+    if !neg {
+        return .Some(acc.to_i64())
+    }
+    if acc == 9_223_372_036_854_775_808 {
+        let high: i64 = -9_223_372_036_854_775_807
+        return .Some(high - 1)
+    }
+    .Some(-acc.to_i64())
+}
+
+priv fn build_opts(actions: [Action]) -> Vec<OptEntry> {
+    let out: Vec<OptEntry> = []
+    for i in 0..actions.len() {
+        for nm in actions[i].names {
+            out.push(OptEntry { name: nm.clone(), aid: i })
+        }
+    }
+    out
+}
+
+priv fn find_exact(opts: [OptEntry], name: str) -> Option<OptEntry> {
+    for e in opts {
+        if e.name == name {
+            return .Some(OptEntry { name: e.name.clone(), aid: e.aid })
+        }
+    }
+    .None
+}
+
+priv fn first_eq_pos(s: str) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == '=' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn parse_optional(ctx: ParserCtx, opts: [OptEntry], token: str) -> Result<Option<OptMatch>, ParseError> {
+    if token.is_empty() {
+        return .Ok(.None)
+    }
+    if token.byte(0) != '-' {
+        return .Ok(.None)
+    }
+    if token.len() == 1 {
+        return .Ok(.None)
+    }
+    match find_exact(opts, token) {
+        .Some(e) => {
+            return .Ok(.Some(OptMatch {
+                aid: e.aid.to_i64(),
+                option_string: token.clone(),
+                sep: false,
+                explicit_arg: .None,
+            }))
+        }
+        .None => {}
+    }
+    match first_eq_pos(token) {
+        .Some(eq) => {
+            let left = token[0..eq].clone()
+            match find_exact(opts, left) {
+                .Some(e) => {
+                    let explicit = token[(eq + 1)..].clone()
+                    return .Ok(.Some(OptMatch {
+                        aid: e.aid.to_i64(),
+                        option_string: left.clone(),
+                        sep: true,
+                        explicit_arg: .Some(explicit),
+                    }))
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let second_dash = token.byte(1) == '-'
+    if second_dash {
+        let (prefix, has_eq, explicit) = match first_eq_pos(token) {
+            .Some(eq) => (token[0..eq].clone(), true, token[(eq + 1)..].clone()),
+            .None => (token.clone(), false, ""),
+        }
+        let candidates: Vec<OptMatch> = []
+        for e in opts {
+            if e.name.starts_with(prefix) {
+                let ex: Option<str> = if has_eq { .Some(explicit.clone()) } else { .None }
+                candidates.push(OptMatch {
+                    aid: e.aid.to_i64(),
+                    option_string: e.name.clone(),
+                    sep: has_eq,
+                    explicit_arg: ex,
+                })
+            }
+        }
+        if candidates.len() > 1 {
+            let names: Vec<str> = []
+            for c in candidates {
+                names.push(c.option_string.clone())
+            }
+            let msg = "ambiguous option: ${token} could match ${std.text.join(names, ", ")}"
+            return .Err(make_error(ctx, msg))
+        }
+        if candidates.len() == 1 {
+            return .Ok(.Some(candidates[0].clone()))
+        }
+    } else {
+        let short_prefix = token[0..2].clone()
+        let rest = token[2..].clone()
+        match find_exact(opts, short_prefix) {
+            .Some(e) => {
+                return .Ok(.Some(OptMatch {
+                    aid: e.aid.to_i64(),
+                    option_string: short_prefix.clone(),
+                    sep: false,
+                    explicit_arg: .Some(rest),
+                }))
+            }
+            .None => {}
+        }
+    }
+    if is_negative_number(token) {
+        return .Ok(.None)
+    }
+    if token.contains(" ") {
+        return .Ok(.None)
+    }
+    .Ok(.Some(OptMatch {
+        aid: -1,
+        option_string: token.clone(),
+        sep: false,
+        explicit_arg: .None,
+    }))
+}
+
+priv fn classify(ctx: ParserCtx, opts: [OptEntry], tokens: [str]) -> Result<Classified, ParseError> {
+    let pats: Vec<u8> = []
+    let matches: Vec<Option<OptMatch>> = []
+    let after_dashdash = false
+    let i: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if !after_dashdash && tok == "--" {
+            pats.push('-')
+            matches.push(.None)
+            after_dashdash = true
+        } else if after_dashdash {
+            pats.push('A')
+            matches.push(.None)
+        } else {
+            match parse_optional(ctx, opts, tok) {
+                .Err(e) => return .Err(e),
+                .Ok(found) => match found {
+                    .None => {
+                        pats.push('A')
+                        matches.push(.None)
+                    }
+                    .Some(om) => {
+                        pats.push('O')
+                        matches.push(.Some(om))
+                    }
+                },
+            }
+        }
+        i += 1
+    }
+    .Ok(Classified { pats: pats, matches: matches })
+}
+
+priv fn match_option_args(nargs: NKind, pats: [u8], from: u64) -> Option<u64> {
+    let n = pats.len()
+    match nargs {
+        .Zero => .Some(0),
+        .One => {
+            if from < n && pats[from] == 'A' {
+                .Some(1)
+            } else {
+                .None
+            }
+        }
+        .Optional => {
+            if from < n && pats[from] == 'A' {
+                .Some(1)
+            } else {
+                .Some(0)
+            }
+        }
+        .ZeroOrMore => {
+            let c: u64 = 0
+            while from + c < n && pats[from + c] == 'A' {
+                c += 1
+            }
+            .Some(c)
+        }
+        .OneOrMore => {
+            let c: u64 = 0
+            while from + c < n && pats[from + c] == 'A' {
+                c += 1
+            }
+            if c > 0 {
+                .Some(c)
+            } else {
+                .None
+            }
+        }
+        .Remainder => {
+            let c: u64 = 0
+            while from + c < n && (pats[from + c] == 'A' || pats[from + c] == 'O') {
+                c += 1
+            }
+            .Some(c)
+        }
+        .Parser => .None,
+    }
+}
+
+priv fn expected_message(display: str, nargs: NKind) -> str {
+    match nargs {
+        .Optional => "argument ${display}: expected at most one argument",
+        .OneOrMore => "argument ${display}: expected at least one argument",
+        .One => "argument ${display}: expected one argument",
+        .Remainder => "argument ${display}: expected one argument",
+        _ => "argument ${display}: expected one argument",
+    }
+}
+
+priv fn check_choice(ctx: ParserCtx, action: Action, raw: str) -> Result<(), ParseError> {
+    if action.choices.is_empty() {
+        return .Ok(())
+    }
+    let ok = false
+    for c in action.choices {
+        if c == raw {
+            ok = true
+        }
+    }
+    if ok {
+        return .Ok(())
+    }
+    let msg = ""
+    msg.push("argument ")
+    msg.push(action.display)
+    msg.push(": invalid choice: ")
+    msg.push(repr_str(raw))
+    msg.push(" (choose from ")
+    msg.push(choices_repr(action.choices))
+    msg.push(")")
+    .Err(make_error(ctx, msg))
+}
+
+priv fn convert_value(ctx: ParserCtx, action: Action, raw: str) -> Result<RawValue, ParseError> {
+    let value: RawValue = if action.int_type {
+        match parse_py_int(raw) {
+            .Some(n) => RawValue.IntVal(n),
+            .None => {
+                let msg = "argument ${action.display}: invalid int value: ${repr_str(raw)}"
+                return .Err(make_error(ctx, msg))
+            }
+        }
+    } else {
+        RawValue.StrVal(raw.clone())
+    }
+    if !action.choices.is_empty() {
+        match check_choice(ctx, action, raw) {
+            .Err(e) => return .Err(e),
+            .Ok(_) => {}
+        }
+    }
+    .Ok(value)
+}
+
+priv fn take_action(ctx: ParserCtx, action: Action, aid: u64, args_in: Vec<str>, is_pos: bool, mut occs: Vec<Taken>, mut seen: Vec<bool>) -> Result<(), ParseError> {
+    seen[aid] = true
+    let args: Vec<str> = []
+    let dropped = false
+    for i in 0..args_in.len() {
+        let a = args_in[i]
+        if is_pos && !dropped && !(action.nargs is .Remainder) && !(action.nargs is .Parser) && a == "--" {
+            dropped = true
+            continue
+        }
+        args.push(a.clone())
+    }
+    match action.nargs {
+        .Zero => {
+            occs.push(Taken { action_id: aid, value: RawValue.Empty })
+        }
+        .One => {
+            if args.is_empty() {
+                return .Err(make_error(ctx, expected_message(action.display, action.nargs)))
+            }
+            match convert_value(ctx, action, args[0].clone()) {
+                .Err(e) => return .Err(e),
+                .Ok(v) => occs.push(Taken { action_id: aid, value: v }),
+            }
+        }
+        .Optional => {
+            if args.is_empty() {
+                occs.push(Taken { action_id: aid, value: RawValue.Empty })
+            } else {
+                match convert_value(ctx, action, args[0].clone()) {
+                    .Err(e) => return .Err(e),
+                    .Ok(v) => occs.push(Taken { action_id: aid, value: v }),
+                }
+            }
+        }
+        .ZeroOrMore => {
+            let vs: Vec<str> = []
+            for a in args {
+                vs.push(a.clone())
+            }
+            occs.push(Taken { action_id: aid, value: RawValue.Strs(vs) })
+        }
+        .OneOrMore => {
+            let vs: Vec<str> = []
+            for a in args {
+                vs.push(a.clone())
+            }
+            occs.push(Taken { action_id: aid, value: RawValue.Strs(vs) })
+        }
+        .Remainder => {
+            let vs: Vec<str> = []
+            for a in args {
+                vs.push(a.clone())
+            }
+            occs.push(Taken { action_id: aid, value: RawValue.Strs(vs) })
+        }
+        .Parser => {
+            if args.is_empty() {
+                return .Err(make_error(ctx, "the following arguments are required: ${action.display}"))
+            }
+            match check_choice(ctx, action, args[0].clone()) {
+                .Err(e) => return .Err(e),
+                .Ok(_) => {}
+            }
+            let vs: Vec<str> = []
+            for a in args {
+                vs.push(a.clone())
+            }
+            occs.push(Taken { action_id: aid, value: RawValue.Strs(vs) })
+        }
+    }
+    .Ok(())
+}
+
+priv fn positional_candidates(nargs: NKind, pats: [u8], at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = pats.len()
+    match nargs {
+        .Zero => {
+            out.push(0)
+        }
+        .One => {
+            let i = at
+            while i < n && pats[i] == '-' {
+                i += 1
+            }
+            if i < n && pats[i] == 'A' {
+                i += 1
+                while i < n && pats[i] == '-' {
+                    i += 1
+                }
+                out.push(i - at)
+            }
+        }
+        .Optional => {
+            let i = at
+            while i < n && pats[i] == '-' {
+                i += 1
+            }
+            let base = i - at
+            if i < n && pats[i] == 'A' {
+                let j = i + 1
+                while j < n && pats[j] == '-' {
+                    j += 1
+                }
+                out.push(j - at)
+            }
+            if out.is_empty() || out[out.len() - 1] != base {
+                out.push(base)
+            }
+        }
+        .ZeroOrMore => {
+            let end = at
+            while end < n && (pats[end] == 'A' || pats[end] == '-') {
+                end += 1
+            }
+            let cur = end
+            while cur > at {
+                out.push(cur - at)
+                cur -= 1
+            }
+            out.push(0)
+        }
+        .OneOrMore => {
+            let i = at
+            while i < n && pats[i] == '-' {
+                i += 1
+            }
+            if i < n && pats[i] == 'A' {
+                let end = i + 1
+                while end < n && (pats[end] == 'A' || pats[end] == '-') {
+                    end += 1
+                }
+                let min_end = i + 1
+                let cur = end
+                while cur >= min_end {
+                    out.push(cur - at)
+                    if cur == min_end {
+                        break
+                    }
+                    cur -= 1
+                }
+            }
+        }
+        .Remainder => {
+            out.push(n - at)
+        }
+        .Parser => {
+            let i = at
+            while i < n && pats[i] == '-' {
+                i += 1
+            }
+            if i < n && pats[i] == 'A' {
+                out.push(n - at)
+            }
+        }
+    }
+    out
+}
+
+priv fn match_prefix_actions(actions: [Action], ids: [u64], pats: [u8], idx: u64, at: u64) -> Option<Vec<u64>> {
+    if idx == ids.len() {
+        return .Some([])
+    }
+    let aid = ids[idx]
+    let nargs = actions[aid].nargs
+    let cands = positional_candidates(nargs, pats, at)
+    for c in cands {
+        match match_prefix_actions(actions, ids, pats, idx + 1, at + c) {
+            .Some(rest) => {
+                let out: Vec<u64> = [c]
+                for x in rest {
+                    out.push(x)
+                }
+                return .Some(out)
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+priv fn match_positionals(actions: [Action], ids: Vec<u64>, pats: [u8], at: u64) -> Vec<u64> {
+    let k = ids.len()
+    while k > 0 {
+        let prefix = ids.slice(0, k)
+        match match_prefix_actions(actions, prefix, pats, 0, at) {
+            .Some(counts) => return counts,
+            .None => {}
+        }
+        k -= 1
+    }
+    []
+}
+
+priv fn consume_positionals(ctx: ParserCtx, actions: [Action], tokens: [str], pats: [u8], mut positionals: Vec<u64>, mut occs: Vec<Taken>, mut seen: Vec<bool>, start: u64) -> Result<u64, ParseError> {
+    if positionals.is_empty() {
+        return .Ok(start)
+    }
+    let counts = match_positionals(actions, positionals, pats, start)
+    if counts.is_empty() {
+        return .Ok(start)
+    }
+    let k = counts.len()
+    let at = start
+    for j in 0..k {
+        let aid = positionals[j]
+        let cnt = counts[j]
+        let args: Vec<str> = []
+        for t in 0..cnt {
+            args.push(tokens[at + t].clone())
+        }
+        match take_action(ctx, actions[aid], aid, args, true, mut occs, mut seen) {
+            .Err(e) => return .Err(e),
+            .Ok(_) => {}
+        }
+        at += cnt
+    }
+    let rest: Vec<u64> = []
+    for j in k..positionals.len() {
+        rest.push(positionals[j])
+    }
+    positionals = rest
+    .Ok(at)
+}
+
+priv fn consume_optional(ctx: ParserCtx, actions: [Action], tokens: [str], pats: [u8], matches: [Option<OptMatch>], idx: u64, mut occs: Vec<Taken>, mut seen: Vec<bool>, mut extras: Vec<str>) -> Result<Step, ParseError> {
+    let om = match matches[idx].clone() {
+        .Some(m) => m,
+        .None => return .Ok(Step.Advance(idx + 1)),
+    }
+    if om.aid < 0 {
+        extras.push(tokens[idx].clone())
+        return .Ok(Step.Advance(idx + 1))
+    }
+    let aid = om.aid.to_u64()
+    let action = actions[aid]
+    let nargs = action.nargs
+    let kind = action.kind
+    match om.explicit_arg {
+        .Some(explicit) => {
+            if nargs is .Zero {
+                if om.sep || explicit.starts_with("-") {
+                    let msg = "argument ${action.display}: ignored explicit argument ${repr_str(explicit)}"
+                    return .Err(make_error(ctx, msg))
+                }
+                if kind is .Help {
+                    let rest = explicit.clone()
+                    while !rest.is_empty() {
+                        let b = rest.byte(0)
+                        if b == '=' {
+                            let ex = rest[1..].clone()
+                            let msg = "argument -h/--help: ignored explicit argument ${repr_str(ex)}"
+                            return .Err(make_error(ctx, msg))
+                        }
+                        if b == '-' {
+                            let msg = "argument -h/--help: ignored explicit argument ${repr_str(rest)}"
+                            return .Err(make_error(ctx, msg))
+                        }
+                        if b == 'h' {
+                            rest = rest[1..].clone()
+                            if rest.starts_with("=") {
+                                let ex = rest[1..].clone()
+                                let msg = "argument -h/--help: ignored explicit argument ${repr_str(ex)}"
+                                return .Err(make_error(ctx, msg))
+                            }
+                            continue
+                        }
+                        break
+                    }
+                    return .Ok(Step.Help)
+                }
+                let msg = "argument ${action.display}: ignored explicit argument ${repr_str(explicit)}"
+                return .Err(make_error(ctx, msg))
+            }
+            let args: Vec<str> = [explicit]
+            match take_action(ctx, action, aid, args, false, mut occs, mut seen) {
+                .Err(e) => return .Err(e),
+                .Ok(_) => {}
+            }
+            return .Ok(Step.Advance(idx + 1))
+        }
+        .None => {
+            if nargs is .Zero {
+                if kind is .Help {
+                    return .Ok(Step.Help)
+                }
+                if kind is .Version {
+                    return .Ok(Step.Version)
+                }
+                match take_action(ctx, action, aid, [], false, mut occs, mut seen) {
+                    .Err(e) => return .Err(e),
+                    .Ok(_) => {}
+                }
+                return .Ok(Step.Advance(idx + 1))
+            }
+            match match_option_args(nargs, pats, idx + 1) {
+                .None => return .Err(make_error(ctx, expected_message(action.display, nargs))),
+                .Some(count) => {
+                    let args: Vec<str> = []
+                    for k in 0..count {
+                        args.push(tokens[idx + 1 + k].clone())
+                    }
+                    match take_action(ctx, action, aid, args, false, mut occs, mut seen) {
+                        .Err(e) => return .Err(e),
+                        .Ok(_) => {}
+                    }
+                    return .Ok(Step.Advance(idx + 1 + count))
+                }
+            }
+        }
+    }
+}
+
+priv fn parse_core(ctx: ParserCtx, actions: [Action], tokens: [str]) -> Result<CoreOut, ParseError> {
+    let opts = build_opts(actions)
+    let cl = match classify(ctx, opts, tokens) {
+        .Err(e) => return .Err(e),
+        .Ok(c) => c,
+    }
+    let pats = cl.pats
+    let matches = cl.matches
+    let positionals: Vec<u64> = []
+    for i in 0..actions.len() {
+        if actions[i].names.is_empty() {
+            positionals.push(i)
+        }
+    }
+    let seen: Vec<bool> = Vec.filled(actions.len(), false)
+    let occs: Vec<Taken> = []
+    let extras: Vec<str> = []
+    let max_opt: i64 = -1
+    for i in 0..matches.len() {
+        if matches[i] is .Some(_) {
+            max_opt = i.to_i64()
+        }
+    }
+    let start: u64 = 0
+    while max_opt >= 0 && start.to_i64() <= max_opt {
+        let next_opt = matches.len()
+        let j = start
+        while j < matches.len() {
+            if matches[j] is .Some(_) {
+                next_opt = j
+                break
+            }
+            j += 1
+        }
+        if start != next_opt {
+            let moved = match consume_positionals(ctx, actions, tokens, pats, mut positionals, mut occs, mut seen, start) {
+                .Err(e) => return .Err(e),
+                .Ok(v) => v,
+            }
+            if moved > start {
+                start = moved
+                continue
+            }
+            start = moved
+        }
+        if matches[start] is .None {
+            for e in start..next_opt {
+                extras.push(tokens[e].clone())
+            }
+            start = next_opt
+        }
+        match consume_optional(ctx, actions, tokens, pats, matches, start, mut occs, mut seen, mut extras) {
+            .Err(e) => return .Err(e),
+            .Ok(step) => match step {
+                .Advance(n) => start = n,
+                .Help => return .Ok(CoreOut.Help),
+                .Version => return .Ok(CoreOut.Version),
+            },
+        }
+    }
+    let stop = match consume_positionals(ctx, actions, tokens, pats, mut positionals, mut occs, mut seen, start) {
+        .Err(e) => return .Err(e),
+        .Ok(v) => v,
+    }
+    for i in stop..tokens.len() {
+        extras.push(tokens[i].clone())
+    }
+    let missing: Vec<str> = []
+    for i in 0..actions.len() {
+        if !seen[i] && actions[i].required {
+            missing.push(actions[i].display.clone())
+        }
+    }
+    if !missing.is_empty() {
+        let msg = ""
+        msg.push("the following arguments are required: ")
+        msg.push(std.text.join(missing, ", "))
+        return .Err(make_error(ctx, msg))
+    }
+    .Ok(CoreOut.Parsed(ParseData { occurrences: occs, extras: extras }))
+}
+
+
+priv fn mk_action(kind: SKind, nargs: NKind, names: Vec<str>, display: str, key: str, required: bool, int_type: bool, choices: Vec<str>) -> Action {
+    Action {
+        kind: kind,
+        nargs: nargs,
+        names: names.clone(),
+        display: display.clone(),
+        key: key.clone(),
+        required: required,
+        int_type: int_type,
+        choices: choices.clone(),
+    }
+}
+
+priv fn vec_one(s: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(s.clone())
+    v
+}
+
+priv fn vec_two(a: str, b: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+priv fn vec_choices(choices: [str]) -> Vec<str> {
+    let v: Vec<str> = []
+    for c in choices {
+        v.push(c.clone())
+    }
+    v
+}
+
+priv fn act_help() -> Action {
+    mk_action(.Help, .Zero, vec_two("-h", "--help"), "-h/--help", "help", false, false, [])
+}
+
+priv fn act_version() -> Action {
+    mk_action(.Version, .Zero, vec_one("--version"), "--version", "version", false, false, [])
+}
+
+priv fn opt_one(key: str, name: str) -> Action {
+    mk_action(.Store, .One, vec_one(name), name.clone(), key, false, false, [])
+}
+
+priv fn opt_one_req(key: str, name: str) -> Action {
+    mk_action(.Store, .One, vec_one(name), name.clone(), key, true, false, [])
+}
+
+priv fn opt_int(key: str, name: str) -> Action {
+    mk_action(.Store, .One, vec_one(name), name.clone(), key, false, true, [])
+}
+
+priv fn opt_flag(key: str, name: str) -> Action {
+    mk_action(.Flag, .Zero, vec_one(name), name.clone(), key, false, false, [])
+}
+
+priv fn opt_choice(key: str, name: str, choices: [str], required: bool) -> Action {
+    mk_action(.Store, .One, vec_one(name), name.clone(), key, required, false, vec_choices(choices))
+}
+
+priv fn opt_plus(key: str, name: str) -> Action {
+    mk_action(.Store, .OneOrMore, vec_one(name), name.clone(), key, false, false, [])
+}
+
+priv fn opt_star(key: str, name: str) -> Action {
+    mk_action(.Store, .ZeroOrMore, vec_one(name), name.clone(), key, false, false, [])
+}
+
+priv fn pos_one(key: str, choices: [str]) -> Action {
+    mk_action(.Store, .One, [], key.clone(), key, true, false, vec_choices(choices))
+}
+
+priv fn pos_int(key: str) -> Action {
+    mk_action(.Store, .One, [], key.clone(), key, true, true, [])
+}
+
+priv fn pos_opt(key: str) -> Action {
+    mk_action(.Store, .Optional, [], key.clone(), key, false, false, [])
+}
+
+priv fn pos_star(key: str) -> Action {
+    mk_action(.Store, .ZeroOrMore, [], key.clone(), key, true, false, [])
+}
+
+priv fn pos_remainder(key: str) -> Action {
+    mk_action(.Store, .Remainder, [], key.clone(), key, true, false, [])
+}
+
+priv fn pos_parser(key: str, choices: [str]) -> Action {
+    mk_action(.Store, .Parser, [], key.clone(), key, true, false, vec_choices(choices))
+}
+
+priv fn root_actions() -> Vec<Action> {
+    let a: Vec<Action> = []
+    a.push(act_help())
+    a.push(opt_one("root", "--root"))
+    a.push(act_version())
+    a.push(pos_parser("cmd", command_names()))
+    a
+}
+
+priv fn actions_for(cmd: Command) -> Vec<Action> {
+    let a: Vec<Action> = []
+    a.push(act_help())
+    match cmd {
+        .Init => {
+            a.push(opt_one("goal", "--goal"))
+            a.push(opt_one("request", "--request"))
+            a.push(opt_one("request_file", "--request-file"))
+            a.push(opt_choice("kind", "--kind", ["general", "code", "research"], false))
+            a.push(opt_one("worker", "--worker"))
+        }
+        .Status => {}
+        .Brief => {
+            a.push(pos_one("role", ["critic", "worker", "verifier", "diagnose", "task"]))
+            a.push(pos_opt("id"))
+            a.push(opt_one("layer", "--layer"))
+            a.push(opt_one("only", "--only"))
+        }
+        .Roles => {
+            a.push(opt_plus("set", "--set"))
+            a.push(opt_int("context", "--context"))
+            a.push(opt_star("skip", "--skip"))
+            a.push(opt_one("quote", "--quote"))
+            a.push(opt_flag("test", "--test"))
+            a.push(opt_int("timeout", "--timeout"))
+        }
+        .Ask => {
+            a.push(pos_one("role", ["critic", "worker", "verifier", "diagnose"]))
+            a.push(opt_one("layer", "--layer"))
+            a.push(opt_one("only", "--only"))
+            a.push(opt_one("say", "--say"))
+            a.push(opt_int("timeout", "--timeout"))
+        }
+        .Tasks => {}
+        .Task => {
+            a.push(pos_one("do", ["start", "done", "sync", "again", "handover", "allow"]))
+            a.push(pos_star("ids"))
+            a.push(opt_one("why", "--why"))
+            a.push(opt_one("kept", "--kept"))
+            a.push(opt_one("note", "--note"))
+        }
+        .Spawn => {
+            a.push(opt_int("timeout", "--timeout"))
+        }
+        .Tell => {
+            a.push(pos_one("sender", []))
+            a.push(pos_one("type", ["assumption", "change", "question", "blocked"]))
+            a.push(pos_one("text", []))
+            a.push(opt_one("to", "--to"))
+        }
+        .Inbox => {
+            a.push(pos_one("who", []))
+            a.push(opt_int("wait", "--wait"))
+        }
+        .Wait => {
+            a.push(opt_int("seconds", "--seconds"))
+        }
+        .Reply => {
+            a.push(pos_one("n", []))
+            a.push(pos_one("who", []))
+            a.push(pos_one("text", []))
+        }
+        .Critic => {
+            a.push(pos_one("file", []))
+        }
+        .Lock => {}
+        .Amend => {
+            a.push(opt_one_req("reason", "--reason"))
+        }
+        .Check => {
+            a.push(opt_flag("dry", "--dry"))
+        }
+        .Verdict => {
+            a.push(pos_one("file", []))
+        }
+        .Diagnose => {
+            a.push(pos_one("file", []))
+        }
+        .Run => {
+            a.push(opt_int("timeout", "--timeout"))
+            a.push(pos_remainder("command"))
+        }
+        .Out => {
+            a.push(pos_int("n"))
+            a.push(opt_one("grep", "--grep"))
+            a.push(opt_one("lines", "--lines"))
+        }
+        .Reopen => {
+            a.push(pos_one("layer", []))
+            a.push(opt_one_req("why", "--why"))
+        }
+        .Decide => {
+            a.push(opt_choice("choice", "--choice", ["retry", "accept", "stop"], true))
+            a.push(opt_one_req("quote", "--quote"))
+        }
+        .Note => {
+            a.push(pos_one("text", []))
+        }
+        .Alone => {
+            a.push(opt_one_req("why", "--why"))
+        }
+        .Pause => {
+            a.push(opt_one_req("waiting_for", "--waiting-for"))
+        }
+        .Claims => {
+            a.push(opt_one("who", "--from"))
+            a.push(opt_one("add", "--add"))
+        }
+        .Cover => {
+            a.push(opt_flag("hashes", "--hashes"))
+        }
+        .Finish => {}
+        .Report => {}
+        .Gate => {
+            a.push(opt_flag("rerun", "--rerun"))
+        }
+        .HookStop => {}
+        .Archive => {
+            a.push(opt_flag("unfinished", "--unfinished"))
+        }
+    }
+    a
+}
+
+
+priv fn key_id(actions: [Action], key: str) -> u64 {
+    for i in 0..actions.len() {
+        if actions[i].key == key {
+            return i
+        }
+    }
+    0
+}
+
+priv fn last_raw(occs: [Taken], aid: u64) -> Option<RawValue> {
+    let found: Option<RawValue> = .None
+    for i in 0..occs.len() {
+        if occs[i].action_id == aid {
+            found = .Some(occs[i].value.clone())
+        }
+    }
+    found
+}
+
+priv fn last_str(occs: [Taken], aid: u64) -> Option<str> {
+    match last_raw(occs, aid) {
+        .Some(RawValue.StrVal(s)) => .Some(s),
+        _ => .None,
+    }
+}
+
+priv fn last_int(occs: [Taken], aid: u64) -> Option<i64> {
+    match last_raw(occs, aid) {
+        .Some(RawValue.IntVal(n)) => .Some(n),
+        _ => .None,
+    }
+}
+
+priv fn last_strs(occs: [Taken], aid: u64) -> Option<Vec<str>> {
+    match last_raw(occs, aid) {
+        .Some(RawValue.Strs(vs)) => .Some(vs),
+        _ => .None,
+    }
+}
+
+priv fn has_occ(occs: [Taken], aid: u64) -> bool {
+    for i in 0..occs.len() {
+        if occs[i].action_id == aid {
+            return true
+        }
+    }
+    false
+}
+
+priv fn all_sets(occs: [Taken], aid: u64) -> Option<Vec<Vec<str>>> {
+    let out: Vec<Vec<str>> = []
+    let any = false
+    for i in 0..occs.len() {
+        if occs[i].action_id == aid {
+            any = true
+            match occs[i].value.clone() {
+                .Strs(vs) => out.push(vs),
+                _ => {}
+            }
+        }
+    }
+    if any {
+        .Some(out)
+    } else {
+        .None
+    }
+}
+
+priv fn req_str(occs: [Taken], actions: [Action], key: str) -> str {
+    last_str(occs, key_id(actions, key)) ?? ""
+}
+
+priv fn req_int(occs: [Taken], actions: [Action], key: str, fallback: i64) -> i64 {
+    last_int(occs, key_id(actions, key)) ?? fallback
+}
+
+priv fn opt_str(occs: [Taken], actions: [Action], key: str) -> Option<str> {
+    last_str(occs, key_id(actions, key))
+}
+
+priv fn flag_of(occs: [Taken], actions: [Action], key: str) -> bool {
+    has_occ(occs, key_id(actions, key))
+}
+
+priv fn build_invocation(cmd: Command, actions: [Action], occs: [Taken]) -> Invocation {
+    match cmd {
+        .Init => {
+            let kind: str = opt_str(occs, actions, "kind") ?? "general"
+            let size: str = opt_str(occs, actions, "size") ?? "standard"
+            let worker: str = opt_str(occs, actions, "worker") ?? "worker"
+            Invocation.Init(InitOptions {
+                goal: opt_str(occs, actions, "goal"),
+                request: opt_str(occs, actions, "request"),
+                request_file: opt_str(occs, actions, "request_file"),
+                kind: kind,
+                size: size,
+                worker: worker,
+            })
+        }
+        .Status => Invocation.Status,
+        .Brief => {
+            let id = opt_str(occs, actions, "id")
+            Invocation.Brief(BriefOptions {
+                role: req_str(occs, actions, "role"),
+                id: id,
+                layer: opt_str(occs, actions, "layer"),
+                only: opt_str(occs, actions, "only"),
+            })
+        }
+        .Roles => {
+            let context = last_int(occs, key_id(actions, "context"))
+            let skip = last_strs(occs, key_id(actions, "skip"))
+            let quote: str = opt_str(occs, actions, "quote") ?? ""
+            Invocation.Roles(RolesOptions {
+                set_values: all_sets(occs, key_id(actions, "set")),
+                context: context,
+                skip: skip,
+                quote: quote,
+                test_flag: flag_of(occs, actions, "test"),
+                timeout: req_int(occs, actions, "timeout", 180),
+            })
+        }
+        .Ask => {
+            Invocation.Ask(AskOptions {
+                role: req_str(occs, actions, "role"),
+                layer: opt_str(occs, actions, "layer"),
+                only: opt_str(occs, actions, "only"),
+                say: opt_str(occs, actions, "say"),
+                timeout: req_int(occs, actions, "timeout", 3600),
+            })
+        }
+        .Tasks => Invocation.Tasks,
+        .Task => {
+            let ids: Vec<str> = last_strs(occs, key_id(actions, "ids")) ?? []
+            let why: str = opt_str(occs, actions, "why") ?? ""
+            let kept: str = opt_str(occs, actions, "kept") ?? ""
+            let note: str = opt_str(occs, actions, "note") ?? ""
+            Invocation.Task(TaskOptions {
+                do: req_str(occs, actions, "do"),
+                ids: ids,
+                why: why,
+                kept: kept,
+                note: note,
+            })
+        }
+        .Spawn => {
+            Invocation.Spawn(SpawnOptions { timeout: req_int(occs, actions, "timeout", 3600) })
+        }
+        .Tell => {
+            Invocation.Tell(TellOptions {
+                sender: req_str(occs, actions, "sender"),
+                message_type: req_str(occs, actions, "type"),
+                text: req_str(occs, actions, "text"),
+                to: opt_str(occs, actions, "to"),
+            })
+        }
+        .Inbox => {
+            Invocation.Inbox(InboxOptions {
+                who: req_str(occs, actions, "who"),
+                wait: req_int(occs, actions, "wait", 0),
+            })
+        }
+        .Wait => {
+            Invocation.Wait(WaitOptions { seconds: req_int(occs, actions, "seconds", 100) })
+        }
+        .Reply => {
+            Invocation.Reply(ReplyOptions {
+                n: req_str(occs, actions, "n"),
+                who: req_str(occs, actions, "who"),
+                text: req_str(occs, actions, "text"),
+            })
+        }
+        .Critic => {
+            Invocation.Critic(FileOptions { file: req_str(occs, actions, "file") })
+        }
+        .Lock => Invocation.Lock,
+        .Amend => {
+            Invocation.Amend(AmendOptions { reason: req_str(occs, actions, "reason") })
+        }
+        .Check => {
+            Invocation.Check(CheckOptions { dry: flag_of(occs, actions, "dry") })
+        }
+        .Verdict => {
+            Invocation.Verdict(FileOptions { file: req_str(occs, actions, "file") })
+        }
+        .Diagnose => {
+            Invocation.Diagnose(FileOptions { file: req_str(occs, actions, "file") })
+        }
+        .Run => {
+            let command: Vec<str> = last_strs(occs, key_id(actions, "command")) ?? []
+            Invocation.Run(RunOptions {
+                timeout: req_int(occs, actions, "timeout", 900),
+                command: command,
+            })
+        }
+        .Out => {
+            Invocation.Out(OutOptions {
+                n: req_int(occs, actions, "n", 0),
+                grep: opt_str(occs, actions, "grep"),
+                lines: opt_str(occs, actions, "lines"),
+            })
+        }
+        .Reopen => {
+            Invocation.Reopen(ReopenOptions {
+                layer: req_str(occs, actions, "layer"),
+                why: req_str(occs, actions, "why"),
+            })
+        }
+        .Decide => {
+            Invocation.Decide(DecideOptions {
+                choice: req_str(occs, actions, "choice"),
+                quote: req_str(occs, actions, "quote"),
+            })
+        }
+        .Note => {
+            Invocation.Note(NoteOptions { text: req_str(occs, actions, "text") })
+        }
+        .Alone => {
+            Invocation.Alone(AloneOptions { why: req_str(occs, actions, "why") })
+        }
+        .Pause => {
+            Invocation.Pause(PauseOptions { waiting_for: req_str(occs, actions, "waiting_for") })
+        }
+        .Claims => {
+            let who: str = opt_str(occs, actions, "who") ?? "lead"
+            Invocation.Claims(ClaimsOptions {
+                who: who,
+                add: opt_str(occs, actions, "add"),
+            })
+        }
+        .Cover => {
+            Invocation.Cover(CoverOptions { hashes: flag_of(occs, actions, "hashes") })
+        }
+        .Finish => Invocation.Finish,
+        .Report => Invocation.Report,
+        .Gate => {
+            Invocation.Gate(GateOptions { rerun: flag_of(occs, actions, "rerun") })
+        }
+        .HookStop => Invocation.HookStop,
+        .Archive => {
+            Invocation.Archive(ArchiveOptions { unfinished: flag_of(occs, actions, "unfinished") })
+        }
+    }
+}
+
+priv fn parse_subcommand(cmd: Command, tokens: [str]) -> Result<SubParsed, ParseError> {
+    let name = Command.name(cmd)
+    let prog = "bones $name"
+    let usage = usage_of(help_for(cmd))
+    let ctx = ParserCtx { prog: prog, usage: usage }
+    let actions = actions_for(cmd)
+    match parse_core(ctx, actions, tokens) {
+        .Err(e) => .Err(e),
+        .Ok(outcome) => match outcome {
+            .Help => .Ok(SubParsed {
+                invocation: Invocation.Help(.Some(cmd)),
+                extras: [],
+                early: true,
+            }),
+            .Version => .Ok(SubParsed {
+                invocation: Invocation.Version,
+                extras: [],
+                early: true,
+            }),
+            .Parsed(data) => {
+                let inv = build_invocation(cmd, actions, data.occurrences)
+                .Ok(SubParsed {
+                    invocation: inv,
+                    extras: data.extras,
+                    early: false,
+                })
+            }
+        },
+    }
+}
+
+priv fn root_help() -> str {
+    "usage: bones [-h] [--root ROOT] [--version]\n                {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n\nbones-first: the big picture first, details later, proof always.\n\npositional arguments:\n  {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n    init                start a task\n    status              where are we and what is next\n    brief               print a ready prompt for a role, for any model\n    roles               show, set or test which model plays which role\n    ask                 send the brief to the model chosen for a role and hand\n                        in the answer\n    tasks               the tasks of this layer: what is ready, running, done\n    task                start, hand in or continue tasks\n    spawn               run every task with the worker's command, as many at a\n                        time as the plan allows\n    tell                a message to the other tasks or the lead\n    inbox               messages that wait for an answer\n    wait                lead: until a worker asks something or hands in\n    reply               answer a message\n    critic              submit a review of the contract\n    lock                freeze the contract and start\n    amend               change a locked contract, on the record\n    check               prove the current layer\n    verdict             submit the verifier's judgement\n    diagnose            submit the proven cause after three failures\n    run                 run a command, keep the output out of the conversation\n    out                 search a stored output\n    reopen              go back to a layer\n    decide              record the USER's decision\n    note                remember a problem outside the scope\n    alone               no fresh context and no user: go on, openly unreviewed\n    pause               wait for the user\n    claims              check that facts have sources, or hand in those of one\n                        task\n    cover               check that files were read in full\n    finish              prove everything once more and write the report\n    report              write .bones/REPORT.md\n    gate                exit 0 only if finished and unchanged\n    hook-stop           for agent stop hooks\n    archive             put the task away\n\noptions:\n  -h, --help            show this help message and exit\n  --root ROOT           project folder (default: search upwards from here)\n  --version             show program's version number and exit\n"
+}
+
+priv fn command_help(c: Command) -> str {
+    match c {
+        .Init => "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--worker WORKER]\n\noptions:\n  -h, --help            show this help message and exit\n  --goal GOAL           one sentence; can also be written into the contract\n                        later\n  --request REQUEST     the user's own words, complete and unchanged\n  --request-file REQUEST_FILE\n                        the same from a text file\n  --kind {general,code,research}\n  --worker WORKER       name of whoever does the work\n",
+        .Status => "usage: bones status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Brief => "usage: bones brief [-h] [--layer LAYER] [--only ONLY]\n                      {critic,worker,verifier,diagnose,task} [id]\n\npositional arguments:\n  {critic,worker,verifier,diagnose,task}\n  id                    the task, for the role task\n\noptions:\n  -h, --help            show this help message and exit\n  --layer LAYER\n  --only ONLY           verifier: only these criteria, e.g. L3.1,L3.2\n",
+        .Roles => "usage: bones roles [-h] [--set ROLE [NAME [COMMAND] ...]]\n                      [--context TOKENS] [--skip [TOPIC ...]] [--quote QUOTE]\n                      [--test] [--timeout TIMEOUT]\n\noptions:\n  -h, --help            show this help message and exit\n  --set ROLE [NAME [COMMAND] ...]\n  --context TOKENS      the most one agent may have to hold; the user decides\n  --skip [TOPIC ...]    topics every new task leaves out unless the user asks;\n                        none: clear the list\n  --quote QUOTE         context: the user's own words\n  --test                send one short message to every command\n  --timeout TIMEOUT\n",
+        .Ask => "usage: bones ask [-h] [--layer LAYER] [--only ONLY] [--say SAY]\n                    [--timeout TIMEOUT]\n                    {critic,worker,verifier,diagnose}\n\npositional arguments:\n  {critic,worker,verifier,diagnose}\n\noptions:\n  -h, --help            show this help message and exit\n  --layer LAYER\n  --only ONLY           verifier: only these criteria, e.g. L3.1,L3.2\n  --say SAY             an extra message, for example the worker's own view\n                        for a diagnosis\n  --timeout TIMEOUT\n",
+        .Tasks => "usage: bones tasks [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Task => "usage: bones task [-h] [--why WHY] [--kept KEPT] [--note NOTE]\n                     {start,done,sync,again,handover,allow} [ids ...]\n\npositional arguments:\n  {start,done,sync,again,handover,allow}\n  ids\n\noptions:\n  -h, --help            show this help message and exit\n  --why WHY             again: what is wrong with it; allow: why it needs\n                        these files\n  --kept KEPT           done: why the other version of a file both changed is\n                        not needed\n  --note NOTE           handover: what is done, what is missing, what was\n                        learned\n",
+        .Spawn => "usage: bones spawn [-h] [--timeout TIMEOUT]\n\noptions:\n  -h, --help         show this help message and exit\n  --timeout TIMEOUT\n",
+        .Tell => "usage: bones tell [-h] [--to TO]\n                     sender {assumption,change,question,blocked} text\n\npositional arguments:\n  sender                your task id, or lead\n  {assumption,change,question,blocked}\n  text\n\noptions:\n  -h, --help            show this help message and exit\n  --to TO               ids separated by commas, or lead; without it the\n                        script picks who is concerned\n",
+        .Inbox => "usage: bones inbox [-h] [--wait SECONDS] who\n\npositional arguments:\n  who\n\noptions:\n  -h, --help      show this help message and exit\n  --wait SECONDS  wait that long for something new\n",
+        .Wait => "usage: bones wait [-h] [--seconds SECONDS]\n\noptions:\n  -h, --help         show this help message and exit\n  --seconds SECONDS\n",
+        .Reply => "usage: bones reply [-h] n who text\n\npositional arguments:\n  n           number, several as 1,2,5, or all\n  who\n  text\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Critic => "usage: bones critic [-h] file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Lock => "usage: bones lock [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Amend => "usage: bones amend [-h] --reason REASON\n\noptions:\n  -h, --help       show this help message and exit\n  --reason REASON\n",
+        .Check => "usage: bones check [-h] [--dry]\n\noptions:\n  -h, --help  show this help message and exit\n  --dry\n",
+        .Verdict => "usage: bones verdict [-h] file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Diagnose => "usage: bones diagnose [-h] file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Run => "usage: bones run [-h] [--timeout TIMEOUT] ...\n\npositional arguments:\n  command\n\noptions:\n  -h, --help         show this help message and exit\n  --timeout TIMEOUT\n",
+        .Out => "usage: bones out [-h] [--grep GREP] [--lines LINES] n\n\npositional arguments:\n  n\n\noptions:\n  -h, --help     show this help message and exit\n  --grep GREP\n  --lines LINES\n",
+        .Reopen => "usage: bones reopen [-h] --why WHY layer\n\npositional arguments:\n  layer\n\noptions:\n  -h, --help  show this help message and exit\n  --why WHY\n",
+        .Decide => "usage: bones decide [-h] --choice {retry,accept,stop} --quote QUOTE\n\noptions:\n  -h, --help            show this help message and exit\n  --choice {retry,accept,stop}\n  --quote QUOTE\n",
+        .Note => "usage: bones note [-h] text\n\npositional arguments:\n  text\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Alone => "usage: bones alone [-h] --why WHY\n\noptions:\n  -h, --help  show this help message and exit\n  --why WHY\n",
+        .Pause => "usage: bones pause [-h] --waiting-for WAITING_FOR\n\noptions:\n  -h, --help            show this help message and exit\n  --waiting-for WAITING_FOR\n",
+        .Claims => "usage: bones claims [-h] [--from WHO] [--add FILE]\n\noptions:\n  -h, --help  show this help message and exit\n  --from WHO\n  --add FILE\n",
+        .Cover => "usage: bones cover [-h] [--hashes]\n\noptions:\n  -h, --help  show this help message and exit\n  --hashes\n",
+        .Finish => "usage: bones finish [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Report => "usage: bones report [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Gate => "usage: bones gate [-h] [--rerun]\n\noptions:\n  -h, --help  show this help message and exit\n  --rerun\n",
+        .HookStop => "usage: bones hook-stop [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+        .Archive => "usage: bones archive [-h] [--unfinished]\n\noptions:\n  -h, --help    show this help message and exit\n  --unfinished\n",
+    }
+}

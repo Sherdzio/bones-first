@@ -1,3 +1,6 @@
-__pycache__/
-*.pyc
 .bones/
+blood/bones
+blood/bones.exe
+blood/bones_v20
+blood/bones_v20.exe
+*-result.json

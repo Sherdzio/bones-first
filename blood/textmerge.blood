@@ -1,0 +1,674 @@
+namespace bones_first.textmerge
+
+pub const MAX_LINES: u64 = 200_000
+pub const MIDDLE: str = "======= and here the other version"
+
+priv const NONE: u64 = 18_446_744_073_709_551_615
+
+@derive(Copy, Eq)
+priv struct Block {
+    a: u64
+    b: u64
+    n: u64
+}
+
+@derive(Copy, Eq)
+priv struct Stable {
+    base: u64
+    a: u64
+    b: u64
+    n: u64
+}
+
+@derive(Copy, Eq)
+priv struct Pair {
+    i: u64
+    j: u64
+}
+
+@derive(Copy)
+priv struct Range4 {
+    i: u64
+    k: u64
+    j: u64
+    m: u64
+}
+
+@derive(Copy, Eq)
+priv enum Ending {
+    Absent
+    Crlf
+    Lf
+    Mixed
+}
+
+priv fn cmp_block(x: Block, y: Block) -> std.Ordering {
+    x.a.cmp(y.a).then(x.b.cmp(y.b)).then(x.n.cmp(y.n))
+}
+
+priv fn lower_bound(ends: Vec<u64>, want: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = ends.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        if ends[mid] < want {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn anchors(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Pair> {
+    let seen: Map<Vec<u8>, u64> = Map.new()
+    for i in 0..a.len() {
+        if seen.index_of_slice_opt(a[i]) is .Some(idx) {
+            seen.with_value_mut(idx) { mut v => v = NONE }
+        } else {
+            seen.insert(a[i].clone(), i)
+        }
+    }
+    let there: Map<Vec<u8>, u64> = Map.new()
+    for j in 0..b.len() {
+        if there.index_of_slice_opt(b[j]) is .Some(idx) {
+            there.with_value_mut(idx) { mut v => v = NONE }
+        } else {
+            there.insert(b[j].clone(), j)
+        }
+    }
+    let pairs: Vec<Pair> = []
+    let skeys = seen.keys_view()
+    let svals = seen.values_view()
+    let tvals = there.values_view()
+    for t in 0..skeys.len() {
+        let i: u64 = svals[t]
+        if i != NONE {
+            if there.index_of_slice_opt(skeys[t]) is .Some(ti) {
+                let j: u64 = tvals[ti]
+                if j != NONE {
+                    pairs.push(Pair { i: i, j: j })
+                }
+            }
+        }
+    }
+    let ends: Vec<u64> = []
+    let best: Vec<Pair> = []
+    let before: Map<u64, Pair> = Map.new()
+    for p in pairs {
+        let k: u64 = lower_bound(ends, p.j)
+        if k > 0 {
+            before.insert(p.i, best[k - 1])
+        }
+        if k == ends.len() {
+            ends.push(p.j)
+            best.push(p)
+        } else {
+            ends[k] = p.j
+            best[k] = p
+        }
+    }
+    let out: Vec<Pair> = []
+    let start: Option<Pair> = if best.len() > 0 { .Some(best[best.len() - 1]) } else { .None }
+    loop (cur: Option<Pair> = start) {
+        if cur is .Some(p) {
+            out.push(p)
+            continue(before.lookup(p.i))
+        } else {
+            break
+        }
+    }
+    out.reverse()
+    out
+}
+
+priv fn few_edits(a: [Vec<u8>], b: [Vec<u8>], most: u64) -> Vec<Block> {
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    let total: u64 = la + lb
+    let limit: u64 = if total < most { total } else { most }
+    let ids: Map<Vec<u8>, u64> = Map.new()
+    let counts: Vec<u64> = []
+    let aid: Vec<u64> = Vec.with_capacity(la)
+    for i in 0..la {
+        if ids.index_of_slice_opt(a[i]) is .Some(id) {
+            aid.push(id)
+            counts[id] += 1
+        } else {
+            let id: u64 = counts.len()
+            ids.insert(a[i].clone(), id)
+            counts.push(1)
+            aid.push(id)
+        }
+    }
+    let bid: Vec<u64> = Vec.with_capacity(lb)
+    let common: u64 = 0
+    for j in 0..lb {
+        if ids.index_of_slice_opt(b[j]) is .Some(id) {
+            bid.push(id)
+            let c: u64 = counts[id]
+            if c > 0 {
+                counts[id] = c - 1
+                common += 1
+            }
+        } else {
+            let id: u64 = counts.len()
+            ids.insert(b[j].clone(), id)
+            counts.push(0)
+            bid.push(id)
+        }
+    }
+    if common == 0 {
+        return []
+    }
+    if total > most && common * 2 < total - most {
+        return []
+    }
+    let off_i: i64 = most.to_i64() + 2
+    let size: u64 = most * 2 + 5
+    let ends: Vec<u64> = Vec.filled(size, 0)
+    let hist_len: u64 = (limit + 1) * (limit + 2) / 2
+    let history: Vec<u64> = Vec.with_capacity(hist_len)
+    for d in 0..=limit {
+        let di: i64 = d.to_i64()
+        let idx0: u64 = (off_i - di).to_u64()
+        let count: u64 = d + 1
+        let idx = idx0
+        let k: i64 = -di
+        let left: u64 = ends[idx - 1]
+        let right: u64 = ends[idx + 1]
+        for kk in 0..count {
+            let x0: u64 = if kk == 0 || (kk != d && left < right) {
+                right
+            } else {
+                left + 1
+            }
+            let y0: u64 = if k >= 0 { x0 - k.to_u64() } else { x0 + (-k).to_u64() }
+            let x = x0
+            let y = y0
+            while x < la && y < lb && aid[x] == bid[y] {
+                x += 1
+                y += 1
+            }
+            ends[idx] = x
+            history.push(x)
+            if x >= la && y >= lb {
+                let out: Vec<Block> = []
+                let bx = la
+                let by = lb
+                for rev in 0..=d {
+                    let e: u64 = d - rev
+                    let kc: i64 = bx.to_i64() - by.to_i64()
+                    if e == 0 {
+                        if bx > 0 {
+                            out.push(Block { a: 0, b: 0, n: bx })
+                        }
+                        break
+                    }
+                    let ei: i64 = e.to_i64()
+                    let e_off: u64 = e * (e - 1) / 2
+                    let p: i64 = if kc == -ei {
+                        kc + 1
+                    } else if kc == ei {
+                        kc - 1
+                    } else {
+                        let t_prev: u64 = ((kc - 1 + (ei - 1)) / 2).to_u64()
+                        let t_next: u64 = ((kc + 1 + (ei - 1)) / 2).to_u64()
+                        if history[e_off + t_prev] < history[e_off + t_next] {
+                            kc + 1
+                        } else {
+                            kc - 1
+                        }
+                    }
+                    let idx_i: i64 = (p + (ei - 1)) / 2
+                    let u: u64 = history[e_off + idx_i.to_u64()]
+                    let w_i: i64 = u.to_i64() - p
+                    let s: u64 = if p == kc + 1 { u } else { u + 1 }
+                    if bx > s {
+                        let b0_i: i64 = s.to_i64() - kc
+                        out.push(Block { a: s, b: b0_i.to_u64(), n: bx - s })
+                    }
+                    bx = u
+                    by = w_i.to_u64()
+                }
+                out.reverse()
+                return out
+            }
+            idx += 2
+            k += 2
+            if kk + 1 < count {
+                left = right
+                right = ends[idx + 1]
+            }
+        }
+    }
+    []
+}
+
+priv fn longest_match(a: [Vec<u8>], b: [Vec<u8>], alo: u64, ahi: u64, blo: u64, bhi: u64) -> Block {
+    let na: u64 = ahi - alo
+    let nb: u64 = bhi - blo
+    let rows: Vec<u64> = Vec.filled(na * nb, 0)
+    let besti: u64 = alo
+    let bestj: u64 = blo
+    let bestsize: u64 = 0
+    for ii in 0..na {
+        let ai: u64 = alo + ii
+        for jj in 0..nb {
+            let bj: u64 = blo + jj
+            if std.bytes.eq(a[ai], b[bj]) {
+                let mut_diag: u64 = 0
+                if ii > 0 && jj > 0 {
+                    mut_diag = rows[(ii - 1) * nb + (jj - 1)]
+                }
+                let k: u64 = mut_diag + 1
+                rows[ii * nb + jj] = k
+                if k > bestsize {
+                    bestsize = k
+                    besti = ai + 1 - k
+                    bestj = bj + 1 - k
+                }
+            } else {
+                rows[ii * nb + jj] = 0
+            }
+        }
+    }
+    Block { a: besti, b: bestj, n: bestsize }
+}
+
+priv fn matching_blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    let found: Vec<Block> = []
+    if la > 0 && lb > 0 {
+        let queue: Vec<Range4> = [Range4 { i: 0, k: la, j: 0, m: lb }]
+        while queue.len() > 0 {
+            let r = queue[queue.len() - 1]
+            queue.truncate(queue.len() - 1)
+            let hit = longest_match(a, b, r.i, r.k, r.j, r.m)
+            if hit.n > 0 {
+                found.push(hit)
+                if r.i < hit.a && r.j < hit.b {
+                    queue.push(Range4 { i: r.i, k: hit.a, j: r.j, m: hit.b })
+                }
+                if hit.a + hit.n < r.k && hit.b + hit.n < r.m {
+                    queue.push(Range4 { i: hit.a + hit.n, k: r.k, j: hit.b + hit.n, m: r.m })
+                }
+            }
+        }
+    }
+    found.sort_by { x, y => cmp_block(x, y) }
+    let non: Vec<Block> = []
+    let i1: u64 = 0
+    let j1: u64 = 0
+    let k1: u64 = 0
+    for b2 in found {
+        if i1 + k1 == b2.a && j1 + k1 == b2.b {
+            k1 += b2.n
+        } else {
+            if k1 != 0 {
+                non.push(Block { a: i1, b: j1, n: k1 })
+            }
+            i1 = b2.a
+            j1 = b2.b
+            k1 = b2.n
+        }
+    }
+    if k1 != 0 {
+        non.push(Block { a: i1, b: j1, n: k1 })
+    }
+    non
+}
+
+priv fn blocks(a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let todo: Vec<Range4> = [Range4 { i: 0, k: a.len(), j: 0, m: b.len() }]
+    while todo.len() > 0 {
+        let r = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let i = r.i
+        let k = r.k
+        let j = r.j
+        let m = r.m
+        let lo: u64 = 0
+        while i + lo < k && j + lo < m && std.bytes.eq(a[i + lo], b[j + lo]) {
+            lo += 1
+        }
+        if lo > 0 {
+            out.push(Block { a: i, b: j, n: lo })
+        }
+        let ia = i + lo
+        let jb = j + lo
+        let hi: u64 = 0
+        while ia < k - hi && jb < m - hi && std.bytes.eq(a[k - 1 - hi], b[m - 1 - hi]) {
+            hi += 1
+        }
+        let k2 = k - hi
+        let m2 = m - hi
+        if hi > 0 {
+            out.push(Block { a: k2, b: m2, n: hi })
+        }
+        if ia == k2 || jb == m2 {
+            continue
+        }
+        let large: bool = (k2 - ia) * (m2 - jb) > 250_000
+        let at: Vec<Pair> = if large { anchors(a[ia..k2], b[jb..m2]) } else { [] }
+        if at.len() > 0 {
+            let x: u64 = 0
+            let y: u64 = 0
+            for p in at {
+                todo.push(Range4 { i: ia + x, k: ia + p.i, j: jb + y, m: jb + p.j })
+                out.push(Block { a: ia + p.i, b: jb + p.j, n: 1 })
+                x = p.i + 1
+                y = p.j + 1
+            }
+            todo.push(Range4 { i: ia + x, k: k2, j: jb + y, m: m2 })
+        } else {
+            let eq: Vec<Block> = if large {
+                few_edits(a[ia..k2], b[jb..m2], 1500)
+            } else {
+                matching_blocks(a[ia..k2], b[jb..m2])
+            }
+            for q in eq {
+                if q.n > 0 {
+                    out.push(Block { a: ia + q.a, b: jb + q.b, n: q.n })
+                }
+            }
+        }
+    }
+    out.sort_by { x, y => cmp_block(x, y) }
+    out
+}
+
+priv fn stable_lines(base: [Vec<u8>], a: [Vec<u8>], b: [Vec<u8>]) -> Vec<Stable> {
+    let x = blocks(base, a)
+    let y = blocks(base, b)
+    let i: u64 = 0
+    let j: u64 = 0
+    let out: Vec<Stable> = []
+    while i < x.len() && j < y.len() {
+        let bx: u64 = x[i].a
+        let ax: u64 = x[i].b
+        let nx: u64 = x[i].n
+        let by: u64 = y[j].a
+        let cy: u64 = y[j].b
+        let ny: u64 = y[j].n
+        let lo: u64 = if bx > by { bx } else { by }
+        let bx_end: u64 = bx + nx
+        let by_end: u64 = by + ny
+        let hi: u64 = if bx_end < by_end { bx_end } else { by_end }
+        if lo < hi {
+            out.push(Stable { base: lo, a: ax + lo - bx, b: cy + lo - by, n: hi - lo })
+        }
+        if bx_end < by_end {
+            i += 1
+        } else {
+            j += 1
+        }
+    }
+    out.push(Stable { base: base.len(), a: a.len(), b: b.len(), n: 0 })
+    out
+}
+
+priv fn slice_eq(a: [Vec<u8>], a0: u64, a1: u64, b: [Vec<u8>], b0: u64, b1: u64) -> bool {
+    let n: u64 = a1 - a0
+    if n != b1 - b0 {
+        return false
+    }
+    for i in 0..n {
+        if !std.bytes.eq(a[a0 + i], b[b0 + i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn table_ok(old: [Vec<u8>], old0: u64, mine: [Vec<u8>], mine0: u64, theirs: [Vec<u8>], theirs0: u64, n: u64) -> bool {
+    for i in 0..n {
+        let o_eq_x: bool = std.bytes.eq(old[old0 + i], mine[mine0 + i])
+        let o_eq_y: bool = std.bytes.eq(old[old0 + i], theirs[theirs0 + i])
+        let x_eq_y: bool = std.bytes.eq(mine[mine0 + i], theirs[theirs0 + i])
+        if !(o_eq_x || o_eq_y || x_eq_y) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ends_crlf(line: [u8]) -> bool {
+    line.len() >= 2 && line[line.len() - 2] == '\r' && line[line.len() - 1] == '\n'
+}
+
+priv fn ends_lf(line: [u8]) -> bool {
+    line.len() >= 1 && line[line.len() - 1] == '\n'
+}
+
+priv fn range_any_crlf(lines: [Vec<u8>], from: u64, to: u64) -> bool {
+    for i in from..to {
+        if ends_crlf(lines[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn append_range(mut out: Vec<Vec<u8>>, lines: [Vec<u8>], from: u64, to: u64) {
+    for i in from..to {
+        out.push(lines[i].clone())
+    }
+}
+
+priv fn append_closed(mut out: Vec<Vec<u8>>, lines: [Vec<u8>], from: u64, to: u64, crlf: bool) {
+    if from >= to {
+        return
+    }
+    for i in from..(to - 1) {
+        out.push(lines[i].clone())
+    }
+    let last = lines[to - 1].clone()
+    if !ends_lf(lines[to - 1]) {
+        if crlf {
+            last.push_byte('\r')
+        }
+        last.push_byte('\n')
+    }
+    out.push(last)
+}
+
+priv fn marker_line(prefix: str, body: str, crlf: bool) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_str(prefix)
+    v.push_str(body)
+    if crlf {
+        v.push_byte('\r')
+    }
+    v.push_byte('\n')
+    v
+}
+
+priv fn merge_lines(base: [Vec<u8>], mine: [Vec<u8>], theirs: [Vec<u8>], names: (str, str)) -> (Vec<Vec<u8>>, u64) {
+    let stables = stable_lines(base, mine, theirs)
+    let out: Vec<Vec<u8>> = []
+    let conflicts: u64 = 0
+    let z: u64 = 0
+    let p: u64 = 0
+    let q: u64 = 0
+    for st in stables {
+        let sb: u64 = st.base
+        let sm: u64 = st.a
+        let s_th: u64 = st.b
+        let table_same_len: bool = (sb - z) == (sm - p) && (sm - p) == (s_th - q)
+        if slice_eq(mine, p, sm, theirs, q, s_th) || slice_eq(theirs, q, s_th, base, z, sb) {
+            append_range(mut out, mine, p, sm)
+        } else if slice_eq(mine, p, sm, base, z, sb) {
+            append_range(mut out, theirs, q, s_th)
+        } else if table_same_len && table_ok(base, z, mine, p, theirs, q, sb - z) {
+            for i in 0..(sb - z) {
+                if std.bytes.eq(theirs[q + i], base[z + i]) {
+                    out.push(mine[p + i].clone())
+                } else {
+                    out.push(theirs[q + i].clone())
+                }
+            }
+        } else {
+            conflicts += 1
+            let crlf: bool = range_any_crlf(mine, p, sm) || range_any_crlf(theirs, q, s_th)
+            out.push(marker_line("<<<<<<< ", names.0, crlf))
+            append_closed(mut out, mine, p, sm, crlf)
+            out.push(marker_line(MIDDLE, "", crlf))
+            append_closed(mut out, theirs, q, s_th, crlf)
+            out.push(marker_line(">>>>>>> ", names.1, crlf))
+        }
+        append_range(mut out, base, sb, sb + st.n)
+        z = sb + st.n
+        p = sm + st.n
+        q = s_th + st.n
+    }
+    (out, conflicts)
+}
+
+priv fn byte_lines(lines: [str]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = Vec.with_capacity(lines.len())
+    for i in 0..lines.len() {
+        out.push(std.bytes.of_str(lines[i]))
+    }
+    out
+}
+
+pub fn merge(base: [str], mine: [str], theirs: [str], names: (str, str)) -> (Vec<str>, u64) {
+    let bb = byte_lines(base)
+    let mm = byte_lines(mine)
+    let tt = byte_lines(theirs)
+    let (raw, n) = merge_lines(bb, mm, tt, names)
+    let out: Vec<str> = Vec.with_capacity(raw.len())
+    for line in raw {
+        out.push(std.bytes.to_str(line) ?? "")
+    }
+    (out, n)
+}
+
+priv fn is_binary(x: [u8]) -> bool {
+    let i: u64 = 0
+    while i < x.len() {
+        let c: u8 = x[i]
+        if c == '\0' {
+            return true
+        }
+        if c == '\r' {
+            if i + 1 >= x.len() || x[i + 1] != '\n' {
+                return true
+            }
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+priv fn ending_of(x: [u8]) -> Ending {
+    let lf: u64 = 0
+    let crlf: u64 = 0
+    let i: u64 = 0
+    while i < x.len() {
+        if x[i] == '\n' {
+            lf += 1
+            if i > 0 && x[i - 1] == '\r' {
+                crlf += 1
+            }
+        }
+        i += 1
+    }
+    if lf == 0 {
+        .Absent
+    } else if crlf == lf {
+        .Crlf
+    } else if crlf == 0 {
+        .Lf
+    } else {
+        .Mixed
+    }
+}
+
+priv fn copy_bytes(x: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(x.len())
+    out.push_bytes(x)
+    out
+}
+
+priv fn replace_crlf(x: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(x.len())
+    let i: u64 = 0
+    while i < x.len() {
+        if i + 1 < x.len() && x[i] == '\r' && x[i + 1] == '\n' {
+            out.push_byte('\n')
+            i += 2
+        } else {
+            out.push_byte(x[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn lf_to_crlf(x: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(x.len() + x.len() / 8)
+    for i in 0..x.len() {
+        if x[i] == '\n' {
+            out.push_byte('\r')
+        }
+        out.push_byte(x[i])
+    }
+    out
+}
+
+priv fn split_lines(x: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < x.len() {
+        if x[i] == '\n' {
+            let line: Vec<u8> = []
+            line.push_bytes(x[start..i + 1])
+            out.push(line)
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < x.len() {
+        let line: Vec<u8> = []
+        line.push_bytes(x[start..x.len()])
+        out.push(line)
+    }
+    out
+}
+
+pub fn merge_bytes(base: [u8], mine: [u8], theirs: [u8], names: (str, str)) -> Option<(Vec<u8>, u64)> {
+    if is_binary(base) || is_binary(mine) || is_binary(theirs) {
+        return .None
+    }
+    let eb: Ending = ending_of(base)
+    let em: Ending = ending_of(mine)
+    let et: Ending = ending_of(theirs)
+    let mixed: bool = eb == .Mixed || em == .Mixed || et == .Mixed
+    let nb: Vec<u8> = if mixed { copy_bytes(base) } else { replace_crlf(base) }
+    let nm: Vec<u8> = if mixed { copy_bytes(mine) } else { replace_crlf(mine) }
+    let nt: Vec<u8> = if mixed { copy_bytes(theirs) } else { replace_crlf(theirs) }
+    let pb = split_lines(nb)
+    let pm = split_lines(nm)
+    let pt = split_lines(nt)
+    if pb.len() > MAX_LINES || pm.len() > MAX_LINES || pt.len() > MAX_LINES {
+        return .None
+    }
+    let (lines, n) = merge_lines(pb, pm, pt, names)
+    let merged: Vec<u8> = []
+    for line in lines {
+        merged.push_bytes(line)
+    }
+    let want_crlf: bool = !mixed && (et == .Crlf || (et == .Absent && em == .Crlf))
+    if want_crlf {
+        .Some((lf_to_crlf(merged), n))
+    } else {
+        .Some((merged, n))
+    }
+}

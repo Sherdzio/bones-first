@@ -1,0 +1,1284 @@
+namespace bones_first.brief_tests
+
+priv const CONTRACT_BASIC: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","worker_touched.txt"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[{"q":"Which timezone should timestamps use?","answer":"UTC","status":"assumed"}],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":["add a dark mode"]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"python -c \"print('ok')\""},{"id":"L1.2","text":"the report page reads well","judge":"Does the page make the report clear?","watch":["app.py"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","judge":"Does the guide name each case?","watch":["docs/**"]}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"uses":["browser"],"check":"python -c \"print('ok')\""},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/**"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"python -c \"print('ok')\""}]},{"id":"L3","scale":5,"name":"Polish","touch":[],"criteria":[{"id":"L3.1","text":"the final command passes","check":"python -c \"print('ok')\""}]}]}"#
+
+priv fn parse_j(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ?? std.json.Value.Null
+}
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn json_file(root: str, rel: str, v: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_text(root, rel, bones_first.brief.pretty_json(v))?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn vec_strings(items: [str]) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in items {
+        std.buf.push(mut b, .Str(x.clone()))
+    }
+    std.json.Value.List { items: b }
+}
+
+priv fn vec_values(items: [std.json.Value]) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in items {
+        std.buf.push(mut b, x.clone())
+    }
+    std.json.Value.List { items: b }
+}
+
+priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+priv fn rec(root: str, kind: str, data: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, data)?
+}
+
+priv fn rec_json(root: str, kind: str, json: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, parse_j(json))?
+}
+
+priv fn fixture_with(root: str, c: std.json.Value, request: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    put_text(root, "app.py", "print('ok')\n")?
+    put_text(root, "docs/guide.md", "# Guide\n")?
+    put_text(root, "shared.txt", "shared\n")?
+    json_file(root, ".bones/contract.json", c.clone())?
+    let base = pairs_obj(bones_first.io.manifest(root, []))
+    json_file(root, ".bones/baseline.json", base.clone())?
+    let init = std.json.object()
+    init.push("worker", .Str("Claude".clone()))
+    init.push("version", .Str("1".clone()))
+    init.push("baseline", .Str(bones_first.io.digest(base)))
+    init.push("request", .Str(request.clone()))
+    rec(root, "init", init.finish())?
+}
+
+priv fn fixture_basic(root: str, request: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    fixture_with(root, parse_j(CONTRACT_BASIC), request)?
+}
+
+priv fn lock_contract(root: str, c: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    json_file(root, ".bones/contract.locked.json", c.clone())?
+    let ids: Vec<str> = []
+    for x in bones_first.state.layers_of(c.clone()) {
+        if bones_first.contract.field(x, "id") is .Some(v) {
+            if bones_first.contract.as_str(v) is .Some(s) {
+                ids.push(s)
+            }
+        }
+    }
+    let o = std.json.object()
+    o.push("contract", .Str(bones_first.io.digest(c)))
+    o.push("order", vec_strings(ids))
+    o.push("defs", std.json.object().finish())
+    o.push("tasks", std.json.object().finish())
+    o.push("same", vec_strings([]))
+    o.push("same_layers", vec_strings([]))
+    o.push("where", std.json.object().finish())
+    o.push("prepared", std.json.object().finish())
+    rec(root, "lock", o.finish())?
+}
+
+priv fn same_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_key(v: std.json.Value, key: str) -> bool {
+    bones_first.contract.has_field(v, key)
+}
+
+priv fn text_has(v: std.json.Value, key: str, part: str) -> bool {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => std.text.contains(bones_first.brief.pretty_json(x), part),
+        .None => false,
+    }
+}
+
+priv fn material_of(body: str) -> std.json.Value {
+    let marker = "\n## Material\n\n```json\n"
+    let parts = std.text.split(body, marker)
+    if parts.len() < 2 {
+        return .Null
+    }
+    let rest = parts[1].clone()
+    let end = std.text.split(rest, "\n```\n")
+    if end.is_empty() {
+        return .Null
+    }
+    parse_j(end[0].clone())
+}
+
+priv fn task_contract() -> std.json.Value {
+    let tasks: Vec<std.json.Value> = []
+    for i in 1..=11 {
+        let t = std.json.object()
+        let id: str = "T${i}"
+        t.push("id", .Str(id.clone()))
+        if i == 11 {
+            t.push("goal", .Str("task T11 changes only its own separate file".clone()))
+            t.push("reads", vec_strings(["docs/unique11.md".clone()]))
+            t.push("writes", vec_strings(["src/t11.py".clone()]))
+            t.push("shares", vec_strings(["unique11.txt".clone()]))
+            t.push("gives", .Str("the result of task T11 for the report".clone()))
+            t.push("assumes", vec_strings(["the report page keeps unique11.txt separate".clone()]))
+            t.push("uses", vec_strings([]))
+            t.push("check", .Str("python -c \"print('ok')\"".clone()))
+        } else {
+            t.push("goal", .Str("task ${id} changes its own file for the report page".clone()))
+            if i == 5 {
+                t.push("reads", vec_strings(["src/t1.py".clone(), "shared.txt".clone()]))
+            } else {
+                t.push("reads", vec_strings(["shared.txt".clone()]))
+            }
+            if i == 9 {
+                t.push("writes", vec_strings(["bulk/**".clone()]))
+            } else {
+                t.push("writes", vec_strings(["src/t${i}.py".clone()]))
+            }
+            if i == 4 {
+                t.push("shares", vec_strings(["shared.txt".clone(), "only4.txt".clone()]))
+            } else {
+                t.push("shares", vec_strings(["shared.txt".clone(), "common.txt".clone()]))
+            }
+            t.push("gives", .Str("the result of task ${id} for the report".clone()))
+            t.push("assumes", vec_strings(["the report page uses shared.txt".clone()]))
+            t.push("uses", vec_strings([]))
+            t.push("check", .Str("python -c \"print('ok')\"".clone()))
+            if i == 2 {
+                t.push("needs", vec_strings(["T1".clone()]))
+                t.push("why_waits", .Str("it uses the file produced by T1".clone()))
+            }
+            if i == 3 {
+                t.push("needs", vec_strings(["T2".clone()]))
+                t.push("why_waits", .Str("it uses the result handed over by T2".clone()))
+            }
+            if i == 5 {
+                t.push("needs", vec_strings(["T1".clone()]))
+                t.push("why_waits", .Str("it reads the generated src/t1.py output".clone()))
+            }
+            if i == 10 {
+                t.push("own_lead", .Bool(true))
+            }
+        }
+        tasks.push(t.finish())
+    }
+    let layers: Vec<std.json.Value> = []
+    let l1 = std.json.object()
+    l1.push("id", .Str("L1".clone()))
+    l1.push("scale", .Number { value: std.json.Number { text: "1" } })
+    l1.push("name", .Str("Frame".clone()))
+    l1.push("touch", vec_strings(["app.py".clone()]))
+    let l1k = std.json.object()
+    l1k.push("id", .Str("L1.1".clone()))
+    l1k.push("text", .Str("the page renders the report heading".clone()))
+    l1k.push("check", .Str("python -c \"print('ok')\"".clone()))
+    l1.push("criteria", vec_values([l1k.finish()]))
+    layers.push(l1.finish())
+    let l2 = std.json.object()
+    l2.push("id", .Str("L2".clone()))
+    l2.push("scale", .Number { value: std.json.Number { text: "4" } })
+    l2.push("name", .Str("Details".clone()))
+    l2.push("touch", vec_strings(["docs/**".clone()]))
+    let l2k = std.json.object()
+    l2k.push("id", .Str("L2.1".clone()))
+    l2k.push("text", .Str("the guide explains every listed case".clone()))
+    l2k.push("judge", .Str("Does the guide name each case?".clone()))
+    l2k.push("watch", vec_strings(["docs/**".clone()]))
+    l2.push("criteria", vec_values([l2k.finish()]))
+    l2.push("tasks", vec_values(tasks))
+    layers.push(l2.finish())
+    let l3 = std.json.object()
+    l3.push("id", .Str("L3".clone()))
+    l3.push("scale", .Number { value: std.json.Number { text: "5" } })
+    l3.push("name", .Str("Polish".clone()))
+    l3.push("touch", vec_strings([]))
+    let l3k = std.json.object()
+    l3k.push("id", .Str("L3.1".clone()))
+    l3k.push("text", .Str("the final command passes".clone()))
+    l3k.push("check", .Str("python -c \"print('ok')\"".clone()))
+    l3.push("criteria", vec_values([l3k.finish()]))
+    layers.push(l3.finish())
+    let c = std.json.object()
+    c.push("goal", .Str("The report page renders every listed case correctly".clone()))
+    c.push("kind", .Str("research".clone()))
+    c.push("size", .Str("standard".clone()))
+    c.push("rules", vec_strings([]))
+    c.push("in_scope", vec_strings(["app.py".clone(), "docs/**".clone()]))
+    c.push("out_of_scope", vec_strings(["billing system".clone(), "mobile app".clone()]))
+    c.push("ignore", vec_strings([".bones/**".clone()]))
+    c.push("read_fully", vec_strings([]))
+    c.push("skip_topics", vec_strings(["performance tuning".clone(), "packaging".clone()]))
+    c.push("questions", vec_values([]))
+    c.push("layers", vec_values(layers))
+    c.finish()
+}
+
+priv fn write_roles(root: str, worker_cmd: str, critic_cmd: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let roles = std.json.object()
+    let critic = std.json.object()
+    critic.push("name", .Str("Carl".clone()))
+    critic.push("command", .Str(critic_cmd.clone()))
+    roles.push("critic", critic.finish())
+    let worker = std.json.object()
+    worker.push("name", .Str("Wendy".clone()))
+    worker.push("command", .Str(worker_cmd.clone()))
+    roles.push("worker", worker.finish())
+    let verifier = std.json.object()
+    verifier.push("name", .Str("Vera".clone()))
+    verifier.push("command", .Str("echo ok".clone()))
+    roles.push("verifier", verifier.finish())
+    let diagnose = std.json.object()
+    diagnose.push("name", .Str("Doc".clone()))
+    diagnose.push("command", .Str("echo ok".clone()))
+    roles.push("diagnose", diagnose.finish())
+    json_file(root, "roles.json", roles.finish())?
+}
+
+
+test "pretty json find_json and role references" {
+    let v = parse_j(r#"{"z":1.50,"a":"caf\u00e9 \u2014","arr":[true,null,{"k":"v"}],"empty":[],"obj":{}}"#)
+    let want = "{\n  \"z\": 1.5,\n  \"a\": \"café —\",\n  \"arr\": [\n    true,\n    null,\n    {\n      \"k\": \"v\"\n    }\n  ],\n  \"empty\": [],\n  \"obj\": {}\n}"
+    assert bones_first.brief.pretty_json(v) == want
+    let nums = parse_j("{\"big\":1e20,\"small\":1e-6,\"p\":0.0001,\"r\":1000000000000000.0}")
+    let nums_want = "{\n  \"big\": 1e+20,\n  \"small\": 1e-06,\n  \"p\": 0.0001,\n  \"r\": 1000000000000000.0\n}"
+    assert bones_first.brief.pretty_json(nums) == nums_want
+    assert bones_first.brief.comma_u64(1234567) == "1,234,567"
+    assert bones_first.brief.comma_u64(999) == "999"
+
+    let found = bones_first.brief.find_json("intro {\"findings\":[1]} and ```json\n{\"findings\":[],\"x\":{\"y\":[1,2]}}\n``` then {\"other\":2}", "findings")
+    match found {
+        .Some(x) => {
+            assert bones_first.contract.field(x.clone(), "findings") == .Some(parse_j("[]"))
+            assert bones_first.contract.field(x.clone(), "x") == .Some(parse_j("{\"y\":[1,2]}"))
+        },
+        .None => assert false,
+    }
+    assert bones_first.brief.find_json("nothing here", "findings") is .None
+    assert bones_first.brief.find_json("{\"findings\":1} {\"findings\":2}", "missing") is .None
+
+    for role in ["critic", "worker", "verifier", "diagnose", "task"] {
+        match bones_first.brief.role_reference(role.clone()) {
+            .Some(t) => {
+                assert std.text.ends_with(t.clone(), "\n")
+                assert t.len() > 300
+                if role == "critic" {
+                    assert std.text.starts_with(t.clone(), "# You are the critic\n")
+                    assert std.text.contains(t, "Answer with this JSON")
+                }
+            },
+            .None => assert false,
+        }
+    }
+    assert bones_first.brief.role_reference("nobody") is .None
+}
+
+@target(os: "windows")
+test "only_the_lead guards a model started by ask" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let root = "C:\\work\\report".clone()
+        std.sys.Env.Test.set("BONES_ROLE", "worker|C:\\work\\report".clone())
+        match try bones_first.brief.only_the_lead(root.clone(), "verdict".clone(), false, "".clone(), []) {
+            .Err(e) => {
+                assert same_list(e.problems, ["you are the worker: bones verdict is for the lead"])
+                assert e.next == "do your part and answer; use bones check --dry to rehearse"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "brief".clone(), false, "".clone(), []) {
+            .Ok(_) => assert true,
+            .Err(_) => assert false,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "check".clone(), true, "".clone(), []) {
+            .Ok(_) => assert true,
+            .Err(_) => assert false,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "check".clone(), false, "".clone(), []) {
+            .Ok(_) => assert false,
+            .Err(_) => assert true,
+        }
+        match try bones_first.brief.only_the_lead("C:\\work\\other".clone(), "verdict".clone(), false, "".clone(), []) {
+            .Ok(_) => assert true,
+            .Err(_) => assert false,
+        }
+        std.sys.Env.Test.set("BONES_ROLE", "task T1|C:/work/report/".clone())
+        let ids1: Vec<str> = ["T1".clone()]
+        match try bones_first.brief.only_the_lead(root.clone(), "task".clone(), false, "start".clone(), ids1.clone()) {
+            .Ok(_) => assert true,
+            .Err(_) => assert false,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "task".clone(), false, "again".clone(), ids1.clone()) {
+            .Ok(_) => assert false,
+            .Err(_) => assert true,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "tell".clone(), false, "".clone(), []) {
+            .Ok(_) => assert true,
+            .Err(_) => assert false,
+        }
+        match try bones_first.brief.only_the_lead(root.clone(), "lock".clone(), false, "".clone(), []) {
+            .Ok(_) => assert false,
+            .Err(_) => assert true,
+        }
+        std.sys.Env.Test.set("BONES_ROLE", "worker|/tmp/proj/../proj".clone())
+        match try bones_first.brief.only_the_lead("/tmp/proj".clone(), "verdict".clone(), false, "".clone(), []) {
+            .Err(e) => assert same_list(e.problems, ["you are the worker: bones verdict is for the lead"]),
+            .Ok(_) => assert false,
+        }
+        std.sys.Env.Test.set("BONES_ROLE", "worker|/tmp/PROJ".clone())
+        match std.path.host_flavor() {
+            .Posix => match try bones_first.brief.only_the_lead("/tmp/proj".clone(), "verdict".clone(), false, "".clone(), []) {
+                .Ok(_) => assert true,
+                .Err(_) => assert false,
+            },
+            .Windows => match try bones_first.brief.only_the_lead("/tmp/proj".clone(), "verdict".clone(), false, "".clone(), []) {
+                .Ok(_) => assert false,
+                .Err(_) => assert true,
+            },
+        }
+    }
+}
+
+
+
+
+test "critic brief report and refusal paths" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-critic")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let roles_path = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path)
+        std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+        let request = "Please build the report page and keep the guide accurate for every case we listed"
+        fixture_basic(root.clone(), request.clone())?
+        let c = parse_j(CONTRACT_BASIC)
+        rec_json(root.clone(), "critic", r#"{"contract":"x","by":"critic: Carl","open":2,"findings":[{"severity":"blocking","claim":"The layer order misses the data format","evidence":"in contract layers","status":"open"},{"severity":"major","claim":"The guide has no owner in the cards","evidence":"in docs","status":"open"},{"severity":"minor","claim":"Naming could be shorter","evidence":"app.py","status":"open"}],"order_risk":"If the first layer is wrong the later guide work is wasted"}"#)?
+        let old = std.json.object()
+        old.push("goal", .Str("The old report page goal before the change".clone()))
+        json_file(root.clone(), ".bones/contract.locked.json", old.finish())?
+        rec_json(root.clone(), "amend", r#"{"reason":"the report gained another listed case","was":"old","now":"new"}"#)?
+        json_file(root.clone(), ".bones/conflicts.json", parse_j(r#"{"names":["report","widget"],"dependencies":[]}"#))?
+        json_file(root.clone(), ".bones/claims.json", parse_j(r#"{"claims":[{"claim":"The report is opened by internal staff only","status":"sourced","source":"docs/guide.md:1"},{"claim":"The page fits on one screen","status":"inference","basis":"app.py layout"},{"claim":"Nobody needs dark mode","status":"unverified"}]}"#))?
+        rec_json(root.clone(), "note", r#"{"text":"The old label looks inconsistent"}"#)?
+        put_text(root.clone(), "app.py", "print('changed')\n")?
+        put_text(root.clone(), "new_file.txt", "new\n")?
+
+        let body = bones_first.brief.brief_text(root.clone(), "critic".clone(), .None, .None, .None)?
+        assert std.text.starts_with(body.clone(), "# You are the critic\n")
+        assert std.text.ends_with(body.clone(), "\n```\n\nLeave these topics out unless the user asks: performance tuning, packaging. Exception: one concrete, severe danger gets one sentence.\n")
+        assert std.text.contains(body.clone(), "\n## This contract was reviewed before\n\nReviews have to come to an end. First check whether each of `earlier_findings` is solved")
+        assert !std.text.contains(body.clone(), "Naming could be shorter")
+        assert std.text.contains(body.clone(), "The layer order misses the data format")
+        let mat = material_of(body.clone())
+        assert has_key(mat.clone(), "contract")
+        assert has_key(mat.clone(), "the_users_own_words")
+        assert text_has(mat.clone(), "the_users_own_words", request)
+        assert has_key(mat.clone(), "content")
+        assert text_has(mat.clone(), "limit_of_tokens_per_agent", "100000")
+        assert has_key(mat.clone(), "conflicts_found_with_what_exists")
+        assert text_has(mat.clone(), "calculated_from_the_cards", "\"L2\"")
+        assert text_has(mat.clone(), "earlier_findings", "The guide has no owner in the cards")
+        assert text_has(mat.clone(), "reasons_for_the_change", "the report gained another listed case")
+        assert has_key(mat.clone(), "contract_before_the_change")
+        assert !has_key(mat.clone(), "failed_before")
+
+        let path = bones_first.brief.report(root.clone(), .None)?
+        assert std.text.ends_with(path.clone(), "REPORT.md")
+        let rep = read_file(path.clone())?
+        assert std.text.starts_with(rep.clone(), "# The report page renders every listed case correctly\n\nStatus: NOT finished\n")
+        assert std.text.contains(rep.clone(), "**L1 Frame** - open")
+        assert std.text.contains(rep.clone(), "- L1.1 the page renders the report heading: `python -c \"print('ok')\"` -> not run")
+        assert std.text.contains(rep.clone(), "- L1.2 the report page reads well: no verdict")
+        assert std.text.contains(rep.clone(), "| Task | Layer | After | State | Failed attempts | Files |")
+        assert std.text.contains(rep.clone(), "| T1 app.py renders the report heading correctly | L2 | - | open | 0 | - |")
+        assert std.text.contains(rep.clone(), "- The report is opened by internal staff only: docs/guide.md:1")
+        assert std.text.contains(rep.clone(), "- The page fits on one screen: follows from app.py layout")
+        assert std.text.contains(rep.clone(), "- Nobody needs dark mode: not verified")
+        assert std.text.contains(rep.clone(), "## Changed files\n- app.py\n- new_file.txt\n")
+        assert std.text.contains(rep.clone(), "## Not proven\n- assumption: Which timezone should timestamps use? -> UTC")
+        assert std.text.contains(rep.clone(), "- judged by eye, not measured: L1.2 the report page reads well")
+        assert std.text.contains(rep.clone(), "## Left out on request\n- performance tuning\n- packaging\n")
+        assert std.text.contains(rep.clone(), "## Proposals beyond the request, not carried out\n- add a dark mode\n")
+        assert std.text.contains(rep.clone(), "## Noticed, not changed\n- The old label looks inconsistent\n")
+        assert std.text.contains(rep.clone(), "## What went back\n- contract amended: the report gained another listed case")
+
+        let done = std.json.object()
+        let info = std.json.object()
+        info.push("unverified", vec_strings(["claim x".clone(), "claim y".clone()]))
+        done.push("info", info.finish())
+        let p2 = bones_first.brief.report(root.clone(), .Some(done.finish()))?
+        let rep2 = read_file(p2)?
+        assert std.text.contains(rep2.clone(), "Status: finished")
+        assert std.text.contains(rep2.clone(), "- unverified claim: claim x\n- unverified claim: claim y")
+
+        put_text(root.clone(), ".bones/contract.json", "{}")?
+        match try bones_first.brief.report(root.clone(), .None) {
+            .Err(e) => {
+                assert !e.problems.is_empty()
+                assert e.next == "complete the contract first"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.brief_text(root.clone(), "nobody".clone(), .None, .None, .None) {
+            .Err(e) => {
+                assert same_list(e.problems, ["no brief for role nobody"])
+                assert e.next == "bones brief critic|worker|verifier|diagnose|task"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "worker and diagnose briefs with failures and analyses" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-worker")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let roles_path = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path)
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let request = "Please build the report page and keep the guide accurate for every case we listed"
+        fixture_basic(root.clone(), request)?
+        let c = parse_j(CONTRACT_BASIC)
+        lock_contract(root.clone(), c.clone())?
+        rec_json(root.clone(), "check", r#"{"layer":"L1","ok":false,"counts":true,"results":[{"criterion":"L1.1","ok":false,"why":"exit code 3","tail":"boom\nmore","out":1}],"guards":["guard problem"]}"#)?
+        rec_json(root.clone(), "task_fail", r#"{"task":"T9","layer":"L1","problems":["first old problem","second old problem"]}"#)?
+        let man = bones_first.io.manifest(root.clone(), [".bones/**".clone()])
+        let layer1 = bones_first.state.layers_of(c.clone())[0].clone()
+        let crits1 = bones_first.contract.list_items(bones_first.contract.field(layer1.clone(), "criteria") ?? .Null) ?? []
+        let k12 = crits1[1].clone()
+        let watch = bones_first.checks.doubted(root.clone(), c.clone(), layer1.clone(), k12.clone(), man)
+        let vd = std.json.object()
+        vd.push("criterion", .Str("L1.2".clone()))
+        vd.push("pass", .Bool(false))
+        vd.push("observed", .Str("the heading overlaps the table".clone()))
+        vd.push("evidence", vec_strings([]))
+        vd.push("doubt", .Bool(true))
+        vd.push("watch", .Str(watch))
+        let vr = std.json.object()
+        vr.push("layer", .Str("L1".clone()))
+        vr.push("by", .Str("verifier: Vera".clone()))
+        vr.push("verdicts", vec_values([vd.finish()]))
+        rec(root.clone(), "verdict", vr.finish())?
+        rec_json(root.clone(), "reopen", r#"{"layer":"L1","why":"a fresh look showed a gap","counts":false}"#)?
+        rec_json(root.clone(), "diagnose", r#"{"layer":"L1","layer_at_fault":"L1","critic":"critic: Carl","cause":"stale cache never refreshed","looked_at":[{"where":"app.py cache block","learned":"cache keeps old value"}],"proof":{"files":["app.py"]},"repair_plan":"refresh the cache on load"}"#)?
+        rec_json(root.clone(), "task_fail", r#"{"task":"T9","layer":"L1","problems":["third problem","fourth problem"]}"#)?
+
+        let body = bones_first.brief.brief_text(root.clone(), "worker".clone(), .None, .None, .None)?
+        assert std.text.starts_with(body.clone(), "# You are the worker\n")
+        assert std.text.contains(body.clone(), "## Material\n\n```json\n")
+        assert std.text.contains(body.clone(), "Leave these topics out unless the user asks: performance tuning, packaging.")
+        let want_end = "\nThe script: `${script}`\n"
+        assert std.text.ends_with(body.clone(), want_end)
+        let mat = material_of(body.clone())
+        assert has_key(mat.clone(), "goal")
+        assert text_has(mat.clone(), "do_now", "\"id\": \"L1\"")
+        assert text_has(mat.clone(), "do_not_touch_yet", "Details")
+        assert text_has(mat.clone(), "may_change", "app.py")
+        assert text_has(mat.clone(), "not_part_of_the_task", "billing system")
+        assert text_has(mat.clone(), "what_failed_last", "finding of the verifier: L1.2: the heading overlaps the table")
+        assert text_has(mat.clone(), "what_failed_last", "task T9: fourth problem")
+        assert text_has(mat.clone(), "why_it_is_open_again", "a fresh look showed a gap")
+        assert text_has(mat.clone(), "known_causes", "stale cache never refreshed")
+        assert text_has(mat.clone(), "known_causes", "refresh the cache on load")
+
+        match try bones_first.brief.brief_text(root.clone(), "diagnose".clone(), .None, .None, .None) {
+            .Err(e) => {
+                assert same_list(e.problems, ["no layer needs a wider search now"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+        rec_json(root.clone(), "check", r#"{"layer":"L2","ok":false,"counts":true,"results":[{"criterion":"L2.1","ok":false,"why":"verdict failed","tail":"other layer tail","out":1}],"guards":[]}"#)?
+        for i in 1..=3 {
+            let why = "exit code ${i + 3}"
+            let tail = "failure ${i}\nsecond line"
+            rec_json(root.clone(), "check", "{\"layer\":\"L1\",\"ok\":false,\"counts\":true,\"results\":[{\"criterion\":\"L1.1\",\"ok\":false,\"why\":\"${why}\",\"tail\":\"failure ${i}\",\"out\":1}],\"guards\":[]}")?
+            let _ = tail
+        }
+        rec_json(root.clone(), "task_fail", r#"{"task":"T9","layer":"L1","problems":["task problem one"]}"#)?
+        let db = bones_first.brief.brief_text(root.clone(), "diagnose".clone(), .None, .None, .None)?
+        assert std.text.starts_with(db.clone(), "# Worker and critic: find the cause together\n")
+        let dm = material_of(db.clone())
+        assert has_key(dm.clone(), "contract")
+        assert text_has(dm.clone(), "layer", "L1")
+        assert has_key(dm.clone(), "failures")
+        assert text_has(dm.clone(), "failures_in_other_layers", "\"L2\"")
+        assert has_key(dm.clone(), "earlier_causes_that_did_not_help")
+        assert text_has(dm.clone(), "earlier_causes_that_did_not_help", "stale cache")
+        assert text_has(dm.clone(), "earlier_causes_that_did_not_help", "stale cache never refreshed")
+        assert has_key(dm.clone(), "whole_contract")
+        assert std.text.ends_with(db.clone(), want_end)
+
+        match try bones_first.brief.brief_text(root.clone(), "worker".clone(), .None, .None, .None) {
+            .Err(e) => assert std.text.contains(e.problems[0].clone(), "failed 3 times"),
+            .Ok(_) => assert false,
+        }
+        let t2 = std.test.TempDir.with_prefix("bones-brief-task-err")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let r2: str = t2.path()
+        fixture_basic(r2.clone(), request.clone())?
+        match try bones_first.brief.task_brief(r2.clone(), .Some("T1".clone())) {
+            .Err(e) => {
+                assert same_list(e.problems, ["the plan is not locked"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "verifier brief filters claims doubts failed_before and all layers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-verifier")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let roles_path = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path)
+        std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+        let c = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"research","size":"standard","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"sharpened":{},"why_no_split":"one page","layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page is clear","judge":"Is it clear?","watch":["app.py"]},{"id":"L1.2","text":"command passes","check":"python -c \"print('ok')\""}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"other check passes","check":"python -c \"print('ok')\""}]}]}"#)
+        fixture_with(root.clone(), c.clone(), "Please research the report page and cite every source used in the guide")?
+        lock_contract(root.clone(), c.clone())?
+        json_file(root.clone(), ".bones/claims.json", parse_j(r#"{"claims":[{"claim":"The report is read by internal staff daily","status":"sourced","source":"https://example.test/report"},{"claim":"Dark mode was requested last year","status":"unverified"}]}"#))?
+        rec_json(root.clone(), "verdict", r#"{"layer":"L1","by":"verifier: Vera","verdicts":[{"criterion":"L1.1","pass":false,"observed":"the heading is missing on the page","evidence":[]}]}"#)?
+        let man = bones_first.io.manifest(root.clone(), [".bones/**".clone()])
+        let layer = bones_first.state.layers_of(c.clone())[0].clone()
+        let crits = bones_first.contract.list_items(bones_first.contract.field(layer.clone(), "criteria") ?? .Null) ?? []
+        let k = crits[0].clone()
+        let watch = bones_first.checks.doubted(root.clone(), c.clone(), layer, k, man)
+        let vd = std.json.object()
+        vd.push("criterion", .Str("L1.1".clone()))
+        vd.push("pass", .Bool(false))
+        vd.push("observed", .Str("the heading overlaps badly".clone()))
+        vd.push("evidence", vec_strings([]))
+        vd.push("doubt", .Bool(true))
+        vd.push("watch", .Str(watch))
+        let vr = std.json.object()
+        vr.push("layer", .Str("L1".clone()))
+        vr.push("by", .Str("verifier: Vera".clone()))
+        vr.push("verdicts", vec_values([vd.finish()]))
+        rec(root.clone(), "verdict", vr.finish())?
+
+        let body = bones_first.brief.brief_text(root.clone(), "verifier".clone(), .None, .None, .None)?
+        assert std.text.starts_with(body.clone(), "# You are the verifier\n")
+        assert std.text.contains(body.clone(), "\n## Some of this failed before\n\nCheck first whether what `failed_before` describes is repaired. Then judge the result as it is now. Do not fail it for a matter of taste an earlier reader accepted.\n")
+        assert !std.text.contains(body.clone(), "The script: `")
+        let mat = material_of(body.clone())
+        assert text_has(mat.clone(), "goal", "The report page renders every listed case correctly")
+        assert has_key(mat.clone(), "contract")
+        assert has_key(mat.clone(), "claims_with_their_sources")
+        assert text_has(mat.clone(), "claims_with_their_sources", "https://example.test/report")
+        assert !text_has(mat.clone(), "claims_with_their_sources", "Dark mode was requested last year")
+        assert text_has(mat.clone(), "criteria_of_other_layers", "L2.1: other check passes")
+        assert !text_has(mat.clone(), "criteria_of_other_layers", "L1.2: command passes")
+        assert text_has(mat.clone(), "answer_these_too_although_they_have_a_command", "L1.1")
+        assert text_has(mat.clone(), "failed_before", "the heading is missing on the page")
+        assert text_has(mat.clone(), "failed_before", "the heading overlaps badly")
+
+        let only = bones_first.brief.brief_text(root.clone(), "verifier".clone(), .Some("L1".clone()), .None, .Some("L1.1".clone()))?
+        let om = material_of(only)
+        assert has_key(om.clone(), "claims_with_their_sources")
+        assert !text_has(om.clone(), "layer", "L1.2")
+        match try bones_first.brief.brief_text(root.clone(), "verifier".clone(), .Some("L2".clone()), .None, .None) {
+            .Err(e) => {
+                assert same_list(e.problems, ["L2 has nothing to judge by eye"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.brief_text(root.clone(), "verifier".clone(), .Some("L9".clone()), .None, .None) {
+            .Err(e) => assert same_list(e.problems, ["L9 has nothing to judge by eye"]),
+            .Ok(_) => assert false,
+        }
+        rec_json(root.clone(), "close", r#"{"layer":"L1"}"#)?
+        rec_json(root.clone(), "close", r#"{"layer":"L2"}"#)?
+        let all = bones_first.brief.brief_text(root.clone(), "verifier".clone(), .None, .None, .None)?
+        let am = material_of(all)
+        assert text_has(am.clone(), "layer", "\"id\": \"all\"")
+        assert text_has(am.clone(), "layer", "L1.1")
+        assert has_key(am.clone(), "failed_before")
+    }
+}
+
+@target(os: "windows")
+test "task brief plans and task table" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-tasks")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let roles_path = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path)
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        for i in 0..6 {
+            put_text(root.clone(), "bulk/f${i}.txt", "bulk ${i}\n")?
+        }
+        let ct = task_contract()
+        fixture_with(root.clone(), ct.clone(), "Please build the report page and keep the guide accurate for every case we listed")?
+        lock_contract(root.clone(), ct.clone())?
+        rec_json(root.clone(), "task_start", r#"{"task":"T1","layer":"L2","base":"base0"}"#)?
+        std.sys.Fs.make_dir_all(join_path(root.clone(), ".bones/work/T1"))?
+        rec_json(root.clone(), "task_allow", r#"{"task":"T1","files":["extra.py","shared2.txt","a_allowed.txt"]}"#)?
+        rec_json(root.clone(), "task_fail", r#"{"task":"T1","layer":"L2","problems":["old problem","another problem"]}"#)?
+        rec_json(root.clone(), "task_again", r#"{"task":"T1","why":"the first attempt was wrong"}"#)?
+        rec_json(root.clone(), "task_start", r#"{"task":"T1","layer":"L2","base":"base1"}"#)?
+        rec_json(root.clone(), "task_sync", r#"{"task":"T1","base":"base1","brought":{"src/other.py":"h1","src/t1.py":"h2"},"conflicts":{}}"#)?
+        rec_json(root.clone(), "task_handover", r#"{"task":"T1","note":"not accepted yet: fix the markup | next: bones check"}"#)?
+        rec_json(root.clone(), "diagnose", r#"{"layer":"L2","layer_at_fault":"L2","critic":"critic: Carl","cause":"the shared format was never written down","looked_at":[{"where":"docs/format.md","learned":"format is missing"}],"proof":{"files":["docs/format.md"]},"repair_plan":"write the shared format down"}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"lead","type":"assumption","text":"I take the shared format for granted","to":["T1","T2"],"fyi":[]}"#)?
+        rec_json(root.clone(), "reply", r#"{"n":1,"from":"T1","text":"T1 has noted the shared format"}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"lead","type":"change","text":"The shared format file has changed now","to":["T2","T3"],"fyi":["T1"]}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"T1","type":"question","text":"Which timezone should the report show?","to":["lead"],"fyi":[]}"#)?
+        rec_json(root.clone(), "reply", r#"{"n":3,"from":"lead","text":"Use UTC for every timestamp shown"}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"lead","type":"blocked","text":"The work is blocked until the format lands","to":["T1"],"fyi":[]}"#)?
+        rec_json(root.clone(), "task_start", r#"{"task":"T10","layer":"L2","base":"base10"}"#)?
+        std.sys.Fs.make_dir_all(join_path(root.clone(), ".bones/work/T10"))?
+
+        let body = bones_first.brief.task_brief(root.clone(), .Some("T1".clone()))?
+        assert std.text.starts_with(body.clone(), "# You work on one task: T1\n")
+        assert !std.text.contains(body.clone(), "TASK")
+        assert !std.text.contains(body.clone(), "BONES tell")
+        assert std.text.contains(body.clone(), "## Every fact needs its source")
+        assert std.text.contains(body.clone(), "claims --from T1 --add FILE")
+        assert std.text.contains(body.clone(), "${script}")
+        assert std.text.contains(body.clone(), "task done T1")
+        assert !std.text.contains(body.clone(), "## You are a lead yourself")
+        let mat = material_of(body.clone())
+        assert text_has(mat.clone(), "goal_of_the_whole", "The report page renders every listed case correctly")
+        assert has_key(mat.clone(), "your_copy")
+        assert text_has(mat.clone(), "your_task", "also_allowed_to_change")
+        assert text_has(mat.clone(), "your_task", "a_allowed.txt")
+        assert text_has(mat.clone(), "your_task", "shared2.txt")
+        assert text_has(mat.clone(), "messages_to_answer", "The work is blocked until the format lands")
+        assert text_has(mat.clone(), "others_take_for_granted", "The shared format file has changed now")
+        assert text_has(mat.clone(), "messages_already_answered", "I take the shared format for granted")
+        assert text_has(mat.clone(), "answers_to_you", "Use UTC for every timestamp shown")
+        assert text_has(mat.clone(), "proven_causes_of_earlier_failures", "the shared format was never written down")
+        assert text_has(mat.clone(), "others_changed_these_files_since_you_started", "src/other.py")
+        let bf = bones_first.contract.field(mat.clone(), "others_changed_these_files_since_you_started") ?? .Null
+        assert bones_first.brief.pretty_json(bf) == "[\n  \"src/other.py\",\n  \"src/t1.py\"\n]"
+        assert text_has(mat.clone(), "what_failed_last", "the first attempt was wrong")
+        assert text_has(mat.clone(), "left_by_the_agent_before_you", "not accepted yet: fix the markup")
+        assert text_has(mat.clone(), "other_tasks", "not_linked_to_yours")
+        assert text_has(mat.clone(), "other_tasks", "T11")
+        assert text_has(mat.clone(), "other_tasks", "\"relation\": \"waits for you\"")
+
+        let body10 = bones_first.brief.task_brief(root.clone(), .Some("T10".clone()))?
+        assert std.text.starts_with(body10.clone(), "# You work on one task: T10\n")
+        assert std.text.contains(body10.clone(), "## You are a lead yourself")
+        let skill_line = "Read `C:\\repo\\SKILL.md`"
+        assert std.text.contains(body10.clone(), skill_line)
+        let w10 = bones_first.io.P(root.clone(), ["work".clone(), "T10".clone()])
+        let root_line = "`--root \"${w10}\"`"
+        assert std.text.contains(body10.clone(), root_line)
+        let m10 = material_of(body10)
+        assert !has_key(m10.clone(), "left_by_the_agent_before_you")
+        assert !has_key(m10.clone(), "what_failed_last")
+
+        let body_again = bones_first.brief.task_brief(root.clone(), .Some("T1".clone()))?
+        assert body_again == body
+
+        match try bones_first.brief.task_brief(root.clone(), .None) {
+            .Err(e) => {
+                assert same_list(e.problems, ["which task?"])
+                assert e.next == "bones brief task T1"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.task_brief(root.clone(), .Some("T99".clone())) {
+            .Err(e) => {
+                assert same_list(e.problems, ["unknown task T99"])
+                assert e.next == "bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.task_brief(root.clone(), .Some("T2".clone())) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T2 is not running"])
+                assert e.next == "bones task start T2"
+            },
+            .Ok(_) => assert false,
+        }
+
+        rec_json(root.clone(), "close", r#"{"layer":"L1"}"#)?
+        let loaded = bones_first.state.load(root.clone())?
+        let s = loaded.0
+        let c = loaded.1
+        let plan = bones_first.brief.show_plan(root.clone(), c.clone())?
+        assert plan.len() > 0
+        assert std.text.starts_with(plan[0].clone(), "  L2: 11 tasks, up to ")
+        assert std.text.contains(plan[0].clone(), "wave(s):")
+        let mut_longest = false
+        let mut_whole = false
+        for line in plan {
+            if std.text.contains(line.clone(), "longest chain: T1 -> T2 -> T3") {
+                mut_longest = true
+            }
+            if std.text.contains(line.clone(), "T9 may change bulk/** (6 files)") {
+                mut_whole = true
+            }
+        }
+        assert mut_longest && mut_whole
+        let facts = bones_first.brief.plan_facts(root.clone(), c.clone())?
+        assert has_key(facts.clone(), "L2")
+        let tasks_view = bones_first.brief.show_tasks(root.clone(), s, c)?
+        assert tasks_view.len() > 0
+        assert std.text.starts_with(tasks_view[0].clone(), "  T1     running: task T1 changes its own file for the report page")
+        let mut_waits = false
+        let mut_ready = false
+        let mut_next = false
+        for line in tasks_view {
+            if std.text.contains(line.clone(), "  T2     waits for T1:") {
+                mut_waits = true
+            }
+            if std.text.contains(line.clone(), "  T4     ready:") {
+                mut_ready = true
+            }
+            if std.text.contains(line.clone(), "NEXT: bones task start T4 T6 T7 T8 T9 T11") {
+                mut_next = true
+            }
+        }
+        assert mut_waits && mut_ready && mut_next
+        let rt_contract = parse_j(r#"{"layers":[{"id":"L1","tasks":[{"id":"T1","goal":"g1","reads":[],"writes":["a1"],"gives":"g1 result","assumes":["a1"],"check":"echo ok"},{"id":"T2","goal":"g2","reads":[],"writes":["a2"],"gives":"g2 result","assumes":["a2"],"check":"echo ok"},{"id":"T3","goal":"g3","reads":[],"writes":["a3"],"gives":"g3 result","assumes":["a3"],"check":"echo ok"},{"id":"T4","goal":"g4","reads":[],"writes":["a4"],"gives":"g4 result","assumes":["a4"],"check":"echo ok"},{"id":"T5","goal":"g5","reads":[],"writes":["a5"],"gives":"g5 result","assumes":["a5"],"check":"echo ok"}]}]}"#)
+        let rt_state = bones_first.state.State {}
+        rt_state.order.push("L1".clone())
+        let rt_pair = bones_first.brief.ready_tasks(rt_state, rt_contract)?
+        assert same_list(rt_pair.0, ["T1".clone(), "T2".clone(), "T3".clone(), "T4".clone(), "T5".clone()])
+        assert rt_pair.1.len() == 0
+    }
+}
+
+
+@target(os: "windows")
+test "roles show set test context skip and errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-roles")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let rpath = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", rpath.clone())
+        let o0 = bones_first.brief.RolesOptions {}
+        let empty = bones_first.brief.cmd_roles(root.clone(), o0)?
+        assert empty.error is .None
+        assert empty.lines[0] == "  critic    not chosen"
+        assert empty.lines[1] == "  worker    not chosen"
+        assert empty.lines[2] == "  verifier  not chosen"
+        assert empty.lines[3] == "  diagnose  like critic"
+        assert empty.lines[4] == "  one agent may need up to 100,000 tokens (only the user changes that)"
+        assert empty.lines[5] == "  (from ${rpath})"
+        assert std.text.starts_with(empty.lines[6].clone(), "NEXT: still to choose: critic, worker, verifier. ask the USER for each role")
+        assert !std.sys.Fs.exists(rpath.clone())?
+
+        let sets: Vec<Vec<str>> = []
+        let c1: Vec<str> = ["critic".clone(), "Carl".clone(), "echo ok".clone()]
+        sets.push(c1)
+        let w1: Vec<str> = ["worker".clone(), "Wendy".clone(), "exit /b 3".clone()]
+        sets.push(w1)
+        let v1: Vec<str> = ["verifier".clone(), "Vera".clone(), "echo ok".clone()]
+        sets.push(v1)
+        let setres = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(sets) })?
+        assert setres.error is .None
+        assert setres.lines[0] == "  critic    Carl: echo ok"
+        assert setres.lines[1] == "  worker    Wendy: exit /b 3"
+        assert setres.lines[2] == "  verifier  Vera: echo ok"
+        assert setres.lines[3] == "  diagnose  like critic"
+        assert setres.lines[6] == "NEXT: bones status"
+        let saved = parse_j(read_file(rpath.clone())?)
+        assert text_has(saved.clone(), "critic", "echo ok")
+        assert text_has(saved.clone(), "worker", "exit /b 3")
+
+        let dg: Vec<Vec<str>> = []
+        let d1: Vec<str> = ["diagnose".clone(), "Doc".clone(), "exit /b 3".clone()]
+        dg.push(d1)
+        let set_dg = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(dg) })?
+        assert set_dg.lines[3] == "  diagnose  Doc: exit /b 3"
+        let test_bad = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
+        assert test_bad.lines.len() == 10
+        assert test_bad.lines[0] == "  critic    Carl: echo ok"
+        assert test_bad.lines[1] == "            answers: ok"
+        assert test_bad.lines[2] == "  worker    Wendy: exit /b 3"
+        assert test_bad.lines[3] == "            does NOT answer: nothing"
+        assert std.text.contains(test_bad.lines[test_bad.lines.len() - 1].clone(), "(from ${rpath})")
+        match test_bad.error {
+            .Some(e) => {
+                assert same_list(e.problems, ["worker is not ready", "diagnose is not ready"])
+                assert e.next == bones_first.state.ASK_ROLES
+                assert e.user
+            },
+            .None => assert false,
+        }
+
+        let dg2: Vec<Vec<str>> = []
+        let w2: Vec<str> = ["worker".clone(), "Wendy".clone(), "echo ok".clone()]
+        dg2.push(w2)
+        let d2: Vec<str> = ["diagnose".clone(), "Doc".clone(), "echo ok".clone()]
+        dg2.push(d2)
+        let _ = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(dg2) })?
+        let test_ok = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
+        assert test_ok.error is .None
+        assert test_ok.lines[5] == "            answers: ok"
+        assert test_ok.lines[7] == "            answers: ok"
+        assert test_ok.lines[test_ok.lines.len() - 1] == "NEXT: bones status"
+
+        let skip: Vec<str> = [" perf ".clone(), "".clone(), "packaging".clone()]
+        let ctx = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { context: .Some(50000), quote: "the user said fifty thousand tokens are enough".clone(), skip: .Some(skip) })?
+        assert ctx.error is .None
+        let mut_limit = false
+        let mut_skip = false
+        for line in ctx.lines.clone() {
+            if std.text.contains(line.clone(), "up to 50,000 tokens") {
+                mut_limit = true
+            }
+            if line == "  left out of every new task unless the user asks: perf, packaging" {
+                mut_skip = true
+            }
+        }
+        assert mut_limit && mut_skip
+        let saved2 = parse_j(read_file(rpath.clone())?)
+        assert text_has(saved2.clone(), "context", "50000")
+        assert text_has(saved2.clone(), "context_quote", "fifty thousand")
+        assert text_has(saved2.clone(), "skip_topics", "perf")
+        assert !text_has(saved2.clone(), "skip_topics", "\"\"")
+        match try bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { context: .Some(500) }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["how much one agent may have to hold is the user's decision"])
+                assert e.next == "bones roles --context TOKENS --quote \"the user's own words\"; without him: cut the work"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { context: .Some(200000), quote: "too short".clone() }) {
+            .Err(_) => {},
+            .Ok(_) => assert false,
+        }
+        let badset = opt_set2("nobody", "Name")
+        match try bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(badset) }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["cannot read --set nobody Name"])
+                assert e.next == "bones roles --set critic|worker|verifier|diagnose NAME [\"COMMAND\"]"
+            },
+            .Ok(_) => assert false,
+        }
+        let badset2 = opt_set2("critic", "A")
+        match try bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(badset2) }) {
+            .Err(e) => assert same_list(e.problems, ["cannot read --set critic A"]),
+            .Ok(_) => assert false,
+        }
+        put_text(root.clone(), "roles.json", r#"{"critic":{"name":"Carl","command":"echo ok","env_from":{"KEY":"BONES_MISSING_X"}}}"#)?
+        let env_missing = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
+        assert env_missing.lines.len() == 1
+        assert env_missing.lines[0] == "  critic    Carl: echo ok"
+        match env_missing.error {
+            .Some(e) => {
+                assert same_list(e.problems, ["the environment variable BONES_MISSING_X is not set"])
+                assert e.next == "set it in your shell, not in a file"
+            },
+            .None => assert false,
+        }
+        put_text(root.clone(), "roles.json", r#"{"critic":{"name":"Carl","command":"echo ok","env":[]}}"#)?
+        let env_bad = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
+        match env_bad.error {
+            .Some(e) => {
+                assert std.text.contains(e.problems[0].clone(), "env and env_from must be objects with texts")
+                assert e.next == "see references/models.md"
+            },
+            .None => assert false,
+        }
+        put_text(root.clone(), "roles.json", r#"{"critic":{"name":"Carl","command":"echo ok","env_from":{"KEY":null}}}"#)?
+        let env_null = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
+        match env_null.error {
+            .Some(e) => {
+                assert same_list(e.problems, ["${rpath}: env and env_from must be objects with texts"])
+                assert e.next == "see references/models.md"
+            },
+            .None => assert false,
+        }
+        put_text(root.clone(), "roles.json", "[1,2]")?
+        match try bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions {}) {
+            .Err(e) => {
+                assert same_list(e.problems, ["${rpath} must hold a JSON object"])
+                assert e.next == "fix ${rpath}"
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root.clone(), "roles.json", r#"{"critic":{"name":"X"}}"#)?
+        let incomplete = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions {})?
+        assert incomplete.error is .None
+        assert incomplete.lines[0] == "  critic    not chosen"
+    }
+}
+
+priv fn opt_set2(a: str, b: str) -> Vec<Vec<str>> {
+    let row: Vec<str> = []
+    row.push(a.clone())
+    row.push(b.clone())
+    let out: Vec<Vec<str>> = []
+    out.push(row.clone())
+    out
+}
+
+@target(os: "windows")
+test "ask runs the worker saves replies and refuses bad answers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-ask")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let rpath = join_path(root.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", rpath.clone())
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let request = "Please build the report page and keep the guide accurate for every case we listed"
+        fixture_basic(root.clone(), request.clone())?
+        let c = parse_j(CONTRACT_BASIC)
+        lock_contract(root.clone(), c.clone())?
+
+        let worker_batch = join_path(root.clone(), "worker.cmd")
+        put_text(root.clone(), "worker.cmd", "@echo off\r\nset BONES_ROLE > .bones\\worker_role.txt\r\n> worker_touched.txt echo touched\r\necho Changed the report page file.\r\n")?
+        write_roles(root.clone(), "call \"${worker_batch}\"".clone(), "echo I cannot answer.".clone())?
+        let say = "Please change app.py carefully and keep the guide accurate.".clone()
+        let presented = bones_first.brief.brief_text(root.clone(), "worker".clone(), .None, .None, .None)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res = bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "worker".clone(), say: .Some(say.clone()) })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "Asking Wendy (worker) ...\n"
+        assert res.role == "worker" && res.name == "Wendy"
+        assert res.code == .Some(0)
+        assert same_list(res.touched, ["worker_touched.txt"])
+        assert res.lines[0] == "Asking Wendy (worker) ..."
+        assert res.lines[1] == "Wendy changed 1 file(s): worker_touched.txt"
+        assert res.next == "NEXT: read the changes, then bones check --dry"
+        assert std.text.contains(res.output.clone(), "Changed the report page file.")
+        assert res.output_no == 1
+        assert res.answer is .None
+        assert res.reply_path is .None
+        assert std.text.starts_with(res.prompt.clone(), presented)
+        assert std.text.ends_with(res.prompt.clone(), "\n## From the lead\n\n${say}\n")
+        assert std.text.contains(res.prompt.clone(), "The script: `${script}`")
+        let role_seen = read_file(join_path(root.clone(), ".bones/worker_role.txt"))?
+        assert std.text.contains(role_seen.clone(), "BONES_ROLE=worker|${root}")
+        assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/1.txt"))?
+        let out1 = read_file(join_path(root.clone(), ".bones/out/1.txt"))?
+        assert std.text.contains(out1, "Changed the report page file.")
+        let log1 = bones_first.io.load_log(root.clone())?
+        let asked_n = count_asked(log1.clone())
+        assert asked_n == 1
+        assert last_asked(log1.clone()) == .Some("worker/Wendy".clone())
+
+        write_roles(root.clone(), "echo worker failed badly & exit /b 3".clone(), "echo I cannot answer.".clone())?
+        std.sys.Stdio.Capture.clear_stdout()
+        match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "worker".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["Wendy did not answer (exit code 3)"])
+                assert e.next == "fix the command in ${rpath}, or use bones brief worker"
+            },
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == "Asking Wendy (worker) ...\n"
+        let log2 = bones_first.io.load_log(root.clone())?
+        assert count_asked(log2.clone()) == 1
+        assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/2.txt"))?
+
+        write_roles(root.clone(), "echo ok".clone(), "echo I cannot answer.".clone())?
+        match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["the answer has no JSON with 'findings'"])
+                assert e.next == "ask again, or read bones out 3"
+            },
+            .Ok(_) => assert false,
+        }
+        let log3 = bones_first.io.load_log(root.clone())?
+        assert count_asked(log3.clone()) == 2
+        assert last_asked(log3.clone()) == .Some("critic/Carl".clone())
+
+        let touch_batch = join_path(root.clone(), "critic_touch.cmd")
+        put_text(root.clone(), "critic_touch.cmd", "@echo off\r\n> app.py echo changed by reviewer\r\necho I modified app.py.\r\n")?
+        write_roles(root.clone(), "echo ok".clone(), "call \"${touch_batch}\"".clone())?
+        match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["Carl changed app.py although it only had to look"])
+                assert e.next == "undo these changes and give this role read-only tools"
+            },
+            .Ok(_) => assert false,
+        }
+        assert count_asked(bones_first.io.load_log(root.clone())?) == 3
+
+        let response = join_path(root.clone(), "response.json")
+        put_text(root.clone(), "response.json", r#"{"findings":[],"by":"model x","contract":"old"}"#)?
+        let good_batch = join_path(root.clone(), "critic_good.cmd")
+        put_text(root.clone(), "critic_good.cmd", "@echo off\r\ntype \"${response}\"\r\n")?
+        write_roles(root.clone(), "echo ok".clone(), "call \"${good_batch}\"".clone())?
+        let good = bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() })?
+        assert good.code == .Some(0)
+        assert good.touched.len() == 0
+        assert good.extra.len() == 0
+        assert same_list(good.lines, ["Asking Carl (critic) ...".clone()])
+        assert good.next == ""
+        let ans = good.answer ?? .Null
+        assert text_has(ans.clone(), "by", "critic: Carl")
+        assert text_has(ans.clone(), "contract", "old")
+        assert good.notes.len() == 0
+        let reply_path = good.reply_path ?? "".clone()
+        assert std.text.ends_with(reply_path.clone(), "-critic.json")
+        assert std.sys.Fs.exists(reply_path.clone())?
+        let reply = parse_j(read_file(reply_path.clone())?)
+        assert text_has(reply.clone(), "by", "critic: Carl")
+        assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/5.txt"))?
+
+        let extra_batch = join_path(root.clone(), "critic_extra.cmd")
+        put_text(root.clone(), "critic_extra.cmd", "@echo off\r\n> extra_review_note.txt echo note\r\ntype \"${response}\"\r\n")?
+        write_roles(root.clone(), "echo ok".clone(), "call \"${extra_batch}\"".clone())?
+        let extra = bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() })?
+        assert extra.touched.len() == 0
+        assert same_list(extra.extra, ["extra_review_note.txt"])
+        assert extra.lines.len() == 2
+        assert extra.lines[1] == "New in the project since then: extra_review_note.txt. If Carl left it behind, delete it when the review is in"
+        assert extra.reply_path is .Some(_)
+    }
+}
+
+priv fn count_asked(log: [std.json.Value]) -> u64 {
+    let n: u64 = 0
+    for e in log {
+        match bones_first.contract.field(e.clone(), "type") {
+            .Some(tv) => match bones_first.contract.as_str(tv) {
+                .Some(s) => if s == "asked" {
+                    n += 1
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+    n
+}
+
+priv fn last_asked(log: [std.json.Value]) -> Option<str> {
+    let out: Option<str> = .None
+    for e in log {
+        match bones_first.contract.field(e.clone(), "type") {
+            .Some(tv) => match bones_first.contract.as_str(tv) {
+                .Some(s) => if s == "asked" {
+                    match bones_first.contract.field(e, "data") {
+                        .Some(d) => {
+                            let role = bones_first.contract.py_str(bones_first.contract.field(d.clone(), "role") ?? .Null)
+                            let name = bones_first.contract.py_str(bones_first.contract.field(d, "name") ?? .Null)
+                            out = .Some("${role}/${name}")
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+    out
+}
+
+priv fn vec_to_list(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs {
+        out.push(x.clone())
+    }
+    out
+}
+
+
+priv fn msg_contract() -> std.json.Value {
+    parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"small","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"check":"echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/guide.md"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"echo ok"}]}]}"#)
+}
+
+priv fn msg_fixture(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    let c = msg_contract()
+    fixture_with(root.clone(), c.clone(), "Please build the report page and keep the guide accurate for every case we listed")?
+    lock_contract(root.clone(), c)?
+    std.sys.Fs.make_dir_all(join_path(root.clone(), ".bones/work/T1"))?
+    std.sys.Fs.make_dir_all(join_path(root.clone(), ".bones/work/T2"))?
+    rec_json(root.clone(), "task_start", r#"{"task":"T1","layer":"L2","base":"b1"}"#)?
+    rec_json(root.clone(), "task_start", r#"{"task":"T2","layer":"L2","base":"b2"}"#)?
+    rec_json(root.clone(), "close", r#"{"layer":"L1"}"#)?
+}
+
+test "tell validates recipients and records messages" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-tell")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root.clone(), "roles.json"))
+        msg_fixture(root.clone())?
+
+        let l1 = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "lead".clone(), message_type: "assumption".clone(), text: "I assume the report page stays in one column".clone() })?
+        assert same_list(l1, ["Sent to T1, T2. Each has to answer before handing in."])
+        let l2 = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T2".clone(), message_type: "change".clone(), text: "I changed the shared format file just now".clone() })?
+        assert same_list(l2, ["Sent to T1. Each has to answer before handing in."])
+        let l3 = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1".clone(), message_type: "question".clone(), text: "Which format should the heading use?".clone() })?
+        assert same_list(l3, ["Sent to lead. Each has to answer before handing in."])
+        let l4 = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1".clone(), message_type: "assumption".clone(), text: "Both tasks should assume UTC timestamps".clone(), to: .Some("T2, lead".clone()) })?
+        assert same_list(l4, ["Sent to T2, lead. Each has to answer before handing in."])
+        let log = bones_first.io.load_log(root.clone())?
+        let last = log[log.len() - 1].clone()
+        assert bones_first.contract.py_str(bones_first.contract.field(last.clone(), "type") ?? .Null) == "tell"
+        let ld = bones_first.contract.field(last, "data") ?? .Null
+        assert text_has(ld.clone(), "from", "T1")
+        assert text_has(ld, "to", "T2")
+
+        match try bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T99".clone(), message_type: "question".clone(), text: "Is this a valid sender name here?".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["unknown sender T99"])
+                assert e.next == "bones tell ID TYPE \"...\""
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1".clone(), message_type: "question".clone(), text: "too short".clone() }) {
+            .Err(e) => assert same_list(e.problems, ["say it exactly: what was, what is now, or what you need"]),
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1".clone(), message_type: "question".clone(), text: "This message goes to unknown people".clone(), to: .Some("T1, T77".clone()) }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["nobody here is called T1", "nobody here is called T77"])
+                assert e.next == "use lead or T1, T2"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1".clone(), message_type: "question".clone(), text: "This message has no recipients at all".clone(), to: .Some(",".clone()) }) {
+            .Err(e) => assert same_list(e.problems, ["--to is empty"]),
+            .Ok(_) => assert false,
+        }
+        rec_json(root.clone(), "task_done", r#"{"task":"T1","files":[],"hashes":{},"shared":[]}"#)?
+        let count_before = bones_first.io.load_log(root.clone())?.len()
+        let late = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "lead".clone(), message_type: "change".clone(), text: "I changed the shared format file just now".clone(), to: .Some("T1".clone()) })?
+        assert same_list(late, ["T1 is already done; the lead decides whether it opens again.".clone(), "Nobody is concerned any more; nothing was sent.".clone()])
+        assert bones_first.io.load_log(root.clone())?.len() == count_before
+    }
+}
+
+test "inbox reply and wait work on messages" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-brief-inbox")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.set("BONES_ROLES", join_path(root.clone(), "roles.json"))
+        msg_fixture(root.clone())?
+        rec_json(root.clone(), "tell", r#"{"from":"lead","type":"assumption","text":"I take the shared format for granted","to":["T1"],"fyi":["T2"]}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"T1","type":"question","text":"Which timezone should the report show?","to":["lead"],"fyi":[]}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"T2","type":"change","text":"The shared format file changed just now","to":["lead"],"fyi":["T1"]}"#)?
+        rec_json(root.clone(), "reply", r#"{"n":2,"from":"lead","text":"Use UTC for every timestamp shown"}"#)?
+        rec_json(root.clone(), "reply", r#"{"n":1,"from":"T1","text":"T1 has noted the shared format"}"#)?
+        rec_json(root.clone(), "tell", r#"{"from":"T1","type":"question","text":"Should the heading use title case here?","to":["lead"],"fyi":[]}"#)?
+
+        let lead_inbox = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "lead".clone(), wait: 0 })?
+        assert same_list(lead_inbox, [
+            "3. change from T2: The shared format file changed just now".clone(),
+            "4. question from T1: Should the heading use title case here?".clone(),
+            "answer from T1 to your message 1: T1 has noted the shared format".clone(),
+            "NEXT: bones reply N lead \"what it means for your work\" (several with one answer: 1,2,5 or all)".clone()
+        ])
+        let lead_seen = read_file(join_path(root.clone(), ".bones/work/lead.seen"))?
+        assert lead_seen == "1:T1"
+        let lead_again = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "lead".clone(), wait: 0 })?
+        assert same_list(lead_again, lead_inbox)
+        let t1_inbox = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "T1".clone(), wait: 0 })?
+        assert same_list(t1_inbox, [
+            "for information, change from T2: The shared format file changed just now".clone(),
+            "answer from lead to your message 2: Use UTC for every timestamp shown".clone(),
+            "Nothing waits for an answer.".clone()
+        ])
+        assert read_file(join_path(root.clone(), ".bones/work/T1.seen"))? == "2:lead"
+        let t2_inbox = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "T2".clone(), wait: 0 })?
+        assert same_list(t2_inbox, ["for information, assumption from lead: I take the shared format for granted".clone(), "Nothing waits for an answer.".clone()])
+        assert !std.sys.Fs.exists(join_path(root.clone(), ".bones/work/T2.seen"))?
+
+        let rep = bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "3, 4".clone(), who: "lead".clone(), text: "Use UTC and title case for everything".clone() })?
+        assert same_list(rep, ["Answered."])
+        let log = bones_first.io.load_log(root.clone())?
+        let last = log[log.len() - 1].clone()
+        let ld = bones_first.contract.field(last.clone(), "data") ?? .Null
+        assert text_has(ld.clone(), "n", "3")
+        assert text_has(ld, "n", "4")
+        let after = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "lead".clone(), wait: 0 })?
+        assert after[after.len() - 1] == "Nothing waits for an answer."
+        match try bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "abc".clone(), who: "lead".clone(), text: "Use UTC for every timestamp shown".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["abc is no message number"])
+                assert e.next == "bones inbox lead"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "1".clone(), who: "lead".clone(), text: "Use UTC for every timestamp shown".clone() }) {
+            .Err(e) => assert same_list(e.problems, ["message 1 was not sent to lead"]),
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "3".clone(), who: "lead".clone(), text: "short".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["answer in at least 10 characters"])
+                assert e.next == "bones reply 3 lead \"...\""
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "all".clone(), who: "T2".clone(), text: "Use UTC for every timestamp shown".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["nothing waits for an answer"])
+                assert e.next == "bones inbox T2"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.brief.cmd_reply(root.clone(), bones_first.brief.ReplyOptions { n: "".clone(), who: "lead".clone(), text: "Use UTC for every timestamp shown".clone() }) {
+            .Err(e) => assert same_list(e.problems, [" is no message number"]),
+            .Ok(_) => assert false,
+        }
+        let loaded_pre = bones_first.state.load(root.clone())?
+        let direct_pre = bones_first.brief.show_tasks(root.clone(), loaded_pre.0, loaded_pre.1)?
+        let waited_more = bones_first.brief.cmd_wait(root.clone(), bones_first.brief.WaitOptions { seconds: 5 })?
+        assert same_list(waited_more, direct_pre)
+        let loaded = bones_first.state.load(root.clone())?
+        let direct = bones_first.brief.show_tasks(root.clone(), loaded.0, loaded.1)?
+        let waited = bones_first.brief.cmd_wait(root.clone(), bones_first.brief.WaitOptions { seconds: 0 })?
+        assert same_list(waited, direct)
+
+        let t2 = std.test.TempDir.with_prefix("bones-brief-wait")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let r2: str = t2.path()
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r2.clone(), "roles.json"))
+        fixture_basic(r2.clone(), "Please build the report page and keep the guide accurate for every case we listed")?
+        let c2 = parse_j(CONTRACT_BASIC)
+        lock_contract(r2.clone(), c2)?
+        match try bones_first.brief.cmd_wait(r2.clone(), bones_first.brief.WaitOptions { seconds: 0 }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["this layer has no tasks"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}

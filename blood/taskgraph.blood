@@ -1,0 +1,595 @@
+namespace bones_first.taskgraph
+
+@derive(Default)
+pub struct Task {
+    pub id: str = ""
+    pub needs: std.Vec<str> = []
+    pub reads: std.Vec<str> = []
+    pub writes: std.Vec<str> = []
+    pub shares: std.Vec<str> = []
+    pub uses: std.Vec<str> = []
+    pub replaces: std.Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct CycleError {
+    pub path: str
+}
+
+pub fn Task.new(id: str) -> Task {
+    Task { id: id.clone() }
+}
+
+pub fn Task.empty() -> Task {
+    Task {}
+}
+
+@derive(Copy, Eq)
+priv enum Token {
+    SlashGlob
+    InSlash
+    GlobStar
+    Star
+    Question
+    Char { cp: u32 }
+}
+
+@derive(Copy, Eq)
+priv enum Want {
+    Any
+    Name
+    Literal { cp: u32 }
+}
+
+@derive(Copy)
+priv struct Step {
+    priv want: Want
+    priv next: u64
+}
+
+@derive(Copy, Eq)
+priv struct Pos {
+    i: u64
+    j: u64
+}
+
+@derive(Copy, Eq)
+priv enum Mark {
+    OnWay
+    Done
+}
+
+priv struct Frame {
+    priv id: str
+    priv needs: std.Vec<str>
+    priv next: u64
+}
+
+@derive(Copy)
+priv struct Ranked {
+    priv idx: u64
+    priv up: u64
+}
+
+pub fn normalize(pattern: str) -> str {
+    let slash = std.text.replace(pattern, "\\", "/")
+    if slash.starts_with("./") {
+        let p: str = slash[2..].clone()
+        if p.ends_with("/") {
+            p.push("**")
+        }
+        return p
+    }
+    if slash.ends_with("/") {
+        slash.push("**")
+    }
+    slash
+}
+
+priv fn lex(pattern: str) -> std.Vec<Token> {
+    let p = normalize(pattern)
+    let out: std.Vec<Token> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == '*' {
+            if i + 1 < p.len() && p.byte(i + 1) == '*' {
+                if i + 2 < p.len() && p.byte(i + 2) == '/' {
+                    out.push(.SlashGlob)
+                    out.push(.InSlash)
+                    i += 3
+                } else {
+                    out.push(.GlobStar)
+                    i += 2
+                }
+            } else {
+                out.push(.Star)
+                i += 1
+            }
+        } else if b == '?' {
+            out.push(.Question)
+            i += 1
+        } else {
+            let n = std.text.scalar_len(b)
+            let cp = std.text.scalar_at(p, i)
+            out.push(.Char { cp })
+            i += n
+        }
+    }
+    out
+}
+
+priv fn token_text(t: Token) -> str {
+    match t {
+        .SlashGlob => "**/",
+        .InSlash => "in/",
+        .GlobStar => "**",
+        .Star => "*",
+        .Question => "?",
+        .Char { cp } => std.text.from_scalar(cp),
+    }
+}
+
+pub fn tokens(pattern: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for t in lex(pattern) {
+        out.push(token_text(t))
+    }
+    out
+}
+
+priv fn fixed(pattern: str) -> str {
+    let p = normalize(pattern)
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == '*' || b == '?' {
+            return p[0..i].clone()
+        }
+    }
+    p
+}
+
+priv fn jumps(ts: [Token], from: u64) -> std.Vec<u64> {
+    let out: std.Vec<u64> = []
+    let todo: std.Vec<u64> = [from]
+    while todo.len() > 0 {
+        let i = todo.pop() ?? 0
+        if out.contains(i) {
+            continue
+        }
+        out.push(i)
+        if i < ts.len() {
+            match ts[i] {
+                .Star => todo.push(i + 1),
+                .GlobStar => todo.push(i + 1),
+                .SlashGlob => {
+                    todo.push(i + 1)
+                    todo.push(i + 2)
+                },
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+priv fn reads(ts: [Token], i: u64) -> std.Vec<Step> {
+    let out: std.Vec<Step> = []
+    if i < ts.len() {
+        match ts[i] {
+            .Star => out.push(Step { want: .Name, next: i }),
+            .Question => out.push(Step { want: .Name, next: i + 1 }),
+            .GlobStar => out.push(Step { want: .Any, next: i }),
+            .SlashGlob => {}
+            .InSlash => {
+                out.push(Step { want: .Any, next: i })
+                out.push(Step { want: .Literal { cp: '/' }, next: i + 1 })
+            },
+            .Char { cp } => out.push(Step { want: .Literal { cp }, next: i + 1 }),
+        }
+    }
+    out
+}
+
+priv fn common(a: Want, b: Want) -> bool {
+    match a {
+        .Any => true,
+        .Name => match b {
+            .Any => true,
+            .Name => true,
+            .Literal { cp } => cp != '/',
+        },
+        .Literal { cp: x } => match b {
+            .Any => true,
+            .Name => x != '/',
+            .Literal { cp: y } => x == y,
+        },
+    }
+}
+
+pub fn overlap(p: str, q: str) -> bool {
+    let px = fixed(p)
+    let qx = fixed(q)
+    if !px.starts_with(qx) && !qx.starts_with(px) {
+        return false
+    }
+    let a = lex(p)
+    let b = lex(q)
+    let todo: std.Vec<Pos> = [Pos { i: 0, j: 0 }]
+    let seen: std.Vec<Pos> = []
+    while todo.len() > 0 {
+        let cur = todo.pop() ?? Pos { i: 0, j: 0 }
+        let xs = jumps(a, cur.i)
+        let ys = jumps(b, cur.j)
+        for ix in xs {
+            for iy in ys {
+                if ix == a.len() && iy == b.len() {
+                    return true
+                }
+                let pos = Pos { i: ix, j: iy }
+                if seen.contains(pos) {
+                    continue
+                }
+                seen.push(pos)
+                let sa = reads(a, ix)
+                let sb = reads(b, iy)
+                for xa in sa {
+                    for xb in sb {
+                        if common(xa.want, xb.want) {
+                            todo.push(Pos { i: xa.next, j: xb.next })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn shared(ps: [str], qs: [str]) -> Option<(str, str)> {
+    for p in ps {
+        let lower_p = std.text.lower(p)
+        for q in qs {
+            let lower_q = std.text.lower(q)
+            if overlap(lower_p, lower_q) {
+                return .Some((p.clone(), q.clone()))
+            }
+        }
+    }
+    .None
+}
+
+priv fn needs_map(tasks: [Task]) -> std.Map<str, std.Vec<str>> {
+    let needs: std.Map<str, std.Vec<str>> = std.Map.new()
+    for t in tasks {
+        needs.insert(t.id.clone(), t.needs.clone())
+    }
+    needs
+}
+
+pub fn in_order(tasks: [Task]) -> Result<std.Vec<str>, CycleError> {
+    let needs = needs_map(tasks)
+    let out: std.Vec<str> = []
+    let state: std.Map<str, Mark> = std.Map.new()
+    let keys = needs.keys_view()
+    for first in keys {
+        if state.contains_str(first) {
+            continue
+        }
+        let way: std.Vec<Frame> = []
+        let first_needs: std.Vec<str> = needs.get_cloned_str(first) ?? []
+        way.push(Frame { id: first.clone(), needs: first_needs, next: 0 })
+        while way.len() > 0 {
+            let top = way.len() - 1
+            let k = way[top].id.clone()
+            state.insert(k.clone(), Mark.OnWay)
+            let pushed = false
+            while way[top].next < way[top].needs.len() {
+                let n = way[top].needs[way[top].next].clone()
+                way[top].next += 1
+                let seen = state.get_cloned_str(n)
+                if seen is .Some(Mark.OnWay) {
+                    let path = ""
+                    let started = false
+                    let first_node = true
+                    for f in way {
+                        if started || f.id == n {
+                            started = true
+                            if !first_node {
+                                path.push(" -> ")
+                            }
+                            path.push(f.id)
+                            first_node = false
+                        }
+                    }
+                    path.push(" -> ")
+                    path.push(n)
+                    return .Err(CycleError { path })
+                }
+                if seen is .None {
+                    let child_needs: std.Vec<str> = needs.get_cloned_str(n) ?? []
+                    way.push(Frame { id: n, needs: child_needs, next: 0 })
+                    pushed = true
+                    break
+                }
+            }
+            if !pushed {
+                state.insert(k.clone(), Mark.Done)
+                out.push(k)
+                way.truncate(way.len() - 1)
+            }
+        }
+    }
+    .Ok(out)
+}
+
+pub fn ancestors(tasks: [Task]) -> Result<std.Map<str, std.Set<str>>, CycleError> {
+    let order = in_order(tasks)?
+    let needs = needs_map(tasks)
+    let out: std.Map<str, std.Set<str>> = std.Map.new()
+    for k in order {
+        let anc: std.Set<str> = std.Set.new()
+        let ns: std.Vec<str> = needs.get_cloned_str(k) ?? []
+        for n in move ns {
+            if out.get_view_str(n) is .Some(prev) {
+                for x in prev.items_view() {
+                    anc.insert(x.clone())
+                }
+            }
+            anc.insert(n)
+        }
+        out.insert(k.clone(), anc)
+    }
+    let result: std.Map<str, std.Set<str>> = std.Map.new()
+    for t in tasks {
+        if !result.contains_str(t.id) {
+            let value: std.Set<str> = out.remove(t.id.clone()) ?? std.Set.new()
+            result.insert(t.id.clone(), value)
+        }
+    }
+    .Ok(result)
+}
+
+pub fn pairs(tasks: [Task]) -> Result<std.Vec<(Task, Task)>, CycleError> {
+    let up = ancestors(tasks)?
+    let out: std.Vec<(Task, Task)> = []
+    for i in 0..tasks.len() {
+        for j in (i + 1)..tasks.len() {
+            let in_b = match up.get_view_str(tasks[j].id) {
+                .Some(anc) => anc.contains_str(tasks[i].id),
+                .None => false,
+            }
+            let in_a = match up.get_view_str(tasks[i].id) {
+                .Some(anc) => anc.contains_str(tasks[j].id),
+                .None => false,
+            }
+            if !in_b && !in_a {
+                out.push((tasks[i].clone(), tasks[j].clone()))
+            }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn read_collision(x: Task, y: Task, hit: (str, str)) -> str {
+    "${y.id} reads ${hit.1}, which ${x.id} changes: name only the files ${y.id} really reads; if it needs the result, put ${x.id} in its needs; if not, ${x.id} can name the file in shares"
+}
+
+pub fn collisions(tasks: [Task]) -> Result<std.Vec<str>, CycleError> {
+    let ps = pairs(tasks)?
+    let out: std.Vec<str> = []
+    for pair in ps {
+        let a = pair.0
+        let b = pair.1
+        let b_changes: std.Vec<str> = []
+        for w in b.writes {
+            b_changes.push(w.clone())
+        }
+        for s in b.shares {
+            b_changes.push(s.clone())
+        }
+        let first = shared(a.writes, b_changes)
+        let both: Option<(str, str)> = match first {
+            .Some(found) => .Some(found),
+            .None => shared(a.shares, b.writes),
+        }
+        if both is .Some(hit) {
+            let msg = "${a.id} and ${b.id} both change ${hit.0}"
+            if hit.0 != hit.1 {
+                msg.push(" / ")
+                msg.push(hit.1)
+            }
+            msg.push(": give it to one owner, join them, or, if they change different places of one file, name that file in shares of both")
+            out.push(msg)
+        }
+        if shared(a.writes, b.reads) is .Some(hit) {
+            out.push(read_collision(a, b, hit))
+        }
+        if shared(b.writes, a.reads) is .Some(hit) {
+            out.push(read_collision(b, a, hit))
+        }
+    }
+    .Ok(out)
+}
+
+priv fn ancestor_count(up: std.Map<str, std.Set<str>>, id: str) -> u64 {
+    match up.get_view_str(id) {
+        .Some(anc) => anc.len(),
+        .None => 0,
+    }
+}
+
+priv fn compare_u64(a: u64, b: u64) -> std.Ordering {
+    a.cmp(b)
+}
+
+pub fn waves(tasks: [Task]) -> Result<std.Vec<std.Vec<str>>, CycleError> {
+    let up = ancestors(tasks)?
+    let ranked: std.Vec<Ranked> = []
+    for i in 0..tasks.len() {
+        ranked.push(Ranked { idx: i, up: ancestor_count(up, tasks[i].id) })
+    }
+    ranked.sort_by { a, b => compare_u64(a.up, b.up) }
+    let level: std.Map<str, u64> = std.Map.new()
+    for r in move ranked {
+        let hi: u64 = 0
+        for n in tasks[r.idx].needs {
+            let lv = level.get_cloned_str(n) ?? 0
+            if lv > hi {
+                hi = lv
+            }
+        }
+        level.insert(tasks[r.idx].id.clone(), hi + 1)
+    }
+    let top: u64 = 0
+    for t in tasks {
+        let lv = level.get_cloned_str(t.id) ?? 0
+        if lv > top {
+            top = lv
+        }
+    }
+    let out: std.Vec<std.Vec<str>> = []
+    for w in 1..(top + 1) {
+        let wave: std.Vec<str> = []
+        for t in tasks {
+            if (level.get_cloned_str(t.id) ?? 0) == w {
+                wave.push(t.id.clone())
+            }
+        }
+        out.push(wave)
+    }
+    .Ok(out)
+}
+
+pub fn longest_chain(tasks: [Task]) -> Result<std.Vec<str>, CycleError> {
+    let order = in_order(tasks)?
+    let needs = needs_map(tasks)
+    let size: std.Map<str, u64> = std.Map.new()
+    let before: std.Map<str, str> = std.Map.new()
+    for k in order {
+        let hi: u64 = 0
+        let pred: Option<str> = .None
+        let ns: std.Vec<str> = needs.get_cloned_str(k) ?? []
+        for n in move ns {
+            let sz = size.get_cloned_str(n) ?? 0
+            if pred.is_none() || sz > hi {
+                hi = sz
+                pred = .Some(n)
+            }
+        }
+        size.insert(k.clone(), hi + 1)
+        if pred is .Some(p) {
+            before.insert(k.clone(), p)
+        }
+    }
+    let best: Option<str> = .None
+    let best_size: u64 = 0
+    for t in tasks {
+        let sz = size.get_cloned_str(t.id) ?? 0
+        if best.is_none() || sz > best_size {
+            best_size = sz
+            best = .Some(t.id.clone())
+        }
+    }
+    let out: std.Vec<str> = []
+    let cursor = best
+    while cursor.is_some() {
+        let k: str = cursor.clone() ?? ""
+        let next = before.get_cloned_str(k)
+        out.push(k)
+        cursor = next
+    }
+    out.reverse()
+    .Ok(out)
+}
+
+priv fn may_change(t: Task) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for w in t.writes {
+        out.push(w.clone())
+    }
+    for s in t.shares {
+        out.push(s.clone())
+    }
+    out
+}
+
+priv fn read_or_change(t: Task) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for r in t.reads {
+        out.push(r.clone())
+    }
+    for w in t.writes {
+        out.push(w.clone())
+    }
+    for s in t.shares {
+        out.push(s.clone())
+    }
+    out
+}
+
+priv fn list_has(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lists_intersect(a: [str], b: [str]) -> bool {
+    for x in a {
+        for y in b {
+            if x == y {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn needless(tasks: [Task]) -> std.Vec<(str, str)> {
+    let out: std.Vec<(str, str)> = []
+    let by: std.Map<str, u64> = std.Map.new()
+    for i in 0..tasks.len() {
+        by.insert(tasks[i].id.clone(), i)
+    }
+    for t in tasks {
+        for n in t.needs {
+            if by.get_cloned_str(n) is .Some(idx) {
+                let earlier = may_change(tasks[idx])
+                let later = read_or_change(t)
+                let touches = shared(earlier, later)
+                if touches is .None && !lists_intersect(tasks[idx].uses, t.uses) {
+                    out.push((n.clone(), t.id.clone()))
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn same_file(tasks: [Task]) -> std.Vec<(str, str, str)> {
+    let out: std.Vec<(str, str, str)> = []
+    let by: std.Map<str, u64> = std.Map.new()
+    for i in 0..tasks.len() {
+        by.insert(tasks[i].id.clone(), i)
+    }
+    for t in tasks {
+        for n in t.needs {
+            if by.get_cloned_str(n) is .Some(idx) {
+                if !list_has(t.replaces, n) && !lists_intersect(tasks[idx].shares, t.shares) {
+                    let earlier = may_change(tasks[idx])
+                    let later = may_change(t)
+                    let common = shared(earlier, later)
+                    if common is .Some(hit) {
+                        if shared(earlier, t.reads) is .None && !lists_intersect(tasks[idx].uses, t.uses) {
+                            out.push((n.clone(), t.id.clone(), hit.0.clone()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}

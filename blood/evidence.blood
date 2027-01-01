@@ -1,0 +1,1279 @@
+namespace bones_first.evidence
+
+pub const READ_FACTOR: f64 = 2.5
+pub const SEARCHED: u64 = 48_000
+pub const BIG_FILE: u64 = 20 * 1024 * 1024
+
+@derive(Eq)
+pub struct ClaimsInfo {
+    pub claims: u64
+    pub unsupported: u64
+    pub unverified: std.Vec<std.json.Value>
+}
+
+priv fn join_root(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn is_space_byte(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    is_ascii_digit(b) || is_ascii_letter(b) || b == 95 || b >= 128
+}
+
+priv fn byte_in(b: u8, set: [u8]) -> bool {
+    for x in set {
+        if b == x {
+            return true
+        }
+    }
+    false
+}
+
+priv fn strip_edges(s: str, set: [u8]) -> str {
+    let a: u64 = 0
+    let b: u64 = s.len()
+    while a < b && byte_in(s.byte(a), set) {
+        a += 1
+    }
+    while b > a && byte_in(s.byte(b - 1), set) {
+        b -= 1
+    }
+    if a == b {
+        ""
+    } else {
+        s[a..b].clone()
+    }
+}
+
+priv fn list_has_str(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn value_is_str_eq(v: std.json.Value, want: str) -> bool {
+    match bones_first.contract.as_str(v) {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> str {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_str(x) ?? "",
+        .None => "",
+    }
+}
+
+priv fn field_py_str(v: std.json.Value, key: str) -> str {
+    bones_first.contract.py_str_opt(bones_first.contract.field(v, key))
+}
+
+priv fn field_str_default(v: std.json.Value, key: str, fallback: str) -> str {
+    if bones_first.contract.has_field(v, key) {
+        bones_first.contract.py_str(bones_first.contract.field(v, key) ?? std.json.Value.Null)
+    } else {
+        fallback.clone()
+    }
+}
+
+priv fn field_truthy(v: std.json.Value, key: str) -> bool {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.truthy(x),
+        .None => false,
+    }
+}
+
+priv fn field_strings(v: std.json.Value, key: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    match bones_first.contract.field(v, key) {
+        .Some(x) => {
+            match bones_first.contract.list_items(x) {
+                .Some(items) => {
+                    for item in move items {
+                        match bones_first.contract.as_str(item) {
+                            .Some(s) => out.push(s),
+                            .None => {},
+                        }
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+priv fn field_number_or(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_number(x) ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn read_json_py(path: str, what: str) -> Result<std.json.Value, bones_first.io.Error> needs { std.sys.Fs } {
+    match try bones_first.io.read_json(path, what) {
+        .Ok(v) => .Ok(v),
+        .Err(e) => {
+            if e.kind == .Missing {
+                .Err(bones_first.io.Error { kind: .Missing, message: "${what} is missing: ${path}", path: path.clone() })
+            } else {
+                .Err(e)
+            }
+        },
+    }
+}
+
+priv fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => match st.kind {
+            .Dir => true,
+            .Symlink => match try std.sys.Fs.list(path) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            },
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn is_file_path(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => match st.kind {
+            .File => true,
+            .Symlink => match try std.sys.Fs.read(path) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            },
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn count_newlines(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 10 {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn format_commas(n: u64) -> str {
+    let digits = ""
+    std.text.push_u64(mut digits, n)
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(",")
+        }
+        out.push(digits[i..(i + 1)])
+    }
+    out
+}
+
+priv fn percent_fmt(x: f64) -> str {
+    let scaled: f64 = x * 100.0
+    let fl: u64 = scaled.to_u64()
+    let frac: f64 = scaled - fl.to_f64()
+    let rounded: u64 = if frac > 0.5 {
+        fl + 1
+    } else if frac < 0.5 {
+        fl
+    } else if fl % 2 == 1 {
+        fl + 1
+    } else {
+        fl
+    }
+    let out = ""
+    std.text.push_u64(mut out, rounded)
+    out.push("%")
+    out
+}
+
+priv fn truncate_chars(s: str, max_chars: u64) -> str {
+    if std.text.char_count(s) <= max_chars {
+        return s.clone()
+    }
+    let out = ""
+    let taken: u64 = 0
+    for c: u32 in s.chars() {
+        if taken >= max_chars {
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        taken += 1
+    }
+    out
+}
+
+
+pub fn size_of(root: str, patterns: [str], man: [(str, str)], in_full: [str]) -> u64 needs { std.sys.Fs } {
+    let total: u64 = 0
+    for entry in man {
+        let f = entry.0
+        if !bones_first.io.matches(f, patterns) {
+            continue
+        }
+        let full = join_root(root, f)
+        match try std.sys.Fs.lstat(full) {
+            .Ok(st) => {
+                let cap: u64 = if bones_first.io.matches(f, in_full) {
+                    BIG_FILE
+                } else {
+                    SEARCHED
+                }
+                let size: u64 = if st.len < cap {
+                    st.len
+                } else {
+                    cap
+                }
+                total += size
+            },
+            .Err(_) => {},
+        }
+    }
+    2000 + (total * 5) / 8
+}
+
+pub fn size_of_tree(root: str, patterns: [str], in_full: [str]) -> u64 needs { std.sys.Fs } {
+    let man = bones_first.io.manifest(root, [])
+    size_of(root, patterns, man, in_full)
+}
+
+pub fn current_user_limit() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let path_opt: Option<str> = match std.sys.Env.var("BONES_ROLES") {
+        .Some(p) => if !p.is_empty() {
+            .Some(p)
+        } else {
+            home_roles_path()
+        },
+        .None => home_roles_path(),
+    };
+    match path_opt {
+        .Some(path) => {
+            let bytes = match try std.sys.Fs.read(path) {
+                .Ok(b) => b,
+                .Err(_) => return bones_first.contract.CONTEXT_LIMIT,
+            };
+            let text = match try std.text.from_utf8_slice(bytes) {
+                .Ok(t) => t,
+                .Err(_) => return bones_first.contract.CONTEXT_LIMIT,
+            };
+            let v = match try std.json.Value.parse(text) {
+                .Ok(x) => x,
+                .Err(_) => return bones_first.contract.CONTEXT_LIMIT,
+            };
+            bones_first.contract.user_limit(v)
+        },
+        .None => bones_first.contract.CONTEXT_LIMIT,
+    }
+}
+
+priv fn home_roles_path() -> Option<str> needs { std.sys.Env } {
+    match std.sys.home_dir() {
+        .Some(home) => {
+            let dir = std.path.join_in(std.path.host_flavor(), home, ".bones-first")
+            let file = std.path.join_in(std.path.host_flavor(), dir, "roles.json")
+            return .Some(file)
+        },
+        .None => .None,
+    }
+}
+
+pub fn size_problems(root: str, c: std.json.Value) -> std.Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    size_problems_with_limit(root, c, current_user_limit())
+}
+
+pub fn size_problems_with_limit(root: str, c: std.json.Value, top: u64) -> std.Vec<str> needs { std.sys.Fs } {
+    if field_str_eq(c, "size", "small") {
+        return []
+    }
+    let lim: u64 = match field_opt_int(c, "context_limit") {
+        .Some(n) => n.to_u64(),
+        .None => top,
+    }
+    if lim > top {
+        let msg = "context_limit ${format_commas(lim)} is more than one agent may need (${format_commas(top)}): cut the work instead. Only the user can raise it"
+        return [msg.clone()]
+    }
+    let ignore = field_strings(c, "ignore")
+    let man = bones_first.io.manifest(root, ignore)
+    let full = field_strings(c, "read_fully")
+    let e: std.Vec<str> = []
+    for x in bones_first.contract.layers_of(c) {
+        let tasks = bones_first.contract.tasks_of(x)
+        for t in tasks {
+            let tid = field_py_str(t, "id")
+            let reads = field_strings(t, "reads")
+            let may = bones_first.contract.writes_of(t, std.json.Value.Null)
+            let patterns: std.Vec<str> = []
+            let folders: std.Vec<str> = []
+            for r in reads {
+                patterns.push(r.clone())
+            }
+            for w in may {
+                patterns.push(w.clone())
+                folders.push(w.clone())
+            }
+            for r in reads {
+                folders.push(r.clone())
+            }
+            let n: u64 = size_of(root, patterns, man, full)
+            for p in folders {
+                if !p.ends_with("/") && is_dir_path(join_root(root, p)) {
+                    e.push("${tid}: ${p} is a folder: write ${p}/")
+                }
+            }
+            if n > lim && !field_truthy(t, "own_lead") {
+                let msg = "${tid}: about ${format_commas(n)} tokens for one agent, the limit is ${format_commas(lim)}: name the files it really needs instead of whole folders, cut it, or set own_lead (its agent then splits it again)"
+                e.push(msg)
+            }
+        }
+        if tasks.is_empty() && field_truthy(x, "touch") {
+            let patterns = field_strings(x, "touch")
+            let n: u64 = size_of(root, patterns, man, full)
+            if n > lim {
+                let lid = field_py_str(x, "id")
+                let msg = "${lid}: about ${format_commas(n)} tokens for one agent, the limit is ${format_commas(lim)}: cut it into tasks, or name in touch only the files it really changes"
+                e.push(msg)
+            }
+        }
+    }
+    e
+}
+
+priv fn field_str_eq(v: std.json.Value, key: str, want: str) -> bool {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => value_is_str_eq(x, want),
+        .None => false,
+    }
+}
+
+priv fn field_opt_int(v: std.json.Value, key: str) -> Option<i64> {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_int(x),
+        .None => .None,
+    }
+}
+
+
+priv fn conflict_area_name(i: u64) -> Option<str> {
+    if i == 0 {
+        .Some("dependents")
+    } else if i == 1 {
+        .Some("dependencies")
+    } else if i == 2 {
+        .Some("names")
+    } else if i == 3 {
+        .Some("settings")
+    } else if i == 4 {
+        .Some("data")
+    } else {
+        .None
+    }
+}
+
+priv fn conflict_area_why(i: u64) -> str {
+    if i == 0 {
+        "who or what relies on the thing being changed"
+    } else if i == 1 {
+        "what it relies on, and in which version"
+    } else if i == 2 {
+        "names and terms already in use"
+    } else if i == 3 {
+        "configuration, rules and limits that apply"
+    } else {
+        "formats, records and structures it reads or writes"
+    }
+}
+
+priv fn item_area_eq(items: [std.json.Value], want: str) -> bool {
+    for x in items {
+        if field_str_eq(x, "area", want) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn conflict_problems(root: str) -> Result<std.Vec<str>, bones_first.io.Error> needs { std.sys.Fs } {
+    let path = bones_first.io.P(root, ["conflicts.json"])
+    let data = match read_json_py(path, "conflict check") {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    }
+    let items: std.Vec<std.json.Value> = match bones_first.contract.field(data, "items") {
+        .Some(v) => match bones_first.contract.list_items(v) {
+            .Some(xs) => {
+                for x in xs {
+                    if !std.json.Value.is_object(x) {
+                        return .Ok(["conflicts.json: needs {\"items\": [...]}"])
+                    }
+                }
+                xs
+            },
+            .None => return .Ok(["conflicts.json: needs {\"items\": [...]}"]),
+        },
+        .None => return .Ok(["conflicts.json: needs {\"items\": [...]}"]),
+    }
+    let e: std.Vec<str> = []
+    for i in 0..5 {
+        let area = conflict_area_name(i) ?? ""
+        if !item_area_eq(items, area) {
+            e.push("conflicts.json: '${area}' was not checked (${conflict_area_why(i)})")
+        }
+    }
+    for x in items {
+        let a = field_py_str(x, "area")
+        let result_val = bones_first.contract.field(x, "result") ?? std.json.Value.Null
+        let is_n_a = value_is_str_eq(result_val, "n/a")
+        let is_clear = value_is_str_eq(result_val, "clear")
+        let is_conflict = value_is_str_eq(result_val, "conflict")
+        if !(is_clear || is_conflict || is_n_a) {
+            e.push("conflict ${a}: result must be clear, conflict or n/a")
+        }
+        let ev = bones_first.contract.field(x, "evidence") ?? std.json.Value.Null
+        if is_n_a && bones_first.contract.text(ev, 3) {
+            continue
+        }
+        if !bones_first.contract.text(ev, 8) {
+            e.push("conflict ${a}: evidence is missing (path:line, or the command you ran and what it printed)")
+        } else {
+            let ev_text = bones_first.contract.as_str(ev) ?? ""
+            for m in bad_refs(root, ev_text) {
+                e.push("conflict ${a}: ${m}")
+            }
+        }
+        if is_conflict && !bones_first.contract.text(bones_first.contract.field(x, "resolution") ?? std.json.Value.Null, 10) {
+            e.push("conflict ${a}: report it and write how it will be resolved before starting")
+        }
+    }
+    .Ok(e)
+}
+
+
+pub fn ref_problem(root: str, path: str, line: str) -> Option<str> needs { std.sys.Fs } {
+    let full = join_root(root, path)
+    match try std.sys.Fs.read(full) {
+        .Ok(bytes) => {
+            let n = count_newlines(bytes) + 1
+            let want = std.num.parse_u64(line) ?? 0
+            if want >= 1 && want <= n {
+                .None
+            } else {
+                .Some("${path} has ${n} lines, not ${line}")
+            }
+        },
+        .Err(_) => .Some("${path} does not exist"),
+    }
+}
+
+priv fn split_literal_space(s: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == 32 {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+priv fn candidate_suffix(words: [str], take: u64) -> str {
+    let start = words.len() - take
+    let joined = ""
+    for i in start..words.len() {
+        if i > start {
+            joined.push(" ")
+        }
+        joined.push(words[i])
+    }
+    strip_edges(joined, [96, 39, 34, 40])
+}
+
+priv fn is_known_ext(ext: str) -> bool {
+    ext == "py" || ext == "js" || ext == "ts" || ext == "tsx" || ext == "jsx" || ext == "json"
+        || ext == "md" || ext == "txt" || ext == "csv" || ext == "yml" || ext == "yaml"
+        || ext == "toml" || ext == "ini" || ext == "cfg" || ext == "html" || ext == "css"
+        || ext == "java" || ext == "c" || ext == "h" || ext == "cpp" || ext == "cs"
+        || ext == "go" || ext == "rs" || ext == "rb" || ext == "php" || ext == "sh"
+        || ext == "sql" || ext == "xml" || ext == "tex" || ext == "ps1" || ext == "kt"
+        || ext == "swift"
+}
+
+priv fn last_dot_index(s: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..s.len() {
+        if s.byte(i) == 46 {
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+priv fn first_slash_index(s: str) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == 47 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ref_missing_path(root: str, path: str) -> bool needs { std.sys.Fs } {
+    if std.text.contains(path, ".") {
+        match last_dot_index(path) {
+            .Some(d) => {
+                let ext = std.text.lower(path[(d + 1)..path.len()].clone())
+                if is_known_ext(ext) {
+                    return true
+                }
+            },
+            .None => {},
+        }
+    }
+    match first_slash_index(path) {
+        .Some(sl) => {
+            if sl > 0 {
+                let first = path[0..sl].clone()
+                if is_dir_path(join_root(root, first)) {
+                    return true
+                }
+            }
+        },
+        .None => {},
+    }
+    false
+}
+
+priv fn strip_urls(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    let last: u64 = 0
+    while i < n {
+        if is_word_byte(s.byte(i)) && s.is_char_boundary(i) {
+            let j = i
+            while j < n && is_word_byte(s.byte(j)) {
+                j += 1
+            }
+            if j + 3 <= n && s.byte(j) == 58 && s.byte(j + 1) == 47 && s.byte(j + 2) == 47 {
+                let k = j + 3
+                while k < n && !is_space_byte(s.byte(k)) {
+                    k += 1
+                }
+                if k > j + 3 {
+                    if i > last {
+                        out.push(s[last..i])
+                    }
+                    out.push(" ")
+                    i = k
+                    last = k
+                    continue
+                }
+            }
+            if j == i {
+                i += 1
+            } else {
+                i = j
+            }
+        } else if i < n && s.is_char_boundary(i) {
+            i += std.text.scalar_len(s.byte(i))
+        } else {
+            i += 1
+        }
+    }
+    if last < n {
+        out.push(s[last..n])
+    }
+    out
+}
+
+pub fn bad_refs(root: str, s: str) -> std.Vec<str> needs { std.sys.Fs } {
+    let text = strip_urls(s)
+    let out: std.Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let run_end = i
+        while run_end < n {
+            let b = text.byte(run_end)
+            if b == 58 || is_space_byte(b) {
+                break
+            }
+            run_end += 1
+        }
+        if run_end > i && run_end < n && text.byte(run_end) == 58 {
+            let lastb = text.byte(run_end - 1)
+            if lastb != 40 && lastb != 91 {
+                let ds = run_end + 1
+                let de = ds
+                while de < n && is_ascii_digit(text.byte(de)) {
+                    de += 1
+                }
+                if de > ds && (de == n || !is_word_byte(text.byte(de))) {
+                    let raw_path = text[i..run_end].clone()
+                    let path = strip_edges(raw_path, [96, 39, 34])
+                    let line = text[ds..de].clone()
+                    let words = split_literal_space(text[0..run_end])
+                    let max_k: u64 = if words.len() < 6 { words.len() } else { 6 }
+                    let hit: Option<str> = .None
+                    let k: u64 = 1
+                    while k <= max_k {
+                        let cand = candidate_suffix(words, k)
+                        if !cand.is_empty() && is_file_path(join_root(root, cand)) {
+                            hit = .Some(cand)
+                            break
+                        }
+                        k += 1
+                    }
+                    match hit {
+                        .Some(h) => {
+                            match ref_problem(root, h, line) {
+                                .Some(msg) => out.push(msg),
+                                .None => {},
+                            }
+                        },
+                        .None => {
+                            if ref_missing_path(root, path) {
+                                out.push("${path} does not exist")
+                            }
+                        },
+                    }
+                    i = de
+                    continue
+                }
+            }
+        }
+        if i < n && text.is_char_boundary(i) {
+            i += std.text.scalar_len(text.byte(i))
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn url_source_ok(src: str) -> bool {
+    let n = src.len()
+    let pos: u64 = if src.starts_with("https://") {
+        8
+    } else if src.starts_with("http://") {
+        7
+    } else {
+        return false
+    }
+    let end = pos
+    while end < n {
+        let b = src.byte(end)
+        if is_space_byte(b) || b == 47 {
+            break
+        }
+        end += 1
+    }
+    if end <= pos {
+        return false
+    }
+    for d in pos..end {
+        if src.byte(d) == 46 && d > pos && d + 1 < end {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_source_line(trimmed: str) -> Option<(str, str)> {
+    let n = trimmed.len()
+    let c: u64 = 1
+    while c < n {
+        if trimmed.byte(c) == 58 {
+            let ds = c + 1
+            let de = ds
+            while de < n && is_ascii_digit(trimmed.byte(de)) {
+                de += 1
+            }
+            if de > ds {
+                let ok = if de == n {
+                    true
+                } else if trimmed.byte(de) == 45 {
+                    let e = de + 1
+                    let ee = e
+                    while ee < n && is_ascii_digit(trimmed.byte(ee)) {
+                        ee += 1
+                    }
+                    ee > e && ee == n
+                } else {
+                    false
+                }
+                if ok {
+                    return .Some((trimmed[0..c].clone(), trimmed[ds..de].clone()))
+                }
+            }
+        }
+        c += 1
+    }
+    .None
+}
+
+pub fn bad_source(root: str, src: str) -> Option<str> needs { std.sys.Fs } {
+    if url_source_ok(src) {
+        return .None
+    }
+    let trimmed = std.text.trim(src)
+    match split_source_line(trimmed) {
+        .Some(pair) => ref_problem(root, pair.0, pair.1),
+        .None => .Some("'sourced' needs a URL or path:line"),
+    }
+}
+
+
+priv fn list_of_objects(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
+    match bones_first.contract.list_items(v) {
+        .Some(items) => {
+            for i in 0..items.len() {
+                if !std.json.Value.is_object(items[i]) {
+                    return .None
+                }
+            }
+            .Some(items)
+        },
+        .None => .None,
+    }
+}
+
+pub fn claims_in(path: str) -> Result<std.Vec<std.json.Value>, bones_first.io.Error> needs { std.sys.Fs } {
+    let data = match read_json_py(path, "claims") {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    };
+    match bones_first.contract.field(data, "claims") {
+        .Some(v) => match list_of_objects(v) {
+            .Some(items) => .Ok(items),
+            .None => .Err(bones_first.io.Error {
+                kind: .BadJson,
+                message: "${path}: needs {\"claims\": [...]}",
+                path: path.clone(),
+            }),
+        },
+        .None => .Err(bones_first.io.Error {
+            kind: .BadJson,
+            message: "${path}: needs {\"claims\": [...]}",
+            path: path.clone(),
+        }),
+    }
+}
+
+priv fn collect_contract_ids(path: str) -> Option<std.Set<str>> needs { std.sys.Fs } {
+    if !is_file_path(path) {
+        return .None
+    }
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => b,
+        .Err(_) => return .None,
+    };
+    let text = match try std.text.from_utf8_slice(bytes) {
+        .Ok(t) => t,
+        .Err(_) => return .None,
+    };
+    let v = match try std.json.Value.parse(text) {
+        .Ok(x) => x,
+        .Err(_) => return .None,
+    };
+    let ids: std.Set<str> = std.Set.new()
+    for layer in bones_first.contract.layers_of(v) {
+        for t in bones_first.contract.tasks_of(layer) {
+            if !std.json.Value.is_object(t) {
+                return .None
+            }
+            match bones_first.contract.field(t, "id") {
+                .Some(idv) => {
+                    match bones_first.contract.as_str(idv) {
+                        .Some(s) => {
+                            ids.insert(s)
+                        },
+                        .None => {},
+                    }
+                },
+                .None => return .None,
+            }
+        }
+    }
+    .Some(ids)
+}
+
+priv fn with_from(x: std.json.Value, from: str) -> std.json.Value {
+    let o = std.json.object()
+    let seen: std.Vec<str> = []
+    match bones_first.contract.object_keys(x) {
+        .Some(ks) => {
+            for k in move ks {
+                if k != "from" && !list_has_str(seen, k) {
+                    seen.push(k.clone())
+                    let v = bones_first.contract.field(x, k) ?? std.json.Value.Null
+                    std.json.ObjectBuilder.push(mut o, k, v)
+                }
+            }
+        },
+        .None => {},
+    }
+    std.json.ObjectBuilder.push(mut o, "from", .Str(from.clone()))
+    o.finish()
+}
+
+pub fn all_claims(root: str) -> Result<std.Vec<std.json.Value>, bones_first.io.Error> needs { std.sys.Fs } {
+    let parts: std.Vec<(str, str)> = []
+    let lead_path = bones_first.io.P(root, ["claims.json"])
+    if is_file_path(lead_path) {
+        parts.push((lead_path, "lead"))
+    }
+    let dir = bones_first.io.P(root, ["claims"])
+    if is_dir_path(dir) {
+        let ids: std.Set<str> = std.Set.new()
+        ids.insert("lead")
+        for fname in ["contract.json", "contract.locked.json"] {
+            let p = bones_first.io.P(root, [fname.clone()])
+            match collect_contract_ids(p) {
+                .Some(found) => {
+                    for id in found.items_view() {
+                        ids.insert(id.clone())
+                    }
+                },
+                .None => {},
+            }
+        }
+        let entries = match try std.sys.Fs.list(dir) {
+            .Ok(v) => v,
+            .Err(_) => [],
+        };
+        let names: std.Vec<str> = []
+        for entry in entries {
+            let nm = entry.name.clone()
+            if std.text.ends_with(nm, ".json") {
+                let base = nm[0..(nm.len() - 5)].clone()
+                if ids.contains_str(base) {
+                    names.push(nm)
+                }
+            }
+        }
+        names.sort()
+        for nm in names {
+            let base = nm[0..(nm.len() - 5)].clone()
+            parts.push((bones_first.io.P(root, ["claims", nm.clone()]), base))
+        }
+    }
+    let out: std.Vec<std.json.Value> = []
+    for part in parts {
+        let items = match claims_in(part.0) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
+        };
+        for x in move items {
+            out.push(with_from(x, part.1))
+        }
+    }
+    .Ok(out)
+}
+
+priv fn validated_round(x: std.json.Value) -> Option<i64> {
+    if !bones_first.contract.has_field(x, "round") {
+        return .Some(1)
+    }
+    match bones_first.contract.field(x, "round") {
+        .Some(v) => {
+            if std.json.Value.is_bool(v) {
+                return .None
+            }
+            match bones_first.contract.as_int(v) {
+                .Some(n) => if n >= 1 {
+                    .Some(n)
+                } else {
+                    .None
+                },
+                .None => .None,
+            }
+        },
+        .None => .Some(1),
+    }
+}
+
+priv fn original_round(x: std.json.Value) -> Option<i64> {
+    if !bones_first.contract.has_field(x, "round") {
+        return .Some(1)
+    }
+    match bones_first.contract.field(x, "round") {
+        .Some(v) => {
+            if std.json.Value.is_bool(v) {
+                return match std.json.Value.as_bool(v) {
+                    .Some(b) => if b {
+                        .Some(1)
+                    } else {
+                        .Some(0)
+                    },
+                    .None => .None,
+                }
+            }
+            bones_first.contract.as_int(v)
+        },
+        .None => .Some(1),
+    }
+}
+
+priv fn claim_label(x: std.json.Value, index: u64) -> str {
+    let n = "claim ${index}"
+    if field_truthy(x, "from") {
+        let from_str = bones_first.contract.py_str_opt(bones_first.contract.field(x, "from"))
+        let claim_val = bones_first.contract.field(x, "claim") ?? std.json.Value.Null
+        let claim_str = bones_first.contract.py_str(claim_val)
+        let short = truncate_chars(claim_str, 60)
+        n.push(" (${from_str}: ${bones_first.contract.repr_str(short)})")
+    }
+    n
+}
+
+priv fn add_round_source(mut by_round: Map<i64, std.Vec<str>>, rnd: i64, src: str) {
+    let bucket = by_round.get_cloned(rnd) ?? []
+    let found = false
+    for s in bucket {
+        if s == src {
+            found = true
+        }
+    }
+    if !found {
+        bucket.push(src.clone())
+    }
+    by_round.insert(rnd, bucket)
+}
+
+pub fn claims_report(
+    root: str,
+    c: std.json.Value,
+    items: Option<std.Vec<std.json.Value>>,
+    also: Option<str>,
+) -> Result<(std.Vec<str>, ClaimsInfo), bones_first.io.Error> needs { std.sys.Fs } {
+    let list: std.Vec<std.json.Value> = match items {
+        .Some(xs) => {
+            let out: std.Vec<std.json.Value> = []
+            for x in xs {
+                out.push(x.clone())
+            }
+            out
+        },
+        .None => match all_claims(root) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
+        },
+    };
+    let also_path: Option<str> = match also {
+        .Some(p) => if !p.is_empty() {
+            .Some(p.clone())
+        } else {
+            .None
+        },
+        .None => .None,
+    };
+    if list.is_empty() {
+        let lead_path = bones_first.io.P(root, ["claims.json"])
+        let msg = "${lead_path}: needs {\"claims\": [...]} with at least one claim (references/contract.md)"
+        return .Ok(([msg], ClaimsInfo { claims: 0, unsupported: 0, unverified: [] }))
+    }
+    let e: std.Vec<str> = []
+    let bad: u64 = 0
+    let unv: std.Vec<std.json.Value> = []
+    let by_round: Map<i64, std.Vec<str>> = Map.new()
+    for idx in 0..list.len() {
+        let x = list[idx].clone()
+        let n = claim_label(x, idx + 1)
+        let claim_val = bones_first.contract.field(x, "claim") ?? std.json.Value.Null
+        if !bones_first.contract.text(claim_val, 10) {
+            e.push("${n}: text is missing")
+        }
+        let rnd: i64 = match validated_round(x) {
+            .Some(r) => r,
+            .None => {
+                e.push("${n}: round must be 1, 2, 3...")
+                1
+            },
+        }
+        let st_val = bones_first.contract.field(x, "status") ?? std.json.Value.Null
+        let src: str = match bones_first.contract.field(x, "source") {
+            .Some(sv) => if std.json.Value.is_str(sv) {
+                bones_first.contract.as_str(sv) ?? ""
+            } else {
+                ""
+            },
+            .None => "",
+        };
+        if value_is_str_eq(st_val, "sourced") {
+            let mut_m: Option<str> = match also_path {
+                .Some(also_root) => match bad_source(also_root, src) {
+                    .Some(_) => bad_source(root, src),
+                    .None => .None,
+                },
+                .None => bad_source(root, src),
+            };
+            let normalized = std.text.replace(src, "\\", "/")
+            if std.text.contains(normalized, ".bones/work/") {
+                mut_m = .Some("${src} lies in a copy that will be gone: name the file as it is called in the project")
+            }
+            match mut_m {
+                .Some(m) => {
+                    if !m.is_empty() {
+                        e.push("${n}: ${m}")
+                        bad += 1
+                    }
+                },
+                .None => {
+                    add_round_source(mut by_round, rnd, std.text.trim(src))
+                },
+            }
+        } else if value_is_str_eq(st_val, "inference") {
+            if !bones_first.contract.text(bones_first.contract.field(x, "basis") ?? std.json.Value.Null, 10) {
+                e.push("${n}: 'inference' needs basis - what it follows from")
+                bad += 1
+            }
+        } else if value_is_str_eq(st_val, "unverified") {
+            unv.push(claim_val)
+        } else {
+            e.push("${n}: status must be sourced, inference or unverified")
+            bad += 1
+        }
+    }
+    let rounds: std.Vec<i64> = []
+    for x in list {
+        match original_round(x) {
+            .Some(r) => {
+                if !rounds.contains(r) {
+                    rounds.push(r)
+                }
+            },
+            .None => {},
+        }
+    }
+    rounds.sort()
+    let seen: std.Set<str> = std.Set.new()
+    for r in rounds {
+        let bucket = by_round.get_cloned(r) ?? []
+        let has_new = false
+        for s in bucket {
+            if !seen.contains_str(s) {
+                has_new = true
+            }
+        }
+        if r > 1 && !has_new {
+            e.push("research round ${r} brought no new source: a deeper pass must look somewhere new")
+        }
+        for s in bucket {
+            seen.insert(s.clone())
+        }
+    }
+    let share: f64 = unv.len().to_f64() / list.len().to_f64()
+    let lim: f64 = field_number_or(c, "max_unverified_share", 0.2)
+    if share > lim {
+        e.push("${percent_fmt(share)} of claims are unverified (limit ${percent_fmt(lim)}): find sources or cut them")
+    }
+    .Ok((e, ClaimsInfo { claims: list.len(), unsupported: bad, unverified: unv }))
+}
+
+pub fn claims_report_loaded(root: str, c: std.json.Value) -> Result<(std.Vec<str>, ClaimsInfo), bones_first.io.Error> needs { std.sys.Fs } {
+    claims_report(root, c, .None, .None)
+}
+
+
+priv fn read_lossy_text(path: str) -> Result<str, bones_first.io.Error> needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => .Ok(std.text.from_utf8_lossy(bytes)),
+        .Err(_) => {
+            let msg = "cannot read: ${path}"
+            .Err(bones_first.io.Error { kind: .Io, message: msg, path: path.clone() })
+        },
+    }
+}
+
+priv fn split_lines_universal(text: str) -> std.Vec<str> {
+    let lf = std.text.replace(text, "\r\n", "\n")
+    let normalized = std.text.replace(lf, "\r", "\n")
+    let out: std.Vec<str> = []
+    let start: u64 = 0
+    for i in 0..normalized.len() {
+        if normalized.byte(i) == 10 {
+            out.push(normalized[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(normalized[start..normalized.len()].clone())
+    out
+}
+
+priv fn parse_range_pattern(s: str) -> Option<(u64, u64)> {
+    let n = s.len()
+    if n == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < n && is_ascii_digit(s.byte(i)) {
+        i += 1
+    }
+    if i == 0 {
+        return .None
+    }
+    let a = std.num.parse_u64(s[0..i].clone()) ?? 0
+    if i == n {
+        return .Some((a, a))
+    }
+    if s.byte(i) != 45 {
+        return .None
+    }
+    i += 1
+    let ds = i
+    while i < n && is_ascii_digit(s.byte(i)) {
+        i += 1
+    }
+    if i == ds || i != n {
+        return .None
+    }
+    let b = std.num.parse_u64(s[ds..n].clone()) ?? 0
+    .Some((a, b))
+}
+
+pub fn coverage_report(root: str, c: std.json.Value) -> Result<std.Vec<str>, bones_first.io.Error> needs { std.sys.Fs } {
+    let files = field_strings(c, "read_fully")
+    if files.is_empty() {
+        return .Ok([])
+    }
+    let cov_path = bones_first.io.P(root, ["coverage.json"])
+    let data = match read_json_py(cov_path, "reading log") {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    };
+    let e: std.Vec<str> = []
+    for f in files {
+        let full_opt = bones_first.io.inside(root, f)
+        if full_opt is .None {
+            e.push("${f}: file not found")
+            continue
+        }
+        let full = full_opt ?? ""
+        if !is_file_path(full) {
+            e.push("${f}: file not found")
+            continue
+        }
+        let rec: std.json.Value = match bones_first.contract.field(data, f) {
+            .Some(r) => r,
+            .None => {
+                e.push("${f}: no reading log")
+                continue
+            },
+        }
+        let parts: std.Vec<std.json.Value> = if !std.json.Value.is_object(rec) {
+            e.push("${f}: no reading log")
+            continue
+        } else {
+            match bones_first.contract.field(rec, "parts") {
+                .Some(pv) => match bones_first.contract.list_items(pv) {
+                    .Some(items) => items,
+                    .None => {
+                        e.push("${f}: no reading log")
+                        continue
+                    },
+                },
+                .None => {
+                    e.push("${f}: no reading log")
+                    continue
+                },
+            }
+        };
+        let actual_hash = match try bones_first.io.file_hash(full) {
+            .Ok(h) => h,
+            .Err(er) => return .Err(er),
+        };
+        let hash_matches = match bones_first.contract.field(rec, "hash") {
+            .Some(hv) => value_is_str_eq(hv, actual_hash),
+            .None => false,
+        };
+        if !hash_matches {
+            e.push("${f}: changed since it was read (hash now ${actual_hash}) - read it again")
+        }
+        let body = match read_lossy_text(full) {
+            .Ok(t) => t,
+            .Err(er) => return .Err(er),
+        };
+        let lines = split_lines_universal(body)
+        let seen: std.Set<u64> = std.Set.new()
+        let notes: Map<str, str> = Map.new()
+        for p in parts {
+            if !std.json.Value.is_object(p) {
+                e.push("${f}: every part needs lines such as \"1-40\"")
+                continue
+            }
+            let raw_lines = field_str_default(p, "lines", "")
+            let range_opt = parse_range_pattern(raw_lines)
+            if range_opt is .None {
+                e.push("${f}: every part needs lines such as \"1-40\"")
+                continue
+            }
+            let range = range_opt ?? (0, 0)
+            let a = range.0
+            let b = range.1
+            let raw_note = field_str_default(p, "note", "")
+            let note = std.text.trim(raw_note)
+            if a < 1 || b < a || b > lines.len() {
+                e.push("${f} ${a}-${b}: outside the file (1-${lines.len()})")
+                continue
+            }
+            let range_text = "${a}-${b}"
+            if b - a + 1 > 80 {
+                e.push("${f} ${a}-${b}: a part covers at most 80 lines")
+            }
+            let low = std.text.lower(note)
+            if std.text.char_count(note) < 15 {
+                e.push("${f} ${a}-${b}: note what these lines say")
+            } else {
+                match notes.get_cloned_str(low) {
+                    .Some(prev) => {
+                        e.push("${f} ${a}-${b}: same note as ${prev}")
+                    },
+                    .None => {},
+                }
+            }
+            notes.insert(low, range_text)
+            for ln in a..(b + 1) {
+                seen.insert(ln)
+            }
+        }
+        let miss_count: u64 = 0
+        let first_miss: u64 = 0
+        for i in 0..lines.len() {
+            if !std.text.trim(lines[i]).is_empty() && !seen.contains(i + 1) {
+                miss_count += 1
+                if first_miss == 0 {
+                    first_miss = i + 1
+                }
+            }
+        }
+        if miss_count > 0 {
+            e.push("${f}: ${miss_count} lines not read, first at line ${first_miss}")
+        }
+    }
+    .Ok(e)
+}

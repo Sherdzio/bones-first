@@ -1,0 +1,1219 @@
+namespace bones_first.commands_tasks_tests
+
+priv const STATUS_CONTRACT: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","parts/**"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[{"q":"Which timezone should timestamps use?","answer":"UTC","status":"assumed"}],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":["add a dark mode"]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"python -c \"print('ok')\""},{"id":"L1.2","text":"the report page reads well","judge":"Does the page make the report clear?","watch":["app.py"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","judge":"Does the guide name each case?","watch":["docs/**"]}],"tasks":[{"id":"T1","goal":"parts/t1.py renders the report heading correctly","reads":["shared.txt"],"writes":["parts/t1.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"uses":["browser"],"check":"python -c \"print('ok')\""},{"id":"T2","goal":"parts/t2.py explains every listed report case","reads":["docs/guide.md"],"writes":["parts/t2.py"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"python -c \"print('ok')\""}]},{"id":"L3","scale":5,"name":"Polish","touch":[],"criteria":[{"id":"L3.1","text":"the final command passes","check":"python -c \"print('ok')\""}]}]}"#
+
+priv const TASKS_CONTRACT: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","parts/**"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":[]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"part ${tid} exists and returns its value","needs":[],"reads":["shared.txt"],"writes":["parts/t1.py"],"shares":["shared.txt"],"gives":"part ${tid} exists","assumes":["plain text"],"uses":[],"replaces":[],"check":"echo ok"},{"id":"T2","goal":"part ${tid} exists and returns its value","needs":[],"reads":["shared.txt"],"writes":["parts/t2.py"],"shares":["shared.txt"],"gives":"part ${tid} exists","assumes":["plain text"],"uses":[],"replaces":[],"check":"echo ok"}]}]}"#
+
+priv const ONE_TASK_CONTRACT: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","parts/**"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":[]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"part ${tid} exists and returns its value","needs":[],"reads":[],"writes":["parts/t1.py"],"shares":[],"gives":"part ${tid} exists","assumes":["plain text"],"uses":[],"replaces":[],"check":"echo ok"}]}]}"#
+
+priv fn parse_j(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ?? std.json.Value.Null
+}
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root.clone(), rel.clone())
+    match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+        .Ok(parent) => if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn vec_strings(items: [str]) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in items {
+        std.buf.push(mut b, .Str(x.clone()))
+    }
+    std.json.Value.List { items: b }
+}
+
+priv fn vec_values(items: [std.json.Value]) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in items {
+        std.buf.push(mut b, x.clone())
+    }
+    std.json.Value.List { items: b }
+}
+
+priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    o.finish()
+}
+
+priv fn fget(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+priv fn fstr_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => match bones_first.contract.as_str(x) {
+            .Some(s) => s,
+            .None => fallback.clone(),
+        },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn rec_val(root: str, kind: str, data: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, data)?
+}
+
+priv fn rec_json(root: str, kind: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, parse_j(text))?
+}
+
+priv fn put_files(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_text(root.clone(), "app.py", "def total(xs):\n    return sum(xs)\n")?
+    put_text(root.clone(), "docs/guide.md", "# Guide\n")?
+    put_text(root.clone(), "shared.txt", "shared\n")?
+    put_text(root.clone(), "parts/__init__.py", "")?
+}
+
+priv fn setup_project(root: str, c: std.json.Value, lock_it: bool, close_l1: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Fs.make_dir_all(bones_first.io.P(root.clone(), []))?
+    put_files(root.clone())?
+    bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.json"]), c.clone())?
+    let base = pairs_obj(bones_first.io.manifest(root.clone(), []))
+    bones_first.io.write_json(bones_first.io.P(root.clone(), ["baseline.json"]), base.clone())?
+    let init = std.json.object()
+    init.push("worker", .Str("Claude".clone()))
+    init.push("version", .Str("1".clone()))
+    init.push("baseline", .Str(bones_first.io.digest(base)))
+    init.push("request", .Str("Please build the report page and keep the guide accurate for every case we listed".clone()))
+    rec_val(root.clone(), "init", init.finish())?
+    if lock_it {
+        bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), c.clone())?
+        let order: Vec<std.json.Value> = []
+        let defs = std.json.object()
+        let tasks_o = std.json.object()
+        let where = std.json.object()
+        for layer in bones_first.state.layers_of(c.clone()) {
+            let lid = fstr_or(layer.clone(), "id", "")
+            order.push(.Str(lid.clone()))
+            defs.push(lid.clone(), .Str(bones_first.io.digest(layer.clone())))
+            for t in bones_first.state.tasks_of(layer) {
+                let tid = fstr_or(t.clone(), "id", "")
+                tasks_o.push(tid.clone(), .Str(bones_first.tasks.card_digest(t)))
+                where.push(tid, .Str(lid.clone()))
+            }
+        }
+        let lock = std.json.object()
+        lock.push("contract", .Str(bones_first.io.digest(c.clone())))
+        lock.push("order", vec_values(order))
+        lock.push("defs", defs.finish())
+        lock.push("tasks", tasks_o.finish())
+        lock.push("same", vec_strings([]))
+        lock.push("same_layers", vec_strings([]))
+        lock.push("where", where.finish())
+        lock.push("prepared", std.json.object().finish())
+        rec_val(root.clone(), "lock", lock.finish())?
+        if close_l1 {
+            rec_json(root.clone(), "close", r#"{"layer":"L1"}"#)?
+        }
+    }
+}
+
+priv fn same_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn contains_line(lines: [str], needle: str) -> bool {
+    for l in lines {
+        if l == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_part(lines: [str], part: str) -> bool {
+    for l in lines {
+        if std.text.contains(l.clone(), part.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+
+test "status planning and blocked states" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-status-plan")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+
+        let r_valid = join_path(tmp.clone(), "planning_valid")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_valid.clone(), "roles.json"))
+        setup_project(r_valid.clone(), parse_j(STATUS_CONTRACT), false, false)?
+        let out = bones_first.commands_tasks.cmd_status(r_valid.clone())?
+        assert out.exit_code == 0
+        assert out.lines[0] == "[ ] L1 scale 1: Frame"
+        assert out.lines[1] == "[ ] L2 scale 4: Details"
+        assert out.lines[2] == "[ ] L3 scale 5: Polish"
+        assert out.lines[3] == "STATE: planning"
+        assert contains_part(out.lines, "  L2: 2 tasks, up to ")
+        assert contains_line(out.lines, "NEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE")
+
+        let r_bad = join_path(tmp.clone(), "planning_bad")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_bad.clone(), "roles.json"))
+        let empty = std.json.object().finish()
+        setup_project(r_bad.clone(), empty, false, false)?
+        let bad = bones_first.commands_tasks.cmd_status(r_bad.clone())?
+        assert bad.lines[0] == "STATE: planning"
+        assert contains_line(bad.lines, "  open: goal: say in one sentence what will be true when this is done")
+        assert contains_line(bad.lines, "  open: kind: one of general, code, research")
+        assert contains_line(bad.lines, "  open: size: small or standard")
+        assert std.text.starts_with(bad.lines[bad.lines.len() - 1].clone(), "NEXT: fill in .bones/contract.json, then bones status")
+
+        let r_stall = join_path(tmp.clone(), "planning_stalled")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_stall.clone(), "roles.json"))
+        let cs = parse_j(STATUS_CONTRACT)
+        setup_project(r_stall.clone(), cs.clone(), false, false)?
+        for _ in 0..9 {
+            let ev = std.json.object()
+            ev.push("contract", .Str(bones_first.io.digest(cs.clone())))
+            ev.push("by", .Str("critic: Carl".clone()))
+            ev.push("open", std.json.Value.from_u64(1))
+            let find = std.json.object()
+            find.push("severity", .Str("major".clone()))
+            find.push("claim", .Str("finding in the contract".clone()))
+            find.push("evidence", .Str("in contract".clone()))
+            find.push("status", .Str("open".clone()))
+            ev.push("findings", vec_values([find.finish()]))
+            ev.push("order_risk", .Str("The first layer risk is described in a whole sentence.".clone()))
+            rec_val(r_stall.clone(), "critic", ev.finish())?
+        }
+        let stall = bones_first.commands_tasks.cmd_status(r_stall.clone())?
+        assert stall.lines[3] == "STATE: blocked - the contract failed critic review 9 times; the user has to decide"
+        assert stall.lines[4] == "NEXT: show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\""
+
+        let r_diag = join_path(tmp.clone(), "blocked_diag")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_diag.clone(), "roles.json"))
+        setup_project(r_diag.clone(), parse_j(STATUS_CONTRACT), true, false)?
+        for i in 0..3 {
+            let ev = std.json.object()
+            ev.push("layer", .Str("L1".clone()))
+            ev.push("ok", .Bool(false))
+            ev.push("counts", .Bool(true))
+            let r = std.json.object()
+            r.push("criterion", .Str("L1.1".clone()))
+            r.push("ok", .Bool(false))
+            r.push("why", .Str("exit code ${i + 4}".clone()))
+            r.push("tail", .Str("bad output".clone()))
+            r.push("out", std.json.Value.from_u64(1))
+            ev.push("results", vec_values([r.finish()]))
+            ev.push("guards", vec_strings([]))
+            rec_val(r_diag.clone(), "check", ev.finish())?
+        }
+        let diag = bones_first.commands_tasks.cmd_status(r_diag.clone())?
+        assert diag.lines[0] == "[>] L1 scale 1: Frame"
+        assert contains_line(diag.lines, "STATE: blocked - layer L1 failed 3 times: the cause is probably not where you are looking")
+        assert contains_line(diag.lines, "NEXT: stop repairing. bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE")
+
+        let r_esc = join_path(tmp.clone(), "blocked_esc")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_esc.clone(), "roles.json"))
+        setup_project(r_esc.clone(), parse_j(STATUS_CONTRACT), true, false)?
+        for n in 0..3 {
+            let d = std.json.object()
+            d.push("layer", .Str("L1".clone()))
+            d.push("layer_at_fault", .Str("L1".clone()))
+            d.push("critic", .Str("critic: Carl".clone()))
+            d.push("cause", .Str("cause number ${n}".clone()))
+            let look = std.json.object()
+            look.push("where", .Str("place ${n}".clone()))
+            look.push("learned", .Str("something learned".clone()))
+            d.push("looked_at", vec_values([look.finish()]))
+            let proof = std.json.object()
+            proof.push("files", vec_strings(["app.py".clone()]))
+            d.push("proof", proof.finish())
+            d.push("repair_plan", .Str("do it differently".clone()))
+            rec_val(r_esc.clone(), "diagnose", d.finish())?
+            for i in 0..3 {
+                let ev = std.json.object()
+                ev.push("layer", .Str("L1".clone()))
+                ev.push("ok", .Bool(false))
+                ev.push("counts", .Bool(true))
+                let r = std.json.object()
+                r.push("criterion", .Str("L1.1".clone()))
+                r.push("ok", .Bool(false))
+                r.push("why", .Str("exit code ${n * 3 + i + 1}".clone()))
+                r.push("tail", .Str("bad output".clone()))
+                r.push("out", std.json.Value.from_u64(1))
+                ev.push("results", vec_values([r.finish()]))
+                ev.push("guards", vec_strings([]))
+                rec_val(r_esc.clone(), "check", ev.finish())?
+            }
+        }
+        let esc = bones_first.commands_tasks.cmd_status(r_esc.clone())?
+        assert contains_line(esc.lines, "STATE: blocked - layer L1: 3 searches and 9 repairs did not solve it")
+        assert contains_line(esc.lines, "NEXT: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"")
+
+        let r_stop = join_path(tmp.clone(), "blocked_stop")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_stop.clone(), "roles.json"))
+        setup_project(r_stop.clone(), parse_j(STATUS_CONTRACT), true, false)?
+        rec_json(r_stop.clone(), "decide", r#"{"choice":"stop","quote":"stop this task now","layer":null,"unreviewed":false}"#)?
+        let stop = bones_first.commands_tasks.cmd_status(r_stop.clone())?
+        assert contains_line(stop.lines, "STATE: blocked - the user stopped this task")
+        assert contains_line(stop.lines, "NEXT: bones archive, then init a new task")
+
+        let r_chg = join_path(tmp.clone(), "blocked_changed")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_chg.clone(), "roles.json"))
+        let cc = parse_j(STATUS_CONTRACT)
+        setup_project(r_chg.clone(), cc.clone(), true, false)?
+        let raw = std.text.replace(STATUS_CONTRACT, "The report page renders every listed case correctly", "The changed contract goal after the lock was taken")
+        put_text(r_chg.clone(), ".bones/contract.json", raw)?
+        let chg = bones_first.commands_tasks.cmd_status(r_chg.clone())?
+        assert contains_line(chg.lines, "STATE: blocked - contract.json was changed after the lock")
+        assert contains_line(chg.lines, "NEXT: restore .bones/contract.locked.json, or bones amend --reason \"why the goal posts move\"")
+    }
+}
+
+test "status working states plans tasks and verdicts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-status-work")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let base_contract = parse_j(STATUS_CONTRACT)
+
+        let r = join_path(tmp.clone(), "working_basic")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r.clone(), "roles.json"))
+        setup_project(r.clone(), base_contract.clone(), true, false)?
+        let out = bones_first.commands_tasks.cmd_status(r.clone())?
+        let me = "${script} --root \"${r}\"".clone()
+        assert out.lines[0] == "[>] L1 scale 1: Frame"
+        assert out.lines[1] == "[ ] L2 scale 4: Details"
+        assert out.lines[2] == "[ ] L3 scale 5: Polish"
+        assert out.lines[3] == "STATE: working on L1 (Frame), first attempts: 0/3 used"
+        assert out.lines[4] == "  must be true: L1.1 the page renders the report heading"
+        assert out.lines[5] == "  must be true: L1.2 the report page reads well"
+        assert out.lines[6] == "  do not touch yet: Details, Polish"
+        assert out.lines[7] == "NEXT: do the work of this layer only, then bones check (check --dry to rehearse)"
+        assert out.lines[8] == "  If the user wants a separate worker, its whole prompt is: Run `${me} brief worker` and do exactly what it says."
+
+        let c_src_raw = std.text.replace(STATUS_CONTRACT, "\"kind\":\"general\"", "\"kind\":\"research\"")
+        let r_src = join_path(tmp.clone(), "working_sources")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_src.clone(), "roles.json"))
+        setup_project(r_src.clone(), parse_j(c_src_raw), true, false)?
+        let src = bones_first.commands_tasks.cmd_status(r_src.clone())?
+        let claims = bones_first.io.P(r_src.clone(), ["claims.json".clone()])
+        assert contains_line(src.lines, "  every fact needs a source, noted while you work: ${claims} (references/contract.md)")
+
+        let r_t = join_path(tmp.clone(), "working_tasks")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_t.clone(), "roles.json"))
+        setup_project(r_t.clone(), base_contract.clone(), true, true)?
+        let tasks_out = bones_first.commands_tasks.cmd_status(r_t.clone())?
+        assert tasks_out.lines[0] == "[x] L1 scale 1: Frame"
+        assert tasks_out.lines[1] == "[>] L2 scale 4: Details"
+        assert tasks_out.lines[3] == "STATE: working on L2 (Details), first attempts: 0/3 used"
+        assert contains_line(tasks_out.lines, "  do not touch yet: Polish")
+        assert contains_line(tasks_out.lines, "  T1     ready: parts/t1.py renders the report heading correctly")
+        assert contains_line(tasks_out.lines, "  T2     ready: parts/t2.py explains every listed report case")
+        assert contains_line(tasks_out.lines, "NEXT: bones task start T1 T2")
+
+        let r_v = join_path(tmp.clone(), "wants_verdict")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_v.clone(), "roles.json"))
+        setup_project(r_v.clone(), base_contract.clone(), true, false)?
+        rec_json(r_v.clone(), "check", r#"{"layer":"L1","ok":false,"counts":false,"results":[{"criterion":"L1.1","ok":true,"why":"exit code 0","tail":"","out":0}],"guards":[]}"#)?
+        let want = bones_first.commands_tasks.cmd_status(r_v.clone())?
+        assert contains_line(want.lines, "  all commands passed at the last check; what is missing is the verdict")
+        assert contains_line(want.lines, "NEXT: bones brief verifier -> give it to a fresh context -> bones verdict FILE")
+
+        let r_st = join_path(tmp.clone(), "stale")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_st.clone(), "roles.json"))
+        setup_project(r_st.clone(), base_contract.clone(), true, false)?
+        rec_json(r_st.clone(), "reopen", r#"{"layer":"L1","why":"an old reason for reopening","counts":false,"stale":true}"#)?
+        let stale = bones_first.commands_tasks.cmd_status(r_st.clone())?
+        assert contains_line(stale.lines, "  only the verdict is out of date")
+        assert contains_line(stale.lines, "NEXT: bones brief verifier -> give it to a fresh context -> bones verdict FILE")
+
+        let r_f = join_path(tmp.clone(), "faults")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_f.clone(), "roles.json"))
+        setup_project(r_f.clone(), base_contract.clone(), true, false)?
+        let man = bones_first.io.manifest(r_f.clone(), [".bones/**".clone()])
+        let layer1 = bones_first.state.layers_of(base_contract.clone())[0].clone()
+        let crits = bones_first.contract.list_items(fget(layer1.clone(), "criteria")) ?? []
+        let k12 = crits[1].clone()
+        let watch = bones_first.checks.doubted(r_f.clone(), base_contract.clone(), layer1, k12, man)
+        let vd = std.json.object()
+        vd.push("criterion", .Str("L1.2".clone()))
+        vd.push("pass", .Bool(false))
+        vd.push("observed", .Str("the heading overlaps the table".clone()))
+        vd.push("evidence", vec_strings([]))
+        vd.push("doubt", .Bool(true))
+        vd.push("watch", .Str(watch.clone()))
+        let vr = std.json.object()
+        vr.push("layer", .Str("L1".clone()))
+        vr.push("by", .Str("verifier: Vera".clone()))
+        vr.push("verdicts", vec_values([vd.finish()]))
+        rec_val(r_f.clone(), "verdict", vr.finish())?
+        let faults = bones_first.commands_tasks.cmd_status(r_f.clone())?
+        assert contains_line(faults.lines, "  the verifier: L1.2: the heading overlaps the table")
+        assert contains_line(faults.lines, "NEXT: repair what the verdict describes (or amend the check so that it catches this too), then bones brief verifier -> give it to a fresh context -> bones verdict FILE")
+
+        let r_fw = join_path(tmp.clone(), "faults_worker")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_fw.clone(), "roles.json"))
+        setup_project(r_fw.clone(), base_contract.clone(), true, false)?
+        let manw = bones_first.io.manifest(r_fw.clone(), [".bones/**".clone()])
+        let layer1w = bones_first.state.layers_of(base_contract.clone())[0].clone()
+        let critsw = bones_first.contract.list_items(fget(layer1w.clone(), "criteria")) ?? []
+        let watchw = bones_first.checks.doubted(r_fw.clone(), base_contract.clone(), layer1w, critsw[1].clone(), manw)
+        let vdw = std.json.object()
+        vdw.push("criterion", .Str("L1.2".clone()))
+        vdw.push("pass", .Bool(false))
+        vdw.push("observed", .Str("the heading overlaps the table".clone()))
+        vdw.push("evidence", vec_strings([]))
+        vdw.push("doubt", .Bool(true))
+        vdw.push("watch", .Str(watchw))
+        let vrw = std.json.object()
+        vrw.push("layer", .Str("L1".clone()))
+        vrw.push("by", .Str("verifier: Vera".clone()))
+        vrw.push("verdicts", vec_values([vdw.finish()]))
+        rec_val(r_fw.clone(), "verdict", vrw.finish())?
+        let roles = std.json.object()
+        let w = std.json.object()
+        w.push("name", .Str("Wendy".clone()))
+        w.push("command", .Str("echo ok".clone()))
+        roles.push("worker", w.finish())
+        let roles_val = roles.finish()
+        bones_first.io.write_json(join_path(r_fw.clone(), "roles.json"), roles_val.clone())?
+        let fw = bones_first.commands_tasks.cmd_status(r_fw.clone())?
+        assert contains_line(fw.lines, "NEXT: bones ask worker (his brief says what is wrong), then bones brief verifier -> give it to a fresh context -> bones verdict FILE")
+
+        let r_m = join_path(tmp.clone(), "messages")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_m.clone(), "roles.json"))
+        setup_project(r_m.clone(), base_contract.clone(), true, false)?
+        rec_json(r_m.clone(), "tell", r#"{"from":"T1","type":"blocked","text":"I cannot continue until the format is decided","to":["lead"],"fyi":[]}"#)?
+        let ms = bones_first.commands_tasks.cmd_status(r_m.clone())?
+        assert contains_line(ms.lines, "  message 1, blocked from T1: I cannot continue until the format is decided  -> bones reply 1 lead \"...\"")
+        assert contains_line(ms.lines, "NEXT: answer the messages to you, then bones check")
+
+        let r_wd = join_path(tmp.clone(), "worker_done")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_wd.clone(), "roles.json"))
+        setup_project(r_wd.clone(), base_contract.clone(), true, false)?
+        rec_json(r_wd.clone(), "asked", r#"{"role":"worker","name":"Wendy"}"#)?
+        bones_first.io.write_json(join_path(r_wd.clone(), "roles.json"), roles_val.clone())?
+        let wd = bones_first.commands_tasks.cmd_status(r_wd.clone())?
+        assert contains_line(wd.lines, "NEXT: read what the worker has changed, then bones check (check --dry to rehearse)")
+
+        let r_wi = join_path(tmp.clone(), "worker_idle")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_wi.clone(), "roles.json"))
+        setup_project(r_wi.clone(), base_contract.clone(), true, false)?
+        bones_first.io.write_json(join_path(r_wi.clone(), "roles.json"), roles_val.clone())?
+        let wi = bones_first.commands_tasks.cmd_status(r_wi.clone())?
+        assert contains_line(wi.lines, "NEXT: bones ask worker, read what it changed, then bones check (check --dry to rehearse)")
+
+        let r_acc = join_path(tmp.clone(), "accepted")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_acc.clone(), "roles.json"))
+        setup_project(r_acc.clone(), base_contract.clone(), true, false)?
+        rec_json(r_acc.clone(), "decide", r#"{"choice":"accept","quote":"looks good enough","layer":"L1","unreviewed":false}"#)?
+        let acc = bones_first.commands_tasks.cmd_status(r_acc.clone())?
+        assert acc.lines[0] == "[x] L1 scale 1: Frame - accepted by user"
+        assert acc.lines[1] == "[>] L2 scale 4: Details"
+
+        let r_p = join_path(tmp.clone(), "paused")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_p.clone(), "roles.json"))
+        setup_project(r_p.clone(), base_contract.clone(), true, false)?
+        rec_json(r_p.clone(), "pause", r#"{"waiting_for":"the updated guide from the user"}"#)?
+        let pz = bones_first.commands_tasks.cmd_status(r_p.clone())?
+        assert pz.lines[3] == "STATE: paused, waiting for: the updated guide from the user"
+        assert pz.lines[4] == "NEXT: when it is there, go on with:"
+        assert pz.lines[5] == "STATE: working on L1 (Frame), first attempts: 0/3 used"
+    }
+}
+
+test "status all closed done and nested escalation" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-status-end")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let base_contract = parse_j(STATUS_CONTRACT)
+
+        let r_all = join_path(tmp.clone(), "all_judge")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_all.clone(), "roles.json"))
+        setup_project(r_all.clone(), base_contract.clone(), true, false)?
+        for lid in ["L1", "L2", "L3"] {
+            rec_json(r_all.clone(), "close", "{\"layer\":\"${lid}\"}")?
+        }
+        let all = bones_first.commands_tasks.cmd_status(r_all.clone())?
+        assert all.lines[0] == "[x] L1 scale 1: Frame"
+        assert all.lines[1] == "[x] L2 scale 4: Details"
+        assert all.lines[2] == "[x] L3 scale 5: Polish"
+        assert all.lines[3] == "STATE: all layers closed"
+        assert all.lines[4] == "NEXT: bones brief verifier -> give it to a fresh context -> bones verdict FILE  (to be confirmed at the end: L1.2, L2.1)"
+
+        let r_fin = join_path(tmp.clone(), "all_finish")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_fin.clone(), "roles.json"))
+        let fin_contract = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":[],"criteria":[{"id":"L1.1","text":"the command passes","check":"echo ok"}]},{"id":"L2","scale":4,"name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the second command passes","check":"echo ok"}]}]}"#)
+        setup_project(r_fin.clone(), fin_contract, true, false)?
+        rec_json(r_fin.clone(), "close", r#"{"layer":"L1"}"#)?
+        rec_json(r_fin.clone(), "close", r#"{"layer":"L2"}"#)?
+        let fin = bones_first.commands_tasks.cmd_status(r_fin.clone())?
+        assert same_list(fin.lines, untagged_all_finish_lines())
+
+        let r_done = join_path(tmp.clone(), "done_ok")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_done.clone(), "roles.json"))
+        setup_project(r_done.clone(), base_contract.clone(), true, false)?
+        let done_m = pairs_obj(bones_first.io.manifest(r_done.clone(), [".bones/**".clone()]))
+        let fdone = std.json.object()
+        fdone.push("files", .Str(bones_first.io.digest(done_m)))
+        fdone.push("work", std.json.object().finish())
+        rec_val(r_done.clone(), "finish", fdone.finish())?
+        let done = bones_first.commands_tasks.cmd_status(r_done.clone())?
+        assert done.lines[3] == "STATE: done"
+        assert done.lines[4] == "NEXT: bones gate, then report to the user from .bones/REPORT.md"
+
+        let r_chg = join_path(tmp.clone(), "done_changed")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_chg.clone(), "roles.json"))
+        setup_project(r_chg.clone(), base_contract.clone(), true, false)?
+        let work_c = std.json.object()
+        work_c.push("app.py", .Str("oldhash".clone()))
+        let fchg = std.json.object()
+        fchg.push("files", .Str("deadbeef".clone()))
+        fchg.push("work", work_c.finish())
+        rec_val(r_chg.clone(), "finish", fchg.finish())?
+        let chg = bones_first.commands_tasks.cmd_status(r_chg.clone())?
+        assert contains_line(chg.lines, "STATE: was finished, but files were changed since then")
+        assert contains_line(chg.lines, "NEXT: bones reopen LAYER --why \"...\" for the layer they belong to, or undo the change. New work that has nothing to do with this task: bones archive, then init")
+
+        let r_sync = join_path(tmp.clone(), "done_synced")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_sync.clone(), "roles.json"))
+        setup_project(r_sync.clone(), base_contract.clone(), true, false)?
+        let man_sync = bones_first.io.manifest(r_sync.clone(), [".bones/**".clone()])
+        let sync_files = std.json.object()
+        for p in man_sync {
+            if p.0 == "app.py" {
+                sync_files.push("app.py", .Str(p.1.clone()))
+            }
+        }
+        let sync_ev = std.json.object()
+        sync_ev.push("files", sync_files.finish())
+        rec_val(r_sync.clone(), "synced", sync_ev.finish())?
+        let work_s = std.json.object()
+        work_s.push("app.py", .Str("oldhash".clone()))
+        let fsync = std.json.object()
+        fsync.push("files", .Str("deadbeef".clone()))
+        fsync.push("work", work_s.finish())
+        rec_val(r_sync.clone(), "finish", fsync.finish())?
+        let synced = bones_first.commands_tasks.cmd_status(r_sync.clone())?
+        assert synced.lines[3] == "STATE: done"
+
+        let r_null = join_path(tmp.clone(), "done_null_work")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_null.clone(), "roles.json"))
+        setup_project(r_null.clone(), base_contract.clone(), true, false)?
+        let man_null = bones_first.io.manifest(r_null.clone(), [".bones/**".clone()])
+        let sync_null_files = std.json.object()
+        for p in man_null {
+            if p.0 == "app.py" {
+                sync_null_files.push("app.py", .Str(p.1.clone()))
+            }
+        }
+        let sync_null_ev = std.json.object()
+        sync_null_ev.push("files", sync_null_files.finish())
+        rec_val(r_null.clone(), "synced", sync_null_ev.finish())?
+        let work_null = std.json.object()
+        work_null.push("gone.py", .Null)
+        let fnull = std.json.object()
+        fnull.push("files", .Str("deadbeef".clone()))
+        fnull.push("work", work_null.finish())
+        rec_val(r_null.clone(), "finish", fnull.finish())?
+        let null_done = bones_first.commands_tasks.cmd_status(r_null.clone())?
+        assert null_done.lines[3] == "STATE: done"
+
+        let r_un = join_path(tmp.clone(), "done_unreviewed")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_un.clone(), "roles.json"))
+        setup_project(r_un.clone(), base_contract.clone(), true, false)?
+        rec_json(r_un.clone(), "alone", r#"{"why":"no fresh reviewer available"}"#)?
+        let un_m = pairs_obj(bones_first.io.manifest(r_un.clone(), [".bones/**".clone()]))
+        let fun = std.json.object()
+        fun.push("files", .Str(bones_first.io.digest(un_m)))
+        fun.push("work", std.json.object().finish())
+        rec_val(r_un.clone(), "finish", fun.finish())?
+        let un = bones_first.commands_tasks.cmd_status(r_un.clone())?
+        assert un.lines[3] == "STATE: finished, NOT independently reviewed"
+        assert un.lines[4] == "NEXT: ${bones_first.commands_tasks.UNREVIEWED}"
+
+        let r_ua = join_path(tmp.clone(), "done_unreviewed_ok")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_ua.clone(), "roles.json"))
+        setup_project(r_ua.clone(), base_contract.clone(), true, false)?
+        rec_json(r_ua.clone(), "alone", r#"{"why":"no fresh reviewer available"}"#)?
+        let ua_m = pairs_obj(bones_first.io.manifest(r_ua.clone(), [".bones/**".clone()]))
+        let fua = std.json.object()
+        fua.push("files", .Str(bones_first.io.digest(ua_m)))
+        fua.push("work", std.json.object().finish())
+        rec_val(r_ua.clone(), "finish", fua.finish())?
+        rec_json(r_ua.clone(), "decide", r#"{"choice":"accept","quote":"accepted with eyes open","layer":null,"unreviewed":true}"#)?
+        let ua = bones_first.commands_tasks.cmd_status(r_ua.clone())?
+        assert ua.lines[3] == "STATE: done"
+
+        let r_dp = join_path(tmp.clone(), "done_paused")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_dp.clone(), "roles.json"))
+        setup_project(r_dp.clone(), base_contract.clone(), true, false)?
+        let dp_m = pairs_obj(bones_first.io.manifest(r_dp.clone(), [".bones/**".clone()]))
+        let fdp = std.json.object()
+        fdp.push("files", .Str(bones_first.io.digest(dp_m)))
+        fdp.push("work", std.json.object().finish())
+        rec_val(r_dp.clone(), "finish", fdp.finish())?
+        rec_json(r_dp.clone(), "pause", r#"{"waiting_for":"the last user answer"}"#)?
+        let dp = bones_first.commands_tasks.cmd_status(r_dp.clone())?
+        assert dp.lines[3] == "STATE: paused, waiting for: the last user answer"
+        assert dp.lines[4] == "NEXT: when it is there, go on with:"
+        assert dp.lines[5] == "STATE: done"
+
+        let r_ds = join_path(tmp.clone(), "done_stopped")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_ds.clone(), "roles.json"))
+        setup_project(r_ds.clone(), base_contract.clone(), true, false)?
+        let ds_m = pairs_obj(bones_first.io.manifest(r_ds.clone(), [".bones/**".clone()]))
+        let fds = std.json.object()
+        fds.push("files", .Str(bones_first.io.digest(ds_m)))
+        fds.push("work", std.json.object().finish())
+        rec_val(r_ds.clone(), "finish", fds.finish())?
+        rec_json(r_ds.clone(), "decide", r#"{"choice":"stop","quote":"stop after finish","layer":null,"unreviewed":false}"#)?
+        let ds = bones_first.commands_tasks.cmd_status(r_ds.clone())?
+        assert contains_line(ds.lines, "STATE: blocked - the user stopped this task")
+
+        let parent = join_path(tmp.clone(), "parent")
+        setup_project(parent.clone(), base_contract.clone(), false, false)?
+        let child = join_path(join_path(join_path(parent.clone(), ".bones"), "work"), "T1")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(child.clone(), "roles.json"))
+        setup_project(child.clone(), base_contract.clone(), true, false)?
+        let child_contract = parse_j(STATUS_CONTRACT)
+        let cl = parse_j(STATUS_CONTRACT)
+        let _ = cl
+        for n in 0..3 {
+            let d = std.json.object()
+            d.push("layer", .Str("L1".clone()))
+            d.push("layer_at_fault", .Str("L1".clone()))
+            d.push("critic", .Str("critic: Carl".clone()))
+            d.push("cause", .Str("cause number ${n}".clone()))
+            let look = std.json.object()
+            look.push("where", .Str("place ${n}".clone()))
+            look.push("learned", .Str("something learned".clone()))
+            d.push("looked_at", vec_values([look.finish()]))
+            let proof = std.json.object()
+            proof.push("files", vec_strings(["app.py".clone()]))
+            d.push("proof", proof.finish())
+            d.push("repair_plan", .Str("do it differently".clone()))
+            rec_val(child.clone(), "diagnose", d.finish())?
+            for i in 0..3 {
+                let ev = std.json.object()
+                ev.push("layer", .Str("L1".clone()))
+                ev.push("ok", .Bool(false))
+                ev.push("counts", .Bool(true))
+                let r = std.json.object()
+                r.push("criterion", .Str("L1.1".clone()))
+                r.push("ok", .Bool(false))
+                r.push("why", .Str("exit code ${i + 1}".clone()))
+                r.push("tail", .Str("bad".clone()))
+                r.push("out", std.json.Value.from_u64(1))
+                ev.push("results", vec_values([r.finish()]))
+                ev.push("guards", vec_strings([]))
+                rec_val(child.clone(), "check", ev.finish())?
+            }
+        }
+        let nested = bones_first.commands_tasks.cmd_status(child.clone())?
+        let me_parent = "${script} --root \"${parent}\"".clone()
+        let want_nxt = "${me_parent} tell T1 blocked \"what was tried and what has to be decided\", then ${me_parent} inbox T1 --wait 600; with the answer: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
+        assert contains_line(nested.lines, "NEXT: ${want_nxt}")
+    }
+}
+
+priv fn untagged_all_finish_lines() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("[x] L1 scale 1: Frame".clone())
+    out.push("[x] L2 scale 4: Details".clone())
+    out.push("STATE: all layers closed".clone())
+    out.push("NEXT: bones finish".clone())
+    out
+}
+
+
+test "tasks list start allow and errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-task-start")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let task_contract = parse_j(TASKS_CONTRACT)
+
+        let r_u = join_path(tmp.clone(), "unlocked")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_u.clone(), "roles.json"))
+        let c0 = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"ignore":[".bones/**"],"layers":[{"id":"L1","name":"Frame","criteria":[{"id":"L1.1","text":"x","check":"echo ok"}]}]}"#)
+        setup_project(r_u.clone(), c0, false, false)?
+        let tu = bones_first.commands_tasks.cmd_tasks(r_u.clone())?
+        assert contains_line(tu.lines, "STATE: planning")
+        assert std.text.starts_with(tu.lines[tu.lines.len() - 1].clone(), "NEXT: fill in .bones/contract.json, then bones status")
+
+        let r_l = join_path(tmp.clone(), "locked")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_l.clone(), "roles.json"))
+        setup_project(r_l.clone(), task_contract.clone(), true, true)?
+        let tl = bones_first.commands_tasks.cmd_tasks(r_l.clone())?
+        assert same_list(tl.lines, [r#"  T1     ready: part ${tid} exists and returns its value"#.clone(), r#"  T2     ready: part ${tid} exists and returns its value"#.clone(), "NEXT: bones task start T1 T2".clone()])
+
+        let r_s = join_path(tmp.clone(), "start_one")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_s.clone(), "roles.json"))
+        setup_project(r_s.clone(), parse_j(ONE_TASK_CONTRACT), true, true)?
+        let s1 = bones_first.commands_tasks.cmd_task(r_s.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: vec_strings_2(["T1".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() })?
+        let me = "${script} --root \"${r_s}\"".clone()
+        assert s1.lines[0] == "Started: T1. Each has its own copy of the project."
+        assert s1.lines[1] == "NEXT: start 1 fresh worker(s) AT THE SAME TIME, one per line. This line is the whole prompt:"
+        assert s1.lines[2] == "  Run `${me} brief task T1` and do exactly what it says."
+        assert s1.lines[3] == "  (Then bones wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)"
+        match try bones_first.commands_tasks.cmd_task(r_s.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: vec_strings_2(["T1".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T1 is already running"])
+                assert e.next == "bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_s.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: [], why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => assert same_list(e.problems, ["no task is ready"]),
+            .Ok(_) => assert false,
+        }
+        let r_all = join_path(tmp.clone(), "start_all")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_all.clone(), "roles.json"))
+        setup_project(r_all.clone(), task_contract.clone(), true, true)?
+        let sa = bones_first.commands_tasks.cmd_task(r_all.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: [], why: "".clone(), kept: "".clone(), note: "".clone() })?
+        assert sa.lines[0] == "Started: T1 T2. Each has its own copy of the project."
+        assert std.text.contains(sa.lines[2].clone(), "brief task T1")
+        assert std.text.contains(sa.lines[3].clone(), "brief task T2")
+
+        match try bones_first.commands_tasks.cmd_task(r_l.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: vec_strings_2(["T99".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["unknown task T99"])
+                assert e.next == "bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_l.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: vec_strings_2(["T1".clone(), "T1".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["the same task twice"])
+                assert e.next == "bones tasks (nothing was started)"
+            },
+            .Ok(_) => assert false,
+        }
+        let old_t2 = r##""id":"T2","goal":"part ${tid} exists and returns its value","needs":[]"##
+        let new_t2 = r##""id":"T2","goal":"part ${tid} exists and returns its value","needs":["T1"],"why_waits":"it uses the result of T1""##
+        let c_block_raw = std.text.replace(TASKS_CONTRACT, old_t2, new_t2)
+        let r_b = join_path(tmp.clone(), "blocked")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_b.clone(), "roles.json"))
+        setup_project(r_b.clone(), parse_j(c_block_raw), true, true)?
+        match try bones_first.commands_tasks.cmd_task(r_b.clone(), bones_first.cli.TaskOptions { do: "start".clone(), ids: vec_strings_2(["T2".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T2 cannot start now"])
+                assert e.next == "bones tasks (nothing was started)"
+            },
+            .Ok(_) => assert false,
+        }
+        let r_a = join_path(tmp.clone(), "allow")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_a.clone(), "roles.json"))
+        setup_project(r_a.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_a.clone(), "T1".clone())?
+        bones_first.tasks.start_task(r_a.clone(), "T2".clone())?
+        std.sys.Stdio.Capture.clear_stdout()
+        let al = bones_first.commands_tasks.cmd_task(r_a.clone(), bones_first.cli.TaskOptions { do: "allow".clone(), ids: vec_strings_2(["T1".clone(), "parts/extra.py".clone()]), why: "it needs that file for the check".clone(), kept: "".clone(), note: "".clone() })?
+        assert al.lines.len() == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "".clone()) == "T1 may now change parts/extra.py.\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        let al2 = bones_first.commands_tasks.cmd_task(r_a.clone(), bones_first.cli.TaskOptions { do: "allow".clone(), ids: vec_strings_2(["T1".clone(), "parts/t2.py".clone()]), why: "it needs that file for the check".clone(), kept: "".clone(), note: "".clone() })?
+        assert al2.lines.len() == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "".clone()) == "T1 may now change parts/t2.py.\n  T2 changes parts/t2.py too: different places are joined by themselves, tell both who does what\n"
+        match try bones_first.commands_tasks.cmd_task(r_a.clone(), bones_first.cli.TaskOptions { do: "allow".clone(), ids: vec_strings_2(["T1".clone(), "parts/*.py".clone()]), why: "it needs that file for the check".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["parts/*.py: only single files inside in_scope"])
+                assert e.next == "for more, change the cards and amend"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_a.clone(), bones_first.cli.TaskOptions { do: "allow".clone(), ids: vec_strings_2(["T1".clone()]), why: "it needs that file for the check".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["which task, and which files?"])
+                assert e.next == "bones task allow T1 FILE... --why \"...\""
+            },
+            .Ok(_) => assert false,
+        }
+        let r_nt = join_path(tmp.clone(), "no_tasks")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_nt.clone(), "roles.json"))
+        let c_nt = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py"],"ignore":[".bones/**"],"layers":[{"id":"L1","name":"Frame","touch":[],"criteria":[{"id":"L1.1","text":"x","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"y","check":"echo ok"}]}]}"#)
+        setup_project(r_nt.clone(), c_nt, true, false)?
+        match try bones_first.commands_tasks.cmd_tasks(r_nt.clone()) {
+            .Err(e) => {
+                assert same_list(e.problems, ["this layer has no tasks"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+priv fn vec_strings_2(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in items {
+        out.push(x.clone())
+    }
+    out
+}
+
+test "task command handover done sync again and errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-task-finish")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let task_contract = parse_j(TASKS_CONTRACT)
+
+        let r_h = join_path(tmp.clone(), "handover")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_h.clone(), "roles.json"))
+        setup_project(r_h.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_h.clone(), "T1".clone())?
+        let note = "the first half is done, the remaining check is missing, and the format is settled".clone()
+        let h = bones_first.commands_tasks.cmd_task(r_h.clone(), bones_first.cli.TaskOptions { do: "handover".clone(), ids: vec_strings_2(["T1".clone()]), why: "".clone(), kept: "".clone(), note: note.clone() })?
+        let me = "${script} --root \"${r_h}\"".clone()
+        assert same_list(h.lines, ["Handed over; the copy stays as it is. Your part is over.".clone(), "For the lead: start a fresh worker with".clone(), "  Run `${me} brief task T1` and do exactly what it says.".clone()])
+        match try bones_first.commands_tasks.cmd_task(r_h.clone(), bones_first.cli.TaskOptions { do: "handover".clone(), ids: vec_strings_2(["T2".clone()]), why: "".clone(), kept: "".clone(), note: "too short".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T2 is not running (not started, or the lead has changed its card)"])
+                assert e.next == "end your work and tell the lead; for the lead: bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+
+        let r_d = join_path(tmp.clone(), "done")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_d.clone(), "roles.json"))
+        setup_project(r_d.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_d.clone(), "T1".clone())?
+        put_text(r_d.clone(), ".bones/work/T1/parts/t1.py", "T1 = 1\n")?
+        let d = bones_first.commands_tasks.cmd_task(r_d.clone(), bones_first.cli.TaskOptions { do: "done".clone(), ids: vec_strings_2(["T1".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() })?
+        assert same_list(d.lines, ["T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "Now ready: T2".clone()])
+        assert read_file(join_path(r_d.clone(), "parts/t1.py"))? == "T1 = 1\n"
+        let r_n = join_path(tmp.clone(), "done_nothing")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_n.clone(), "roles.json"))
+        setup_project(r_n.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_n.clone(), "T1".clone())?
+        match try bones_first.commands_tasks.cmd_task(r_n.clone(), bones_first.cli.TaskOptions { do: "done".clone(), ids: vec_strings_2(["T1".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T1 changed nothing"])
+                let wpath = bones_first.io.P(r_n.clone(), ["work".clone(), "T1".clone()])
+                assert e.next == "do the work in ${wpath}"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_d.clone(), bones_first.cli.TaskOptions { do: "done".clone(), ids: [], why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["task done needs one task id"])
+                assert e.next == "bones task done ID"
+            },
+            .Ok(_) => assert false,
+        }
+
+        let r_s = join_path(tmp.clone(), "sync")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_s.clone(), "roles.json"))
+        setup_project(r_s.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_s.clone(), "T1".clone())?
+        bones_first.tasks.start_task(r_s.clone(), "T2".clone())?
+        put_text(r_s.clone(), ".bones/work/T1/parts/t1.py", "T1 = 1\n")?
+        bones_first.tasks.finish_task(r_s.clone(), "T1".clone(), "".clone())?
+        let sy = bones_first.commands_tasks.cmd_task(r_s.clone(), bones_first.cli.TaskOptions { do: "sync".clone(), ids: vec_strings_2(["T2".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() })?
+        assert same_list(sy.lines, ["Brought into the copy of T2:".clone(), "  new version of parts/t1.py".clone(), "NEXT: see what this means for your work, then bones task done T2".clone()])
+
+        let r_g = join_path(tmp.clone(), "again")
+        std.sys.Env.Test.set("BONES_ROLES", join_path(r_g.clone(), "roles.json"))
+        setup_project(r_g.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_g.clone(), "T1".clone())?
+        let ag = bones_first.commands_tasks.cmd_task(r_g.clone(), bones_first.cli.TaskOptions { do: "again".clone(), ids: vec_strings_2(["T1".clone()]), why: "the first attempt was wrong here".clone(), kept: "".clone(), note: "".clone() })?
+        assert ag.lines[0] == "T1 is open again. Tasks that need it are checked again when it is merged."
+        assert same_list(ag.lines, ["T1 is open again. Tasks that need it are checked again when it is merged.".clone(), r#"  T1     ready: part ${tid} exists and returns its value"#.clone(), r#"  T2     ready: part ${tid} exists and returns its value"#.clone(), "NEXT: bones task start T1 T2".clone()])
+        match try bones_first.commands_tasks.cmd_task(r_g.clone(), bones_first.cli.TaskOptions { do: "again".clone(), ids: vec_strings_2(["T1".clone()]), why: "short".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["say what is wrong with it"])
+                assert e.next == "bones task again T1 --why \"...\""
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_g.clone(), bones_first.cli.TaskOptions { do: "again".clone(), ids: vec_strings_2(["T2".clone()]), why: "long enough reason here".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T2 has not been started"])
+                assert e.next == "bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+        match try bones_first.commands_tasks.cmd_task(r_g.clone(), bones_first.cli.TaskOptions { do: "frobnicate".clone(), ids: vec_strings_2(["T1".clone(), "T2".clone()]), why: "".clone(), kept: "".clone(), note: "".clone() }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["task frobnicate needs one task id"])
+                assert e.next == "bones task frobnicate ID"
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+
+priv fn write_roles_at(path: str, command: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ob = std.json.object()
+    let w = std.json.object()
+    w.push("name", .Str("Wendy".clone()))
+    match command {
+        .Some(cmd) => w.push("command", .Str(cmd.clone())),
+        .None => {},
+    }
+    ob.push("worker", w.finish())
+    std.sys.write_text(path, bones_first.brief.pretty_json(ob.finish()))?
+}
+
+priv fn write_roles_env_at(path: str, command: Option<str>, env_pairs: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ob = std.json.object()
+    let w = std.json.object()
+    w.push("name", .Str("Wendy".clone()))
+    match command {
+        .Some(cmd) => w.push("command", .Str(cmd.clone())),
+        .None => {},
+    }
+    if env_pairs.len() > 0 {
+        let eo = std.json.object()
+        for p in env_pairs {
+            eo.push(p.0.clone(), .Str(p.1.clone()))
+        }
+        w.push("env", eo.finish())
+    }
+    ob.push("worker", w.finish())
+    std.sys.write_text(path, bones_first.brief.pretty_json(ob.finish()))?
+}
+
+priv fn ok_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"if "%BONES_ROLE:~5,2%"=="T1" (> parts\t1.py echo T1 = 1) else (> parts\t2.py echo T2 = 2)"#
+    } else {
+        r#"case "$BONES_ROLE" in "task T1|"*) echo "T1 = 1" > parts/t1.py;; *) echo "T2 = 2" > parts/t2.py;; esac"#
+    }
+}
+
+priv fn fail_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"> parts\t1.py echo T1 = 1 & echo worker failed somehow & exit /b 3"#
+    } else {
+        r#"echo "T1 = 1" > parts/t1.py; echo worker failed somehow; exit 3"#
+    }
+}
+
+priv fn slow_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"> parts\t1.py echo T1 = 1 & C:\Windows\System32\ping.exe -n 6 127.0.0.1 > nul"#
+    } else {
+        r#"echo "T1 = 1" > parts/t1.py; sleep 5"#
+    }
+}
+
+priv fn retry_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"if exist outside.txt (del outside.txt & > parts\t1.py echo T1 = 1 & echo attempt) else (> outside.txt echo bad & echo attempt)"#
+    } else {
+        r#"if [ -f outside.txt ]; then rm -f outside.txt; echo "T1 = 1" > parts/t1.py; else echo bad > outside.txt; fi; echo attempt"#
+    }
+}
+
+priv fn bad_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"> outside.txt echo bad & echo attempt"#
+    } else {
+        r#"echo bad > outside.txt; echo attempt"#
+    }
+}
+
+priv fn barrier_worker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"if "%BONES_ROLE:~5,2%"=="T1" (echo started> "%BARRIER_DIR%\t1.start" & > parts\t1.py echo T1 = 1 & C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & echo stopped> "%BARRIER_DIR%\t1.stop") else (echo started> "%BARRIER_DIR%\t2.start" & > parts\t2.py echo T2 = 2 & C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & echo stopped> "%BARRIER_DIR%\t2.stop")"#
+    } else {
+        r#"case "$BONES_ROLE" in "task T1|"*) echo started > "$BARRIER_DIR/t1.start"; echo "T1 = 1" > parts/t1.py; sleep 1; echo stopped > "$BARRIER_DIR/t1.stop";; *) echo started > "$BARRIER_DIR/t2.start"; echo "T2 = 2" > parts/t2.py; sleep 1; echo stopped > "$BARRIER_DIR/t2.stop";; esac"#
+    }
+}
+
+priv fn delayed_marker_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & echo alive > marker.txt"#
+    } else {
+        r#"sleep 1; echo alive > marker.txt"#
+    }
+}
+
+test "spawn runs tasks and handles exit codes timeouts and retries" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-ok")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let one = parse_j(ONE_TASK_CONTRACT)
+
+        let ok_cmd = ok_worker_cmd()
+        let r = join_path(tmp.clone(), "one_ok")
+        setup_project(r.clone(), one.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some(ok_cmd.clone()))?
+        let out = bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert same_list(out.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+        assert read_file(join_path(r.clone(), "parts/t1.py"))? == "T1 = 1\r\n" || read_file(join_path(r.clone(), "parts/t1.py"))? == "T1 = 1\n"
+        let r_nz = join_path(tmp.clone(), "one_nonzero")
+        setup_project(r_nz.clone(), one.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some(fail_worker_cmd()))?
+        let nz = bones_first.commands_tasks.cmd_spawn(r_nz.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert same_list(nz.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1: Wendy ended with exit code 3 (bones out 1)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+        let r_to = join_path(tmp.clone(), "one_timeout")
+        setup_project(r_to.clone(), one.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some(slow_worker_cmd()))?
+        let to = bones_first.commands_tasks.cmd_spawn(r_to.clone(), bones_first.cli.SpawnOptions { timeout: 1 })?
+        assert same_list(to.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1: Wendy ended with a timeout (bones out 1)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+        let r_rt = join_path(tmp.clone(), "one_retry")
+        setup_project(r_rt.clone(), one.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some(retry_worker_cmd()))?
+        let rt = bones_first.commands_tasks.cmd_spawn(r_rt.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert same_list(rt.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1: T1 changed outside.txt, which is not in writes of its card".clone(), "  T1: Wendy works (turn 2)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+        let serial_contract_raw = std.text.replace(TASKS_CONTRACT, "\"prepared\":[]", "\"max_parallel\":1,\"prepared\":[]")
+        let r_ser = join_path(tmp.clone(), "serial")
+        setup_project(r_ser.clone(), parse_j(serial_contract_raw), true, true)?
+        write_roles_at(roles_path.clone(), .Some(ok_cmd.clone()))?
+        let ser = bones_first.commands_tasks.cmd_spawn(r_ser.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert same_list(ser.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "  T2: Wendy works (turn 1)".clone(), "  T2 is done and merged: 1 file(s). Warning for the lead: the check of T2 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+    }
+}
+
+test "spawn runs ready tasks in parallel up to max_parallel" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-par")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let r = join_path(tmp.clone(), "parallel_barrier")
+        setup_project(r.clone(), parse_j(TASKS_CONTRACT), true, true)?
+        let barrier = join_path(tmp.clone(), "barrier")
+        std.sys.Fs.make_dir_all(barrier.clone())?
+        let role_env: [(str, str)] = [("BARRIER_DIR", barrier.clone())]
+        write_roles_env_at(roles_path.clone(), .Some(barrier_worker_cmd()), role_env)?
+        let t0 = std.sys.Clock.now()
+        let out = bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 60 })?
+        let t1 = std.sys.Clock.now()
+        assert contains_part(out.lines, "T1: Wendy works (turn 1)")
+        assert contains_part(out.lines, "T2: Wendy works (turn 1)")
+        assert contains_part(out.lines, "T1 is done and merged")
+        assert contains_part(out.lines, "T2 is done and merged")
+        let elapsed_ms: u64 = (t1 - t0) / 1_000_000
+        assert elapsed_ms < 1800
+        for nm in ["t1.start", "t1.stop", "t2.start", "t2.stop"] {
+            assert std.sys.Fs.exists(join_path(barrier.clone(), nm)) ?
+        }
+    }
+}
+
+test "spawn on_term kills registered children and returns 143" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-term")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Fs.make_dir_all(bones_first.io.P(root.clone(), []))?
+        let spawn_json = bones_first.io.P(root.clone(), ["spawn.json".clone()])
+        std.sys.Env.Test.set("BONES_SPAWN_JSON", spawn_json.clone())
+        let empty_env: Vec<(str, Option<str>)> = []
+        let spec = bones_first.io.JobSpec {
+            id: "dummy".clone(),
+            cmd: delayed_marker_cmd(),
+            root: root.clone(),
+            timeout_s: 0,
+            text_in: .None,
+            env: empty_env,
+            uses: [],
+        }
+        let job = bones_first.io.start_job(spec)?
+        let pid = bones_first.io.detach_job(move job)
+        let pid_s = ""
+        pid_s.push_u64(pid)
+        let agents = std.json.object()
+        agents.push(pid_s, .Str("1".clone()))
+        let top = std.json.object()
+        top.push("children", agents.finish())
+        bones_first.io.write_json(spawn_json.clone(), top.finish())?
+        let code = bones_first.commands_tasks.on_term()
+        assert code == 143
+        std.sys.Clock.sleep(std.time.millis(1600))
+        let marker = std.path.join_in(std.path.host_flavor(), root.clone(), "marker.txt")
+        assert !std.sys.Fs.exists(marker.clone())?
+        assert std.sys.Fs.exists(bones_first.io.P(root.clone(), ["spawn.stop".clone()]))?
+    }
+}
+
+test "spawn kills orphaned children listed in spawn.json" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-orphan")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let r = join_path(tmp.clone(), "orphan_project")
+        setup_project(r.clone(), parse_j(ONE_TASK_CONTRACT), true, true)?
+        write_roles_at(roles_path.clone(), .Some(ok_worker_cmd()))?
+        let empty_env: Vec<(str, Option<str>)> = []
+        let spec = bones_first.io.JobSpec {
+            id: "dummy".clone(),
+            cmd: delayed_marker_cmd(),
+            root: tmp.clone(),
+            timeout_s: 0,
+            text_in: .None,
+            env: empty_env,
+            uses: [],
+        }
+        let job = bones_first.io.start_job(spec)?
+        let pid = bones_first.io.detach_job(move job)
+        let pid_s = ""
+        pid_s.push_u64(pid)
+        let agents = std.json.object()
+        agents.push(pid_s, .Str("1".clone()))
+        let top = std.json.object()
+        top.push("children", agents.finish())
+        let spawn_json = bones_first.io.P(r.clone(), ["spawn.json".clone()])
+        bones_first.io.write_json(spawn_json.clone(), top.finish())?
+        let out = bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert contains_part(out.lines, "T1 is done and merged")
+        let after = std.sys.Fs.read_text(spawn_json)?
+        assert std.text.contains(after, "children")
+        std.sys.Clock.sleep(std.time.millis(1600))
+        let marker = std.path.join_in(std.path.host_flavor(), tmp.clone(), "marker.txt")
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "spawn refusals and exhausted turns" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-err")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let script_dir = join_path(tmp.clone(), "scripts")
+        let script = "C:\\repo\\scripts\\bones".clone()
+        std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let task_contract = parse_j(TASKS_CONTRACT)
+        let one = parse_j(ONE_TASK_CONTRACT)
+
+        let c_nt = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py"],"ignore":[".bones/**"],"layers":[{"id":"L1","name":"Frame","touch":[],"criteria":[{"id":"L1.1","text":"x","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"y","check":"echo ok"}]}]}"#)
+        let r_nt = join_path(tmp.clone(), "no_tasks")
+        setup_project(r_nt.clone(), c_nt, true, false)?
+        write_roles_at(roles_path.clone(), .Some("echo ok".clone()))?
+        match try bones_first.commands_tasks.cmd_spawn(r_nt.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["this layer has no tasks"])
+                assert e.next == "bones status"
+            },
+            .Ok(_) => assert false,
+        }
+        let r_msg = join_path(tmp.clone(), "waiting")
+        setup_project(r_msg.clone(), task_contract.clone(), true, true)?
+        bones_first.tasks.start_task(r_msg.clone(), "T1".clone())?
+        rec_json(r_msg.clone(), "tell", r#"{"from":"T1","type":"blocked","text":"I cannot continue without the shared format","to":["lead"],"fyi":[]}"#)?
+        write_roles_at(roles_path.clone(), .Some("echo ok".clone()))?
+        match try bones_first.commands_tasks.cmd_spawn(r_msg.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["message 1 from T1: I cannot continue without the shared format"])
+                assert e.next == "bones reply N lead \"...\", then bones spawn"
+            },
+            .Ok(_) => assert false,
+        }
+        let r_nc = join_path(tmp.clone(), "no_command")
+        setup_project(r_nc.clone(), task_contract.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .None)?
+        match try bones_first.commands_tasks.cmd_spawn(r_nc.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["Wendy (worker) has no command of its own"])
+                assert e.next == "bones brief worker, and give it to a fresh context of Wendy"
+            },
+            .Ok(_) => assert false,
+        }
+        let r_lock = join_path(tmp.clone(), "lock_held")
+        setup_project(r_lock.clone(), task_contract.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some("echo ok".clone()))?
+        let lockp = bones_first.io.P(r_lock.clone(), ["spawn.lock".clone()])
+        let held: Option<std.sys.Fs.Lock> = match try bones_first.io.try_lock(lockp) {
+            .Ok(v) => v,
+            .Err(_) => .None,
+        }
+        match held {
+            .Some(lk) => {
+                match try bones_first.commands_tasks.cmd_spawn(r_lock.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+                    .Err(e) => {
+                        assert same_list(e.problems, ["bones spawn is already at work here"])
+                        assert e.next == "bones tasks"
+                    },
+                    .Ok(_) => assert false,
+                }
+                bones_first.io.unlock(move lk)
+            },
+            .None => assert false,
+        }
+        let r_bad = join_path(tmp.clone(), "always_bad")
+        setup_project(r_bad.clone(), one.clone(), true, true)?
+        write_roles_at(roles_path.clone(), .Some(bad_worker_cmd()))?
+        std.sys.Stdio.Capture.clear_stdout()
+        match try bones_first.commands_tasks.cmd_spawn(r_bad.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Err(e) => {
+                assert same_list(e.problems, ["T1 is not done"])
+                assert e.next == "bones tasks"
+            },
+            .Ok(_) => assert false,
+        }
+        let captured = std.sys.Stdio.Capture.stdout_text() ?? "".clone()
+        assert std.text.contains(captured.clone(), "  T1: Wendy works (turn 1)\n")
+        assert std.text.contains(captured.clone(), "  T1: no result after 6 turns\n")
+        let log = bones_first.io.load_log(r_bad.clone())?
+        let mut_fail = false
+        let mut_tell = false
+        for ev in log {
+            match bones_first.contract.field(ev.clone(), "type") {
+                .Some(tv) => match bones_first.contract.as_str(tv) {
+                    .Some(t) => {
+                        if t == "task_fail" {
+                            mut_fail = true
+                        }
+                        if t == "tell" {
+                            let d = fget(ev, "data")
+                            if fstr_or(d.clone(), "from", "") == "T1" && fstr_or(d.clone(), "type", "") == "blocked" {
+                                mut_tell = true
+                            }
+                        }
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+        }
+        assert mut_fail && mut_tell
+    }
+}

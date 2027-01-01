@@ -1,37 +1,7 @@
-# From a rough request to a sharp one
+# Request: sharpen before planning (v20)
 
-The user writes a vision, often in a hurry. Do this yourself, without being asked and without waiting for an answer. The request stays word for word in the log; the critic compares your plan with it, not with your version.
+Record the user's request in one place, unchanged where quoted, then sharpen it: what the user really wants, what an expert would add, what would prove it, what is explicitly outside scope, proposals beyond the request. Do not ask the user to phrase it better or to pick agents/models unless a configured role/reserve or a signed decision moment truly requires it.
 
-Fill in `sharpened`:
+Turn the sharpened request into v20 contract fields: `goal` (one sentence, what is true when done), `kind` (`general|code|research`), `effect` (protected F6 end result), `rules`, `in_scope`/`out_of_scope`/`ignore`/`read_fully`, `prepared` (frozen auxiliary files/interfaces), `questions` (`assumed` vs `answered`; answered are protected), `criteria` (`criterion_id`, `effect`, `kind: check|judge`) and `proofs` (`proof_version`, executable `command`/`control_cases` for `check`; `question`/`watch` for `judge`). Every criterion must be objectively checkable by the script or by a fresh verifier with real references. Words like "good" need concrete observation/measure.
 
-| Field | Question |
-|---|---|
-| `understood` | In your own words: what does the user want, and which problem does it solve? |
-| `professional` | What would a very good expert in this field do here that the request does not mention? At least two things |
-| `raw_material` | What would that expert start from: which files, data, sources? Not a summary of them |
-| `outside_check` | What, apart from you and the user, would show that the result is right? |
-| `proposals` | Ideas that go beyond the request. They are shown in the report and **not** carried out |
-
-Then write `goal`, the layers and the criteria from it.
-
-- **Deeper, not bigger.** An empty list handled in the function that was asked for is deeper. A second function is bigger.
-- Drop limits that do not serve the goal, add those that do. Limits the user set stay.
-- Something an experiment can settle: try it, do not ask.
-- Something only the user can know (taste, direction, a private fact) and that changes the result: `questions`, all at once, at the start.
-- Everything else: decide, and write it down as `assumed`.
-
-Then tell the user in two or three sentences what you understood and what you assume, in his language, and **go on working**.
-
-Example. Request: *"make the export faster, it takes forever"*
-
-```json
-"sharpened": {
-  "understood": "People wait for the monthly CSV export and think it hangs. They need the file in a time they accept, with the same content as today.",
-  "professional": ["measure where the time goes before changing anything", "compare the new file with the old one byte by byte"],
-  "raw_material": ["src/export.py", "the largest real month in data/", "a profile of one run"],
-  "outside_check": "the old and the new export of the largest month are identical, and the time is measured by the same command",
-  "proposals": ["a progress bar", "exports at night"]
-}
-```
-
-The four questions come from the skill [`sharpen`](https://github.com/cursor/plugins/blob/main/pstack/skills/sharpen/SKILL.md) in pstack.
+No --size/--size small: full mode always; plan determines rows/agents. Lock contract with contract lock; script computes locking/effect hashes and stores real scope hashes. Keygen interactive TTY writes pub + registers trust anchor ~/.bones-first/trust.json outside repo (protect OS permissions; agents never edit; seed only in BONES_USER_SEED/BONES_HOST_SEED in trusted terminal); init requires pub==trust and pins trust keys; load rejects mismatch/foreign keys (state/audit self-hash+chain are self-consistency: same-account rehash passes load; fresh host attestation required at gate; full protection needs OS isolation). Protected field changes require foundation gates + signed user token; faulty check proofs use dispute (replay supersedes old criterion+proof_version failure events, replays rows, records dispute_replays; new failures count). Plan/card changes use recut with fresh critic lease; from must exist with state open and no active lease/copy on from row (closed/replaced and active lease/copy rejected; host confirm/merge/cleanup first); old from row replaced/replaced_by new, new inherits history/counters/swing; structural risk requires coupling_report; contract amend only derived criterion (actor/lease, no plan_critic_id) and non-replacing prepared; K extend recut validates from open/non-replaced and no active lease/copy on from row, new absent, old replaced/new inherited. read_fully claims cover all lines/real refs; coverage stores file_hash and stale coverage fails cover/gate until resubmit. Parallel work task copy (lease.row_id==row, row open)/merge (transactional backup/rollback with rollback_problems+restored only on success, neighbor_checks, conflict reopens non-open row, open row preserves round; CLI force commit only state_changed/row_reopened); active read_only blocks copy/merge; active task copies block finish/gate (`task copy not merged`), merged copies without cleanup block (`task copy not cleaned`; cleanup sets cleaned=true preserving merged only when full copy path or parent directory on `/` boundary is removed, never partial subdir; cleanup canonicalizes `.`/`//` aliases, rejects `..`/absolute/drive/empty, and checks canonical path or `/` boundary so T10/T1 never collide). Alarm records alarm_seq/created_ms and blocks row pass/merge/gate without post-alarm N5 (checkpoint.alarm_seq >= alarm.alarm_seq). Gate requires fresh host attestation (rerun after commit), provider available/not paused, alone_review frozen review_snapshot (root_manifest + copies all active task_copies with base_manifest/manifest + expected_final_manifest)+contract/plan+files_hash/active non-paused parent checks (submit recomputes current root and all snapshot copy manifests; gate computes expected_final_manifest from snapshot without reading mutable copy dirs, requires current root/contract/plan match and every snapshot copy merged+cleaned; alone_review reports with valid snapshot rebind after all-copy merge+cleanup recording bound_scope_hash/accepted_scope_hash, normal reports need current scope), K extend plan_critic lease for all work extensions, k register real distinctness refs/artifacts validation. Worker start requires open row; stable AUTO-<actor> assignment reuse/limit rejection; assignment add immutable/blocked actor; false_reference explicit assignment validated exists/actor else ok:false without strike/counter, empty prefers active lease assignment then last lease/assignment/AUTO; provider first false pause/third terminal, true auto-resumes nonterminal empty registry, resume_provider clears terminal, reconfigure clears provider unavailable/terminal/health_attempts; reserve_used always set after reserve attempt.

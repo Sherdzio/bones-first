@@ -1,35 +1,11 @@
-# You work on one task: TASK
+# Role: task/row owner (v20)
 
-Others work on other tasks of the same project right now. You cannot see their unfinished work, and they cannot see yours.
+A row (PREP, T1..Tn, INTEGRACJA, K1..Kn) has its own writer_id, lease/actor, prompt manifest and F8 copy. Only a registered writer with an active worker lease bound to that row (lease.row_id == row; agent start requires existing OPEN row via manifest row_id/row or --row R; closed/replaced rejected) may edit allowed product/test/prepared files in its copy; script verifies real hashes/commands. `row check`/`row pass` run real proof command; only exit 0 lets pass close row and marks matching active worker lease delivered=true; active coupling alarm without valid N5 with alarm_seq >= alarm.alarm_seq for current scope blocks pass/closure (row stays open). Failure creates work_failure (charged row/writer) and advances 12-event loop. Host-confirmed close uses signed token cause (work|unknown|infra)+evidence_path/evidence_hash, not manifest close_cause/infra_evidence: worker auto no_delivery one idempotent event; writer:null infra variant only when signed cause=infra and project-relative evidence file exists with matching hash, otherwise work charge. Pass marks delivered=true; close_event_charged prevents duplicates. Replaced rows ignored by finish/gate.
 
-- Work **only in your copy** (`your_copy` below). Never change the project outside it.
-- **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
-- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
-- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
-- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
-- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+F8 parallel work: after agent start (row lease matching, row must be open), create real copy `task copy --row R --lease Lw [--dest PATH]` (default .bones/work/<row>/<actor>, inside .bones/work/..., nonexisting, max_parallel default 32, one active copy per row, records base manifest/lease.copy); active read_only lease blocks copy/merge. Active task copies block finish_check/gate_run_real with `task copy not merged: PATH`; merged copies without cleanup block with `task copy not cleaned: PATH`; `cleanup_temp` marks a merged copy `cleaned=true` preserving status merged only when removed path equals the full copy path or is a parent directory on `/` boundary (partial subdir leaves copy unclean; `.bones/work/T1` marks T1/W1,T1/W2 not T10/W1), so merge AND cleanup are required before gate. Cleanup canonicalizes `.`/`//` aliases (`T1/./W1`, `//T1/W1` → `T1/W1`), rejects `..`/absolute/drive/empty, removes root + canonical path, and blocks using canonical full path or `/` boundary (T10 vs T1 unrelated prefixes never match). Edit only in copy; merge after host-confirmed close via `task merge --row R --copy DEST`: backups all touched files bytes/existence, runs contract neighbor_checks commands via real shell after writes, rollback exact state on I/O/delete/neighbor failure collecting rollback_problems and returns restored:true only when restore actually succeeded (else restored:false + rollback_problems; neighbor_results/neighbor_hashes); conflicts cause no partial write: non-open row reopens with history reopen/merge_conflict replay (row_reopened:true, state_changed:true), already-open row preserves events/analyses/controllers/history (merge_conflict_warning:true, row_reopened:false, state_changed:false); CLI force-commits only when state_changed/row_reopened true (open-row conflict/errors exit 2 without state rewrite); success sets merged/merged_hash/neighbor_hash and refreshes scope. Claims/read_fully: `claims submit` validates real refs and full 1..line_count coverage; coverage stores file_hash; stale coverage (file changed since read) fails cover/gate with "stale coverage for PATH: file changed since read; resubmit" until resubmitted new hash (ranges accumulate only same hash). Recut plan/card changes/new rows use fresh critic lease; from must exist with state open and no active lease/copy on from row (closed/replaced and active lease/copy rejected; host confirm/merge/cleanup first); old from row state=replaced/replaced_by new, new inherits history/counters/swing (replaced_from); structural recut (>1 row/card/task, shares, multiple modules, structural_risk:true) requires valid coupling_report for current scope.
 
-Talk only when it matters to others. Be exact: what was, what is now, what you need.
+Hand-in/report facts must be real and current: file paths, lines, hashes, commands and outputs are checked by hard gates. False references in writer work cause NO PASS, `work_failure` on the row, and `agent_strike_event` (3 strikes replace/block writer). Do not edit `.bones` state, audit, contract, other writers' files, tests or proofs to get through.
 
-```
-BONES tell TASK assumption "..."   you take something for granted that is not written down
-BONES tell TASK change "..."       something others rely on is different from what was agreed
-BONES tell TASK question "..."     you cannot decide it alone and it matters to others
-BONES tell TASK blocked "..."      you cannot go on at all
-BONES inbox TASK [--wait 100]      messages for you and answers to you; --wait: until something new comes
-BONES reply N TASK "..."           what a message means for your work; N may be 1,2,5 or all
-```
+Writer handover changes `writer_id` (new writer) while row counters/swing stay. `no_delivery` is one event: infrastructure variant (`--infra`, proof from host log) has `writer:null` and no strike/swing but counts 1..12; without infra proof it charges the writer normally. Reclassification (`row reclassify`) moves an event to the true owner and replays.
 
-Do not wait for an answer if you can go on with a sensible assumption. Send that assumption instead. If you cannot, finish everything else first, then wait a few minutes with `inbox --wait`; only then hand over.
-
-When you are ready:
-
-```
-BONES task done TASK
-```
-
-It runs your check, merges your work and tests it together with the others. If it is refused, do what `NEXT:` says. After a sync, places that you and another task both changed stand in your copy between `<<<<<<< yours` and `>>>>>>> in the project now`: write there what serves both, and delete the markers. After three failures stop and report: the cause is probably outside your task.
-
-If your context is getting full (about 60%): `BONES task handover TASK --note "what is done, what is missing, what I learned"`, then end.
-
-End with at most five lines: what exists now, what you assumed, what you are not sure about, what you noticed outside your task.
+At thresholds the row requires a certified analysis (`row analysis --certificate`) and direction controller certificate (`row controller --certificate` at 6/9). After pass, active round resets and swing stays; third return opens forced round (broad analysis, then repairs 1..3 → `forced_fail`). `row retry`/`row accept` are user decisions requiring signed tokens. Assignment limits (`eval_no_delivery`/`delegation_reject` 3) and strikes belong to actor/assignment, not row counters.

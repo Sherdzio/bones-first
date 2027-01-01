@@ -1,104 +1,63 @@
-# The contract: `.bones/contract.json`
+# The contract (v20)
+
+The contract is a JSON object frozen with `bones contract lock --file contract.json`. It is the effect (what must be true) and its proofs; `init` stores it in `.bones/v20/state.json` and computes `effect_hash`/`lock_hash`.
+
+## Fields
 
 | Field | Meaning |
 |---|---|
-| `sharpened` | What the request means and what makes the result deeper: [request.md](request.md). Not for `small` |
-| `goal` | One sentence: what is true when this is done |
-| `kind` | `general`, `code` (conflict check + a check that must fail; with tasks the script tries each task's check without the work instead) or `research` (sources for every fact, and at least one `judge`: its verifier compares claims and sources) |
-| `size` | `standard` or `small` (one layer, at most 3 changed files; no critic, no conflict check, no `must_fail`, unless `rules` asks for them) |
-| `rules` | Extra proof for any kind: `conflicts`, `must_fail`, `sources` |
-| `in_scope` | File patterns that may change: `src/**`, `*.md`, `docs/` |
-| `out_of_scope` | What is deliberately not done, in words |
-| `prepared` | Files written before the lock and frozen by it: what the checks need (`tools/**`), and a format all parts rest on. Never inside `.bones/`: the copies of the workers do not have that folder |
-| `allow_self_review` | `true` only if the user agrees to go without an independent critic and verifier. The report says so |
-| `ignore` | Generated files that do not count as changes: `dist/**` |
-| `read_fully` | Files that must be read line by line; they count in full when the size of a task is estimated |
-| `skip_topics` | Topics to leave out unless the user asks. `init` fills it from `bones.py roles --skip` |
-| `max_unverified_share` | How many claims may stay unverified, 0 to 1. Default 0.2, and all of them are listed in the report |
-| `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "...", "blocking": false}` |
-| `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria`, and `tasks` if the work is cut: [split.md](split.md) |
-| `why_no_split` | Needed when a layer after the first has no tasks: which one, and why one agent has to do all of it |
-| `context_limit` | Tokens one agent may need. Only lower than what the user allows (100000, or his own number: `bones.py roles --context N --quote "his words"`), never higher |
-| `max_parallel` | Tasks at the same time, default 32. Changing it after the lock needs a new review |
+| `goal` | One sentence: what will be true when this is done. Protected (N1/F6). |
+| `kind` | `general`, `code` or `research`. Protected. |
+| `effect` | The concrete end result protected by F6. Protected. |
+| `effect_hash` | Filled by the script from the protected effect fields if absent; used by derivative criteria. |
+| `rules` | Extra rules. Protected. |
+| `in_scope`, `out_of_scope`, `ignore`, `read_fully`, `allow_self_review`, `max_unverified_share` | Scope/reading/self-review limits. Protected. Every file/path pattern listed in `read_fully` must be fully covered (all lines 1..line_count) by `claims submit`/`cover`; `gate run` re-validates this and blocks `gate_failed` if coverage is missing/incomplete or claim sources are fake. |
+| `max_parallel` | Optional positive integer limit for active F8 task copies; default 32. |
+| `prepared` | Frozen auxiliary files/interfaces/harnesses: list of strings or objects `{path, hash}`. Existing entries and content are protected; a new auxiliary entry may be added only through a derived criterion/decomposition and cannot replace an existing one. Its hash must match the real file. |
+| `questions` | `[{q, status: assumed|answered, answer, blocking}]`. Answered questions are protected; changes need the foundation gate. |
+| `criteria` | `[{criterion_id, effect, kind: check|judge, parent_criterion_id?, effect_hash?, equivalently_decomposes?}]`. Existing `criterion_id`/effect/kind are protected. |
+| `proofs` | `[{criterion_id, proof_version, kind: check|judge, ...}]`. Existing versions are protected except for `dispute` on `check`. |
 
-The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
+There is no `size` / `small` field; full mode is always used.
 
-## A complete small example
+## Proofs
 
-Three commands for a tool, one agent each. `format.md` and `check.py` were written before the lock.
+- **`check`**: `command` is executed by the script in the project root; exit 0 means pass. `control_cases` are inputs/cases for `check` proofs: each item may be an object `{input, expect_exit}` (`expect_exit` 0 good, nonzero bad) or a string; for a `case_command` template containing `{case}`, the script runs each case and checks the expected exit. Optional `assertion_ids` lists known assertion identifiers for failure signatures. `never_fails` is rejected if it would weaken a disputed proof.
+- **`judge`**: question/rubric/`watch` for `judge` criteria; the script requires a fresh verifier report (`bones verifier submit`) for the current `scope_hash` with a verdict for the criterion and proof version. It has no executable command/control cases.
+
+Example (v20 shape):
 
 ```json
-{"sharpened": {"understood": "The user keeps notes in a text file and wants to add, list and count them from the shell without learning a tool.",
-               "professional": ["one format file, so that the three commands cannot drift apart", "say what happens with an empty list"],
-               "raw_material": ["format.md"],
-               "outside_check": "a line added by the first command appears in the output of the second",
-               "proposals": ["search in notes"]},
- "goal": "add, list and count work on the same notes file and agree with each other",
- "kind": "general", "size": "standard", "rules": [], "in_scope": ["format.md", "check.py", "src/**"], "out_of_scope": ["a graphical interface"],
- "prepared": ["format.md", "check.py"], "questions": [{"q": "Which language?", "status": "assumed", "answer": "Python, it is already there"}],
- "why_no_split": "L1 only: the format is one decision",
- "layers": [
-  {"id": "L1", "scale": 1, "name": "Frame", "touch": [],
-   "criteria": [{"id": "L1.1", "text": "format.md settles field order, separator and the empty case",
-                 "judge": "Does format.md name the field order, the separator and what an empty file means?", "watch": ["format.md"]}]},
-  {"id": "L2", "scale": 3, "name": "Parts", "touch": ["src/**"],
-   "tasks": [
-    {"id": "T1", "goal": "add.py appends one note", "reads": ["format.md"], "writes": ["src/add.py"],
-     "gives": "python src/add.py FILE TEXT appends one line as in format.md", "assumes": ["the file may not exist yet"], "check": "python check.py add"},
-    {"id": "T2", "goal": "list.py prints all notes", "reads": ["format.md"], "writes": ["src/list.py"],
-     "gives": "python src/list.py FILE prints one note per line", "assumes": ["a missing file is an empty list"], "check": "python check.py list"},
-    {"id": "T3", "goal": "count.py prints the number of notes", "reads": ["format.md"], "writes": ["src/count.py"],
-     "gives": "python src/count.py FILE prints one whole number", "assumes": ["a missing file counts 0"], "check": "python check.py count"}],
-   "criteria": [{"id": "L2.1", "text": "what add writes is what list prints and count counts", "check": "python check.py together"},
-                {"id": "L2.2", "text": "all three explain a wrong call in the same way",
-                 "judge": "Call each command without arguments. Do all three name their arguments and end with an error?", "watch": ["src/**"]}]}]}
+{
+  "goal": "add, list and count notes from the command line",
+  "kind": "code",
+  "effect": "all three commands agree on one notes file",
+  "rules": ["keep one line format"],
+  "in_scope": ["src/**", "tests/**"],
+  "out_of_scope": ["a graphical interface"],
+  "ignore": [], "read_fully": [], "allow_self_review": false, "max_unverified_share": 0.2,
+  "questions": [{"q": "Which language?", "status": "answered", "answer": "Blood"}],
+  "prepared": [{"path": "format.md", "hash": "computed by script"}],
+  "criteria": [
+    {"criterion_id": "C1", "effect": "add.py appends one note", "kind": "check"},
+    {"criterion_id": "C2", "effect": "commands agree on format", "kind": "judge"}
+  ],
+  "proofs": [
+    {"criterion_id": "C1", "proof_version": 1, "kind": "check", "command": "blood run src/add.blood", "control_cases": [{"input": "good", "expect_exit": 0}, {"input": "bad", "expect_exit": 1}]},
+    {"criterion_id": "C2", "proof_version": 1, "kind": "judge", "question": "Do all three commands follow format.md?", "watch": ["src/**", "format.md"]}
+  ]
+}
 ```
 
-## Criteria
+## Amend boundary (N1/F6) and recut
 
-```json
-{"id": "L2.1", "text": "every section has a heading and at least one sentence", "check": "python tools/outline.py report.md"}
-{"id": "L2.2", "text": "a report without a summary is refused", "check": "python tools/outline.py bad.md", "must_fail": true, "expect": "no summary"}
-{"id": "L1.1", "text": "a reader knows after the first paragraph what to decide", "judge": "Read only the first paragraph. What is to be decided?", "watch": ["report.md"], "recheck": "at_finish"}
-```
+`bones contract amend --file amend.json` accepts `{reason, changes?, new_criterion?, plan_critic?, new_prepared?}`. Allowed without user:
 
-- `check` runs in the project folder. `timeout` is in seconds, default 900.
-- `must_fail` passes only if the command fails **and** prints `expect`. That proves the check can catch the problem.
-- In a pipe (`a \| b`) only the last command counts, so it needs `expect`. (Except `\| diff` and `\| cmp`.) Endings such as `\|\| true` are refused.
-- Ask a `judge` question that two strangers would answer the same way. "Is anything unsuitable?" invites taste; "Does it name date, room and price?" does not.
-- `judge` is answered by the verifier. When **anything** in a file in `watch` changes, the verdict is out of date. A folder needs a slash: `docs/`. With `"recheck": "at_finish"` it is confirmed once at the end instead of after every change; the first verdict is still due before its layer closes. Use that when later layers work on the same file. In early layers prefer a `check`.
+- a derived criterion: `new_criterion` with new `criterion_id`, existing `parent_criterion_id`, `effect_hash` equal to the approved effect, equivalent decomposition (`equivalently_decomposes: true`), plus `plan_critic:{actor_id, lease_id}` from a fresh active unused critic lease (CLI marks the lease used with purpose `amend_plan`); no separate `plan_critic_id` field is required;
+- auxiliary `new_prepared` that does not replace an existing prepared path and whose hash matches the real file.
 
-Contracts run commands on your computer. Read a contract from someone else before you lock it.
+Plan/card/order changes (`plan`, `cards`, `order`, `waves`, `notes`, `tasks`, `why_no_split`) are **rejected by `amend`** with a message to use recut with critic review. Use:
 
-## `.bones/conflicts.json`
+`bones recut --file recut.json` with `{reason, critic:{actor_id, lease_id}, evidence_refs, changes?|plan/cards/order/..., from?/new? or rows:[{from,new}], coupling_report?}`. Requires fresh active unused critic lease (purpose `recut`, marked used) and real `evidence_refs`; from exists with state open and no active lease/copy on from row (closed/replaced and active lease/copy rejected; host confirm/merge/cleanup first), and new is a new row id (new without from justified by mandatory non-empty reason). Old from row becomes `state="replaced"`, `replaced_by=new` (lineage preserved); new row inherits history/counters/swing and records `replaced_from`. Structural recut (>1 row/card/task, `shares`, multiple modules, `structural_risk:true`) requires valid `coupling_report` for current scope (`check_coupling_report_real`), else rejected. `finish_check`/gate ignore replaced rows; contract fields, plan snapshot, `lock_hash`, `scope_hash` and `recuts` updated.
 
-```json
-{"items": [
-  {"area": "dependents", "result": "clear", "evidence": "only src/invoice.py:14 calls total()"},
-  {"area": "names", "result": "conflict", "evidence": "src/util.py:3 already defines total", "resolution": "new name sum_total"}
-]}
-```
-
-Areas: `dependents` (who relies on it), `dependencies` (what it relies on), `names`, `settings`, `data`. Results: `clear`, `conflict`, `n/a`. A reference such as `src/util.py:3` is checked: the file and the line must exist.
-
-## `.bones/claims.json`
-
-The facts the lead uses. Tasks hand in their own with `bones.py claims --from T1 --add FILE`; `status` and the brief say when. The verifier compares claims with their sources.
-
-```json
-{"claims": [
-  {"claim": "...", "status": "sourced", "source": "https://... or file.txt:12", "round": 1},
-  {"claim": "...", "status": "inference", "basis": "follows from claims 1 and 2"},
-  {"claim": "...", "status": "unverified"}
-]}
-```
-
-A second research round must bring at least one new source.
-
-## `.bones/coverage.json`
-
-```json
-{"notes.txt": {"hash": "from: bones.py cover --hashes", "parts": [{"lines": "1-40", "note": "what these lines say"}]}}
-```
-
-At most 80 lines per part, a different note for each, no gaps.
+Protected field changes are rejected; use the foundation gate (`bones foundation propose/critic/resolve --token`) for goal/effect/kind/rules/scope/prepared/existing proof/judge changes. A faulty `check` proof is replaced through `bones dispute`, never through `amend`; dispute replay marks matching old criterion+proof_version failure events superseded in history, replays rows without them and records `dispute_replays`, while new proof failures count normally. `k extend` requires active unused `plan_critic` lease (purpose `k_extension`, marked used) for ANY extension containing `new_criteria`, `new_proofs`, `new_tasks` or `recut`; validates existing parent, approved `effect_hash`, `equivalently_decomposes:true`, and real check control cases/judge question+watch; K `recut:{from,new}` requires from exists/open non-replaced and no active lease/copy on from row, and new absent (missing/replaced/active lease or copy from rejected), marks old replaced/replaced_by and new replaced_from with inherited history/counters/swing. K register validates real distinctness evidence_refs and evidence_artifacts hashes. Coverage stores file_hash and stale coverage is rejected until resubmit. Alarm records alarm_seq/created_ms; N5 checkpoint must have alarm_seq >= alarm.alarm_seq. Gate requires fresh host state attestation (stale/invalid/missing rejected; state/audit self-hash+chain are self-consistency, same-account rehash passes load but stale attestation blocks gate; full protection needs OS isolation/permissions/separate user/service, not enforced by CLI).

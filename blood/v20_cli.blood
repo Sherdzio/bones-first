@@ -1,0 +1,1579 @@
+namespace bones_first.v20impl
+
+// CLI for the v20 engine: one binary, signed user/host decision tokens,
+// real command execution, transactional state/audit commits.
+
+pub fn state_path_v20(root: str) -> str {
+    bones_first.io.P(root, ["v20".clone(), "state.json".clone()])
+}
+
+pub fn audit_path_v20(root: str) -> str {
+    bones_first.io.P(root, ["v20".clone(), "audit.jsonl".clone()])
+}
+
+pub fn read_json_doc(path: str, what: str) -> std.json.Value needs { std.sys.Fs } {
+    match try bones_first.io.read_json(path, what) {
+        .Ok(v) => v,
+        .Err(e) => vobj([("__error", vstr(e.message.clone()))]),
+    }
+}
+
+pub fn emit_json_v20(v: std.json.Value) -> bool needs { std.sys.Stdio } {
+    let text = std.json.Value.encode(v)
+    let out = "${text}\n"
+    match try std.sys.Stdio.write_out(std.bytes.of_str(out)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn arg_after_v20(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+priv fn arg_or_v20(args: Vec<str>, name: str, fallback: str) -> str {
+    match arg_after_v20(args.clone(), name) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+priv fn has_arg_v20(args: Vec<str>, name: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn timeout_or(args: Vec<str>, fallback: u64) -> u64 {
+    let raw = arg_or_v20(args, "--timeout", "")
+    if raw.is_empty() {
+        return fallback
+    }
+    std.num.parse_u64(raw) ?? fallback
+}
+
+priv fn fail_out(probs: Vec<str>) -> std.json.Value {
+    vobj([("ok", vb(false)), ("problems", vstrs(probs))])
+}
+
+priv fn emit_fail(probs: Vec<str>) -> i32 needs { std.sys.Stdio } {
+    let _ = emit_json_v20(fail_out(probs))
+    2
+}
+
+priv fn need_state_v20(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let s = load_verified_state(root.clone())
+    if s.is_null() {
+        return vobj([("__error", vstr("no v20 state; run init first"))])
+    }
+    s
+}
+
+priv fn is_err_state(s: std.json.Value) -> bool {
+    jhas(s.clone(), "__error")
+}
+
+priv fn state_err_exit(s: std.json.Value) -> i32 needs { std.sys.Stdio } {
+    emit_fail([jstr(s.clone(), "__error")])
+}
+
+priv fn finish_action(root: str, kind: str, res: std.json.Value, ok_exit: i32, bad_exit: i32, force_commit: bool) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    let ok = jbool(res.clone(), "ok")
+    let out = jdel(res.clone(), "state")
+    if jhas(res.clone(), "state") && (ok || force_commit) {
+        let tx = commit_state_tx(root.clone(), jget(res.clone(), "state"), kind.clone(), out.clone(), false)
+        if !jbool(tx.clone(), "ok") {
+            let msg = jstrs(tx.clone(), "problems")
+            let fail_obj = vobj([("ok", vb(false)), ("problems", vstrs(msg)), ("result", out.clone())])
+            let _ = emit_json_v20(fail_obj)
+            return 2
+        }
+        let out2 = jset(out.clone(), "state_hash", vstr(jstr(jget(tx.clone(), "state"), "state_hash")))
+        let _ = emit_json_v20(out2)
+        if ok { ok_exit } else { bad_exit }
+    } else {
+        let _ = emit_json_v20(out)
+        if ok { ok_exit } else { bad_exit }
+    }
+}
+
+priv fn load_token_file(args: Vec<str>) -> std.json.Value needs { std.sys.Fs } {
+    let path = match arg_after_v20(args.clone(), "--token") {
+        .Some(p) => p,
+        .None => return vobj([("__error", vstr("--token FILE with a signed decision token is required"))]),
+    }
+    let t = read_json_doc(path, "decision token")
+    if jhas(t.clone(), "__error") {
+        return vobj([("__error", vstr("cannot read decision token: ${jstr(t.clone(), "__error")}"))])
+    }
+    t
+}
+
+priv fn load_user_pub(state: std.json.Value) -> str {
+    jstr(state.clone(), "user_pub_hex")
+}
+
+priv fn load_host_pub(state: std.json.Value) -> str {
+    jstr(state.clone(), "host_pub_hex")
+}
+
+priv fn tty_confirm(expected: str) -> str needs { std.sys.Stdio, std.sys.Tty } {
+    let prompt = "Type ${expected} to confirm (interactive TTY required): "
+    match try std.sys.Tty.prompt_no_echo(prompt, 128) {
+        .Ok(raw) => {
+            let got = std.text.from_utf8_lossy(raw).trim()
+            if got == expected {
+                "".clone()
+            } else {
+                "confirmation text mismatch: type exactly '${expected}' in an interactive terminal"
+            }
+        },
+        .Err(_) => "interactive TTY required for user/host keygen/sign; pipe or non-interactive process refused",
+    }
+}
+
+priv fn load_json_flag(args: Vec<str>, flag: str, what: str) -> std.json.Value needs { std.sys.Fs } {
+    match arg_after_v20(args.clone(), flag) {
+        .Some(p) => {
+            let v = read_json_doc(p, what)
+            if jhas(v.clone(), "__error") {
+                return vobj([("__error", vstr("cannot read ${what}: ${jstr(v.clone(), "__error")}"))])
+            }
+            v
+        },
+        .None => vobj([("__error", vstr("missing ${flag} FILE"))]),
+    }
+}
+
+priv fn help_text_v20() -> str {
+    let s = ""
+    s.push("bones ${VERSION} - bones-first v20 structure gatekeeper (Blood)\n")
+    s.push("usage: bones [--root DIR] <command> [args]\n")
+    s.push("One CLI. User/host keygen and sign require an interactive TTY in a separate trusted terminal:\n")
+    s.push("  seed lives ONLY in BONES_USER_SEED / BONES_HOST_SEED in that terminal (never repo/home/agent env).\n")
+    s.push("  user keygen/host keygen write only .bones/v20/*.pub (refuse overwrite), register/update trust anchor ~/.bones-first/trust.json, print seed_hex once.\n")
+    s.push("  trust.json is the anchor outside the repo (protect with OS permissions; agents must not edit it); init requires .bones/v20/user.pub/host.pub equal trust.\n")
+    s.push("  init pins trust user_pub_hex/host_pub_hex in state; later .pub swap cannot forge tokens; sign checks env seed matches pinned/trust pub.\n")
+    s.push("  threat model: state_hash/audit chain are self-consistency checks, not authenticity against same-OS-account rewrites; state pinned keys != trust is rejected, but recomputed hashes with same keys pass load (documented limit). gate needs fresh host attestation; full protection requires OS isolation/permissions/separate user/service (CLI does not enforce it).\n")
+    s.push("  host attest [--out FILE]: TTY CONFIRM state attest + BONES_HOST_SEED, signs state_attest for current state/audit/scope/tree basis (default .bones/v20/state.attest.json).\n")
+    s.push("  gate run requires a fresh valid host state attestation for the current basis (stale/invalid/missing rejected); gate --rerun needs a new attestation after first gate commit.\n")
+    s.push("  bones user keygen | bones user sign --topic T --decision D --basis H --quote Q --nonce N [--out FILE]\n")
+    s.push("  bones host keygen | host attest [--out FILE] | host sign-close --lease L --quote Q --nonce N [--cause work|unknown|infra] [--evidence-file PATH] [--out FILE]\n")
+    s.push("  bones decision basis --kind <foundation|row_retry|row_accept|retry_assignment|pause|retry_gate|unreviewed|host_close> ...\n")
+    s.push("commands:\n")
+    s.push("  init --roles FILE [--contract FILE] [--goal TEXT]\n")
+    s.push("  prompt-check --role ROLE --file MANIFEST.json\n")
+    s.push("  scope snapshot\n")
+    s.push("  contract lock --file CONTRACT.json | contract amend --file AMEND.json\n")
+    s.push("  dispute --file DISPUTE.json [--timeout SEC]\n")
+    s.push("  foundation propose --file PACKET.json [--timeout SEC]\n")
+    s.push("  foundation critic --file REVIEW.json [--timeout SEC]\n")
+    s.push("  foundation resolve --token FILE\n")
+    s.push("  coupling validate --file REPORT.json | coupling submit --file REPORT.json --actor A --lease L | coupling require --reason R\n")
+    s.push("  impact submit --file REPORT.json --actor A --lease L\n")
+    s.push("  verifier submit --file REPORT.json --actor A --lease L\n")
+    s.push("  review submit --kind n6 --file REPORT.json --actor A --lease L\n")
+    s.push("  row add --id T1 --kind T|PREP|INTEGRACJA|K\n")
+    s.push("  row event --row T1 --type work_failure|no_delivery [--infra|--cause C] [--writer W] [--event-id E]\n")
+    s.push("  row check --row T1 --criterion C1 [--writer W] [--timeout SEC]\n")
+    s.push("  row pass --row T1 --criterion C1 [--writer W] [--timeout SEC]\n")
+    s.push("  row analysis --row T1 --certificate FILE [--timeout SEC]\n")
+    s.push("  row controller --row T1 --certificate FILE\n")
+    s.push("  row retry --row T1 --token FILE | row accept --row T1 --token FILE --exception FILE\n")
+    s.push("  row reclassify --from T1 --to T2 --event E\n")
+    s.push("  k register --id K1 --finding FILE --from REF --distinctness FILE (validates real evidence_refs/evidence_artifacts hashes in distinctness)\n")
+    s.push("  k extend --id K1 --finding FILE --requires-work true|false --report FILE [--writer W] [--evidence-hash H] [--timeout SEC] (new_criteria/new_proofs/new_tasks/recut require plan_critic lease; recut from must exist/open non-replaced, new must not exist; old becomes replaced/replaced_by, new inherits with replaced_from)\n")
+    s.push("  assignment add --id A1 --actor A | assignment event --id A1 --kind eval_no_delivery|delegation_reject [--cause C] | assignment retry --id A1 --token FILE (add immutable for existing id; new id rejected for actor at eval_limit/delegation_limit)\n")
+    s.push("  strike add --actor X | strike false-ref --actor X --role R [--assignment A] [--row R] [--writer W] (explicit assignment must exist and match actor else ok:false without strike/counter; empty resolves active lease assignment, last lease assignment, active/last assignment or AUTO-<actor>)\n")
+    s.push("  agent start --role R --actor A --file MANIFEST.json [--assignment AID] [--row R] [--now MS] (worker needs open existing row; evaluator without assignment reuses stable AUTO-<actor> or rejects non-active; pause/provider unavailable reject)\n")
+    s.push("  agent heartbeat --lease L [--now MS] | agent sweep --now MS --ttl MS\n")
+    s.push("  agent finish --lease L [--token FILE] | agent confirm --lease L --token FILE | agent revoke --lease L\n")
+    s.push("  agent shutdown-all\n")
+    s.push("  host keygen | host attest [--out FILE] | host sign-close --lease L --quote Q --nonce N [--cause work|unknown|infra] [--evidence-file PATH] [--out FILE]\n")
+    s.push("  agent launch --lease L [--timeout SEC] [--delay-ms MS] (3 attempts; paused/unavailable reject; reserve after 3 primary failures sets reserve_used[role]=true regardless of reserve outcome; min(turn,operation) timeout; ok:false exit 2 + pause commit)\n")
+    s.push("  provider down --reason TEXT | provider health --healthy true|false [--now MS] (false sets unavailable+pause immediately, 3rd false sets terminal=true; true auto-resumes only nonterminal provider pause with empty registry; terminal needs user resume_provider token with unavailable=false; blocks start/launch/gate)\n")
+    s.push("  pause pause --cause C | pause resume --action resume_provider|reconfigure|stop --token FILE | pause stop --token FILE (resume_provider/reconfigure clear terminal/unavailable/health_attempts and paused after active_unclosed)\n")
+    s.push("  unreviewed --mode alone --lease L | alone-review --lease L --role R --file MANIFEST.json [--now MS] (read-only reviewer freezes review_snapshot root+copies including every active task copy, each with base_manifest+manifest, plus expected_final_manifest + contract_hash/plan_hash; submit recomputes current root and all snapshot copy manifests; needs active non-paused parent; reports only; gate rebinds old-scope alone reports when current root == snapshot expected_final_manifest and every snapshot copy is merged+cleaned)\n")
+    s.push("  task copy --row R --lease L [--dest PATH] (lease.row_id must equal R; row state open) | task merge --row R --copy DEST (transactional backup/rollback with rollback_problems; neighbor_checks; conflicts; CLI force-commit only state_changed/row_reopened; active copy blocks finish/gate, merged copy must be cleaned by cleanup; cleanup path boundary matching)\n")
+    s.push("  alarm --reason TEXT --file EVIDENCE.json | n5 checkpoint --file REPORT.json --actor A --lease L (alarm_seq/created_ms; checkpoint must have alarm_seq >= alarm; active alarm blocks row pass, merge and gate without current N5)\n")
+    s.push("  claims submit --file CLAIMS.json [--row R] | cover [--file REPORT.json] (coverage stores file_hash; stale coverage fails until resubmit)\n")
+    s.push("  recut --file RECUT.json (from must be state open; closed/replaced and active lease/copy on from row rejected; host confirm/merge/cleanup first; old replaced/replaced_by new, new inherits replaced_from; structural risk requires coupling_report)\n")
+    s.push("  finish [--timeout SEC] (fails on active task copies and merged copies without cleanup/cleaned=true; cleanup marks cleaned=true only when full copy path or parent directory is removed, not partial subdir)\n")
+    s.push("  gate run [--rerun] [--timeout SEC] (requires fresh host attestation; task copies active or merged-not-cleaned blocked; alone_review gate computes expected_final_manifest from report snapshot over every copy active at review start and requires every snapshot copy merged/cleaned; reports bound_scope_hash/accepted_scope_hash)\n")
+    s.push("  gate accept-unreviewed --token FILE | gate reject-unreviewed --token FILE\n")
+    s.push("  gate formal --kind gate_failure_formal|gate_infra_failure | gate retry --token FILE\n")
+    s.push("  cleanup --file PATHS.json (only .bones/work/...; canonical path normalization splits on /, drops empty and . segments so .bones/work/T1/./W1 and .bones/work//T1/W1 alias .bones/work/T1/W1, rejects .. / absolute / drive / empty paths; comparisons and removal use canonical path (root + canonical path) with / boundary so T10 does not collide with T1; active lease/copy on nested or parent path blocks; merged task copies get cleaned=true only for full copy path or parent dir, not partial subdir)\n")
+    s.push("  state show | status | audit verify | decision basis ... | version | help\n")
+    s.push("Full mode always: the script chooses task/agent count; no size flag exists.\n")
+    s
+}
+
+priv fn cmd_user_channel(root: str, args: Vec<str>, kind: str) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Tty } {
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "keygen" {
+        let conf_err = tty_confirm("CONFIRM ${kind} keygen")
+        if !conf_err.is_empty() {
+            return emit_fail([conf_err])
+        }
+        let r = keygen_channel(kind.clone(), root.clone())
+        let _ = emit_json_v20(r)
+        if jbool(r, "ok") { return 0 }
+        return 2
+    }
+    if kind == "host" && sub == "attest" {
+        let st = need_state_v20(root.clone())
+        if is_err_state(st.clone()) {
+            return state_err_exit(st)
+        }
+        let conf_err = tty_confirm("CONFIRM state attest")
+        if !conf_err.is_empty() {
+            return emit_fail([conf_err])
+        }
+        let sp = seed_public_hex("host".clone())
+        if !jbool(sp.clone(), "ok") {
+            let _ = emit_json_v20(sp.clone())
+            return 2
+        }
+        let pinned = load_host_pub(st.clone())
+        let tr = read_trust_anchor()
+        if !jbool(tr.clone(), "ok") || !valid_pub_hex(pinned.clone()) || jstr(sp.clone(), "pub_hex") != pinned || jstr(sp.clone(), "pub_hex") != jstr(tr.clone(), "host_pub_hex") {
+            return emit_fail(["host env seed (BONES_HOST_SEED) does not match host_pub_hex pinned in state/trust"])
+        }
+        let basis = state_attestation_basis(st.clone(), root.clone())
+        let quote = arg_or_v20(args.clone(), "--quote", "host attested current state".clone())
+        let nonce = arg_or_v20(args.clone(), "--nonce", "attest-${basis}".clone())
+        let signed = sign_channel_token_ex("host".clone(), "state_attest".clone(), "attest".clone(), basis.clone(), quote, nonce, "".clone(), "".clone(), "".clone())
+        if !jbool(signed.clone(), "ok") {
+            let _ = emit_json_v20(signed.clone())
+            return 2
+        }
+        let out = arg_or_v20(args.clone(), "--out", bones_first.io.P(root.clone(), ["v20".clone(), "state.attest.json".clone()]))
+        let err = write_text_checked(out.clone(), std.json.Value.encode(jget(signed.clone(), "token")))
+        if !err.is_empty() {
+            return emit_fail([err])
+        }
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("problems", vstrs([])), ("token_path", vstr(out)), ("basis_hash", vstr(basis))]))
+        return 0
+    }
+    if kind == "host" && sub == "sign-close" {
+        let st = need_state_v20(root.clone())
+        if is_err_state(st.clone()) {
+            return state_err_exit(st)
+        }
+        let lease = arg_or_v20(args.clone(), "--lease", "")
+        let quote = arg_or_v20(args.clone(), "--quote", "")
+        let nonce = arg_or_v20(args.clone(), "--nonce", "")
+        if lease.is_empty() || quote.trim().is_empty() || nonce.is_empty() {
+            return emit_fail(["--lease, --quote and --nonce are required; no default quote"])
+        }
+        let cause = arg_or_v20(args.clone(), "--cause", "unknown".clone())
+        if cause != "work" && cause != "unknown" && cause != "infra" {
+            return emit_fail(["--cause must be work, unknown or infra"])
+        }
+        let mut_epath = "".clone()
+        let mut_ehash = "".clone()
+        let evidence_file = arg_or_v20(args.clone(), "--evidence-file", "")
+        if cause == "infra" && evidence_file.trim().is_empty() {
+            return emit_fail(["--cause infra requires --evidence-file PATH (project-relative existing file)"])
+        }
+        if !evidence_file.trim().is_empty() {
+            let rel = evidence_file.trim().replace("\\", "/")
+            if path_contains_dotdot(rel.clone()) || rel.starts_with("/") || std.text.contains(rel.clone(), ":") {
+                return emit_fail(["--evidence-file must be a project-relative path"])
+            }
+            let full = std.path.join_in(std.path.host_flavor(), root.clone(), rel.clone())
+            match try bones_first.io.file_hash(full) {
+                .Ok(h) => {
+                    mut_epath = rel
+                    mut_ehash = h
+                },
+                .Err(_) => return emit_fail(["evidence file not found: ${rel}"]),
+            }
+        }
+        let conf_err = tty_confirm("CONFIRM host_close confirmed")
+        if !conf_err.is_empty() {
+            return emit_fail([conf_err])
+        }
+        let sp = seed_public_hex("host".clone())
+        if !jbool(sp.clone(), "ok") {
+            let _ = emit_json_v20(sp.clone())
+            return 2
+        }
+        let pinned = load_host_pub(st.clone())
+        if !valid_pub_hex(pinned.clone()) || jstr(sp.clone(), "pub_hex") != pinned {
+            return emit_fail(["host env seed (BONES_HOST_SEED) does not match host_pub_hex pinned in state at init"])
+        }
+        let basis = host_lease_basis(st, lease.clone())
+        let signed = sign_channel_token_ex("host".clone(), "host_close".clone(), "confirmed".clone(), basis.clone(), quote.clone(), nonce.clone(), cause.clone(), mut_epath.clone(), mut_ehash.clone())
+        if !jbool(signed.clone(), "ok") {
+            let _ = emit_json_v20(signed.clone())
+            return 2
+        }
+        let out = arg_or_v20(args.clone(), "--out", bones_first.io.P(root.clone(), ["v20".clone(), "decisions".clone(), "${nonce}.json".clone()]))
+        let err = write_text_checked(out.clone(), std.json.Value.encode(jget(signed.clone(), "token")))
+        if !err.is_empty() {
+            return emit_fail([err])
+        }
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("problems", vstrs([])), ("token_path", vstr(out)), ("basis_hash", vstr(basis)), ("cause", vstr(cause)), ("evidence_path", vstr(mut_epath)), ("evidence_hash", vstr(mut_ehash))]))
+        return 0
+    }
+    if kind == "user" && sub == "sign" {
+        let topic = arg_or_v20(args.clone(), "--topic", "")
+        let decision = arg_or_v20(args.clone(), "--decision", "")
+        let basis = arg_or_v20(args.clone(), "--basis", "")
+        let quote = arg_or_v20(args.clone(), "--quote", "")
+        let nonce = arg_or_v20(args.clone(), "--nonce", "")
+        if topic.is_empty() || decision.is_empty() || basis.is_empty() || quote.trim().is_empty() || nonce.is_empty() {
+            return emit_fail(["--topic, --decision, --basis, non-empty --quote and --nonce are required; no default quote"])
+        }
+        let st = need_state_v20(root.clone())
+        if is_err_state(st.clone()) {
+            return state_err_exit(st)
+        }
+        let conf_err = tty_confirm("CONFIRM ${topic} ${decision}")
+        if !conf_err.is_empty() {
+            return emit_fail([conf_err])
+        }
+        let sp = seed_public_hex("user".clone())
+        if !jbool(sp.clone(), "ok") {
+            let _ = emit_json_v20(sp.clone())
+            return 2
+        }
+        let pinned = load_user_pub(st.clone())
+        if !valid_pub_hex(pinned.clone()) || jstr(sp.clone(), "pub_hex") != pinned {
+            return emit_fail(["user env seed (BONES_USER_SEED) does not match user_pub_hex pinned in state at init"])
+        }
+        let signed = sign_channel_token(kind.clone(), topic, decision, basis.clone(), quote, nonce.clone())
+        if !jbool(signed.clone(), "ok") {
+            let _ = emit_json_v20(signed.clone())
+            return 2
+        }
+        let out = arg_or_v20(args.clone(), "--out", bones_first.io.P(root.clone(), ["v20".clone(), "decisions".clone(), "${nonce}.json".clone()]))
+        let err = write_text_checked(out.clone(), std.json.Value.encode(jget(signed.clone(), "token")))
+        if !err.is_empty() {
+            return emit_fail([err])
+        }
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("problems", vstrs([])), ("token_path", vstr(out)), ("basis_hash", vstr(basis))]))
+        return 0
+    }
+    emit_fail(["unknown ${kind} channel command: ${sub}"])
+}
+
+priv fn cmd_decision_basis(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let kind = arg_or_v20(args.clone(), "--kind", "")
+    if kind == "foundation" {
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(foundation_decision_basis(st.clone()))), ("topic", vstr("foundation"))]))
+        return 0
+    }
+    if kind == "retry_assignment" {
+        let aid = arg_or_v20(args.clone(), "--id", "")
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(assignment_decision_basis(st.clone(), aid.clone()))), ("topic", vstr("retry_assignment")), ("assignment_id", vstr(aid))]))
+        return 0
+    }
+    if kind == "retry_gate" {
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(gate_retry_decision_basis(st.clone()))), ("topic", vstr("retry_gate"))]))
+        return 0
+    }
+    if kind == "pause" {
+        let action = arg_or_v20(args.clone(), "--action", "")
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(pause_decision_basis(st.clone(), action.clone()))), ("topic", vstr("pause")), ("decision", vstr(action))]))
+        return 0
+    }
+    if kind == "unreviewed" {
+        let gs = jstr(jget(st.clone(), "gate"), "status")
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(unreviewed_basis_hash(st.clone(), gs.clone()))), ("topic", vstr("unreviewed")), ("gate_status", vstr(gs))]))
+        return 0
+    }
+    if kind == "row_retry" {
+        let rid = arg_or_v20(args.clone(), "--row", "")
+        let rowv = jget(jget(st.clone(), "rows"), rid.clone())
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(row_decision_basis(rowv))), ("topic", vstr("row_retry")), ("row", vstr(rid))]))
+        return 0
+    }
+    if kind == "row_accept" {
+        let rid = arg_or_v20(args.clone(), "--row", "")
+        let rowv = jget(jget(st.clone(), "rows"), rid.clone())
+        let mut_ex = vnull()
+        match arg_after_v20(args.clone(), "--exception") {
+            .Some(p) => {
+                let ex = read_json_doc(p, "accepted_exception")
+                if jhas(ex.clone(), "__error") {
+                    return emit_fail([jstr(ex.clone(), "__error")])
+                }
+                mut_ex = ex
+            },
+            .None => {},
+        }
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(row_accept_decision_basis(rowv, mut_ex))), ("topic", vstr("row_accept")), ("row", vstr(rid))]))
+        return 0
+    }
+    if kind == "host_close" {
+        let lid = arg_or_v20(args.clone(), "--lease", "")
+        let _ = emit_json_v20(vobj([("ok", vb(true)), ("basis_hash", vstr(host_lease_basis(st.clone(), lid.clone()))), ("topic", vstr("host_close")), ("lease_id", vstr(lid))]))
+        return 0
+    }
+    emit_fail(["unknown decision basis kind: ${kind}"])
+}
+
+priv fn cmd_init(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let roles_p = match arg_after_v20(args.clone(), "--roles") {
+        .Some(p) => p,
+        .None => return emit_fail(["init needs --roles FILE"]),
+    }
+    let roles = read_json_doc(roles_p.clone(), "roles")
+    if jhas(roles.clone(), "__error") {
+        return emit_fail(["cannot read roles: ${jstr(roles.clone(), "__error")}"])
+    }
+    let probs = roles_problems(roles.clone())
+    if probs.len() > 0 {
+        return emit_fail(probs)
+    }
+    let contract = match arg_after_v20(args.clone(), "--contract") {
+        .Some(cp) => {
+            let c = read_json_doc(cp, "contract")
+            if jhas(c.clone(), "__error") {
+                return emit_fail(["cannot read contract: ${jstr(c.clone(), "__error")}"])
+            }
+            c
+        },
+        .None => vobj([]),
+    }
+    let goal = arg_or_v20(args.clone(), "--goal", jstr(contract.clone(), "goal"))
+    if goal.trim().len() < 8 && jstr(contract.clone(), "goal").trim().len() < 8 {
+        return emit_fail(["init needs a real goal (--goal or contract goal)"])
+    }
+    let trust = read_trust_anchor()
+    if !jbool(trust.clone(), "ok") {
+        return emit_fail(jstrs(trust.clone(), "problems"))
+    }
+    let trust_user = jstr(trust.clone(), "user_pub_hex")
+    let trust_host = jstr(trust.clone(), "host_pub_hex")
+    let up = read_pub_hex(user_pub_path(root.clone()))
+    let hp = read_pub_hex(host_pub_path(root.clone()))
+    let mut_key_probs: Vec<str> = []
+    if !valid_pub_hex(up.clone()) {
+        mut_key_probs.push("init requires existing valid 32-byte hex .bones/v20/user.pub equal to trust anchor (user keygen in a separate interactive terminal before init)")
+    } else if up.trim() != trust_user {
+        mut_key_probs.push("init refused: .bones/v20/user.pub does not match trust anchor user_pub_hex")
+    }
+    if !valid_pub_hex(hp.clone()) {
+        mut_key_probs.push("init requires existing valid 32-byte hex .bones/v20/host.pub equal to trust anchor (host keygen in a separate interactive terminal before init)")
+    } else if hp.trim() != trust_host {
+        mut_key_probs.push("init refused: .bones/v20/host.pub does not match trust anchor host_pub_hex")
+    }
+    if mut_key_probs.len() > 0 {
+        return emit_fail(mut_key_probs)
+    }
+    let mut_state = new_state(roles, contract.clone(), goal)
+    if std.json.Value.is_object(contract.clone()) && !jstr(contract.clone(), "goal").is_empty() {
+        let locked = init_locked_contract(mut_state.clone(), contract)
+        if jhas(locked.clone(), "init_error") {
+            return emit_fail(jstrs(locked.clone(), "init_error"))
+        }
+        mut_state = locked
+    }
+    let mut_state = jset_many(mut_state, [
+        ("user_pub_hex", vstr(trust_user.trim())),
+        ("host_pub_hex", vstr(trust_host.trim())),
+    ])
+    let st = refresh_scope_tree(root.clone(), mut_state)
+    let res = vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("scope_hash", vstr(jstr(st.clone(), "scope_hash"))),
+        ("tree_hash", vstr(jstr(st.clone(), "tree_hash"))),
+        ("contract_locked", vb(jbool(st.clone(), "contract_locked"))),
+        ("state", st),
+    ])
+    finish_action(root, "init", res, 0, 2, false)
+}
+
+priv fn cmd_prompt_check(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let role = arg_or_v20(args.clone(), "--role", "")
+    if role.is_empty() {
+        return emit_fail(["prompt-check needs --role"])
+    }
+    let manifest = load_json_flag(args.clone(), "--file", "prompt manifest")
+    if jhas(manifest.clone(), "__error") {
+        return emit_fail([jstr(manifest.clone(), "__error")])
+    }
+    let state = load_verified_state(root.clone())
+    let cfg = if state.is_null() || is_err_state(state.clone()) {
+        vobj([("lead", vobj([("model", vstr("x"))])), ("delegator", vobj([("model", vstr("x"))])), ("worker", vobj([("model", vstr("x"))])), ("critic", vobj([("model", vstr("x"))])), ("coupling", vobj([("model", vstr("x"))])), ("verifier", vobj([("model", vstr("x"))])), ("review", vobj([("model", vstr("x"))]))])
+    } else {
+        jget(state.clone(), "roles")
+    }
+    let probs = manifest_problems(role.clone(), manifest.clone(), cfg)
+    let ok = probs.len() == 0
+    let _ = emit_json_v20(vobj([
+        ("ok", vb(ok)),
+        ("role", vstr(role)),
+        ("problems", vstrs(probs)),
+        ("prompt_hash", vstr(bones_first.io.digest(manifest))),
+    ]))
+    if ok { 0 } else { 1 }
+}
+
+priv fn cmd_scope_cmd(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "snapshot".clone() }
+    if sub != "snapshot" {
+        return emit_fail(["scope_hash is computed from real files; use 'scope snapshot' (manual scope set is not accepted)"])
+    }
+    let next = refresh_scope_tree(root.clone(), st)
+    let res = vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("scope_hash", vstr(jstr(next.clone(), "scope_hash"))),
+        ("tree_hash", vstr(jstr(next.clone(), "tree_hash"))),
+        ("state", next),
+    ])
+    finish_action(root, "scope snapshot", res, 0, 2, false)
+}
+
+priv fn check_new_prepared(root: str, amend: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    for np in jarr(amend.clone(), "new_prepared") {
+        if std.json.Value.is_object(np.clone()) {
+            let p = jstr(np.clone(), "path")
+            let h = jstr(np.clone(), "hash")
+            if !p.is_empty() && !h.is_empty() {
+                let full = std.path.join_in(std.path.host_flavor(), root.clone(), p.clone())
+                match try bones_first.io.file_hash(full) {
+                    .Ok(actual) => if actual != h {
+                        probs.push("new_prepared hash mismatch for ${p}: expected ${h}, got ${actual}")
+                    },
+                    .Err(_) => probs.push("new_prepared file missing: ${p}"),
+                }
+            }
+        }
+    }
+    probs
+}
+
+priv fn cmd_contract_cmd(root: str, args: Vec<str>, amend_cmd: bool) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let payload = load_json_flag(args.clone(), "--file", "contract input")
+    if jhas(payload.clone(), "__error") {
+        return emit_fail([jstr(payload.clone(), "__error")])
+    }
+    if amend_cmd {
+        if !jbool(st.clone(), "contract_locked") {
+            return emit_fail(["contract is not locked; lock first"])
+        }
+        let mut_state = st.clone()
+        let probs = check_new_prepared(root.clone(), payload.clone())
+        if probs.len() > 0 {
+            return emit_fail(probs)
+        }
+        if jhas(payload.clone(), "new_criterion") {
+            let pc = jget(payload.clone(), "plan_critic")
+            let actor = jstr(pc.clone(), "actor_id")
+            let lease = jstr(pc.clone(), "lease_id")
+            let lp = lease_check_evaluator(st.clone(), "critic", actor.clone(), lease.clone(), "amend_plan")
+            if lp.len() > 0 {
+                return emit_fail(lp)
+            }
+            let r = amend_contract(jget(st.clone(), "contract"), payload.clone())
+            if !jbool(r.clone(), "ok") {
+                return emit_fail(jstrs(r.clone(), "problems"))
+            }
+            mut_state = jset(st.clone(), "contract", jget(r.clone(), "contract"))
+            mut_state = jset(mut_state, "lock_hash", vstr(jstr(r.clone(), "lock_hash")))
+            mut_state = lease_mark_used(mut_state, lease, "amend_plan")
+            mut_state = refresh_scope_tree(root.clone(), mut_state)
+            let res = vobj([
+                ("ok", vb(true)),
+                ("problems", vstrs([])),
+                ("lock_hash", vstr(jstr(mut_state.clone(), "lock_hash"))),
+                ("scope_hash", vstr(jstr(mut_state.clone(), "scope_hash"))),
+                ("state", mut_state),
+            ])
+            return finish_action(root, "contract amend", res, 0, 2, false)
+        }
+        let r = amend_contract(jget(st.clone(), "contract"), payload)
+        if !jbool(r.clone(), "ok") {
+            return emit_fail(jstrs(r.clone(), "problems"))
+        }
+        mut_state = jset(mut_state, "contract", jget(r.clone(), "contract"))
+        mut_state = jset(mut_state, "lock_hash", vstr(jstr(r.clone(), "lock_hash")))
+        mut_state = refresh_scope_tree(root.clone(), mut_state)
+        let res = vobj([
+            ("ok", vb(true)),
+            ("problems", vstrs([])),
+            ("lock_hash", vstr(jstr(mut_state.clone(), "lock_hash"))),
+            ("scope_hash", vstr(jstr(mut_state.clone(), "scope_hash"))),
+            ("state", mut_state),
+        ])
+        return finish_action(root, "contract amend", res, 0, 2, false)
+    }
+    let r = lock_contract(payload)
+    if !jbool(r.clone(), "ok") {
+        return emit_fail(jstrs(r.clone(), "problems"))
+    }
+    let mut_state = jset(st.clone(), "contract", jget(r.clone(), "contract"))
+    let mut_state = jset(mut_state, "contract_locked", vb(true))
+    let mut_state = jset(mut_state, "lock_hash", vstr(jstr(r.clone(), "lock_hash")))
+    let mut_state = refresh_scope_tree(root.clone(), mut_state)
+    let res = vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("lock_hash", vstr(jstr(mut_state.clone(), "lock_hash"))),
+        ("scope_hash", vstr(jstr(mut_state.clone(), "scope_hash"))),
+        ("state", mut_state),
+    ])
+    finish_action(root, "contract lock", res, 0, 2, false)
+}
+
+priv fn cmd_dispute(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let req = load_json_flag(args.clone(), "--file", "dispute request")
+    if jhas(req.clone(), "__error") {
+        return emit_fail([jstr(req.clone(), "__error")])
+    }
+    let r = dispute_apply_real(st, req, root.clone(), timeout_or(args.clone(), 30))
+    finish_action(root, "dispute", r, 0, 2, false)
+}
+
+priv fn cmd_foundation(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "propose" {
+        let packet = load_json_flag(args.clone(), "--file", "foundation packet")
+        if jhas(packet.clone(), "__error") {
+            return emit_fail([jstr(packet.clone(), "__error")])
+        }
+        let r = foundation_propose_real(st, packet, root.clone(), timeout_or(args.clone(), 30))
+        return finish_action(root, "foundation propose", r, 0, 2, false)
+    }
+    if sub == "critic" {
+        let review = load_json_flag(args.clone(), "--file", "necessity critic review")
+        if jhas(review.clone(), "__error") {
+            return emit_fail([jstr(review.clone(), "__error")])
+        }
+        let r = foundation_critic_real(st, review, root.clone(), timeout_or(args.clone(), 30))
+        return finish_action(root, "foundation critic", r, 0, 2, false)
+    }
+    if sub == "resolve" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(st.clone())
+        let r = foundation_resolve_real(st, token, pk, root.clone(), timeout_or(args.clone(), 30))
+        return finish_action(root, "foundation resolve", r, 0, 2, false)
+    }
+    emit_fail(["foundation subcommand must be propose, critic or resolve"])
+}
+
+priv fn cmd_coupling(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "validate".clone() }
+    if sub == "require" {
+        let reason = arg_or_v20(args.clone(), "--reason", "manager requested release coupling check")
+        let next = jset_many(st.clone(), [("release_coupling_required", vb(true)), ("coupling_required_reason", vstr(reason))])
+        let res = vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", next), ("coupling_required", vb(true))])
+        return finish_action(root, "coupling require", res, 0, 2, false)
+    }
+    let report = load_json_flag(args.clone(), "--file", "coupling report")
+    if jhas(report.clone(), "__error") {
+        return emit_fail([jstr(report.clone(), "__error")])
+    }
+    if sub == "validate" {
+        let st0 = refresh_scope_tree(root.clone(), st.clone())
+        let scope = jstr(st0.clone(), "scope_hash")
+        let probs = check_coupling_report_real(root.clone(), report.clone(), scope.clone())
+        let ok = probs.len() == 0
+        let _ = emit_json_v20(vobj([
+            ("ok", vb(ok)),
+            ("problems", vstrs(probs)),
+            ("scope_hash", vstr(scope)),
+            ("report_hash", vstr(bones_first.io.digest(report))),
+        ]))
+        if ok { return 0 }
+        return 1
+    }
+    if sub == "submit" {
+        let actor = arg_or_v20(args.clone(), "--actor", "")
+        let lease = arg_or_v20(args.clone(), "--lease", "")
+        let r = coupling_submit(st, report, actor, lease, root.clone())
+        return finish_action(root, "coupling submit", r, 0, 2, false)
+    }
+    emit_fail(["coupling subcommand must be validate, submit or require"])
+}
+
+priv fn cmd_review_submit(root: str, args: Vec<str>, kind: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let report = load_json_flag(args.clone(), "--file", "review report")
+    if jhas(report.clone(), "__error") {
+        return emit_fail([jstr(report.clone(), "__error")])
+    }
+    let actor = arg_or_v20(args.clone(), "--actor", "")
+    let lease = arg_or_v20(args.clone(), "--lease", "")
+    let r = if kind == "verifier" {
+        verifier_submit(st, report, actor, lease, root.clone())
+    } else {
+        n6_submit(st, report, actor, lease, root.clone())
+    }
+    finish_action(root, kind, r, 0, 2, false)
+}
+
+priv fn cmd_impact(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let st = need_state_v20(root.clone())
+    if is_err_state(st.clone()) {
+        return state_err_exit(st)
+    }
+    let report = load_json_flag(args.clone(), "--file", "impact report")
+    if jhas(report.clone(), "__error") {
+        return emit_fail([jstr(report.clone(), "__error")])
+    }
+    let actor = arg_or_v20(args.clone(), "--actor", "")
+    let lease = arg_or_v20(args.clone(), "--lease", "")
+    let r = impact_submit(st, report, actor, lease, root.clone())
+    finish_action(root, "impact submit", r, 0, 2, false)
+}
+
+priv fn cmd_row(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let rows = jget(state.clone(), "rows")
+    if sub == "add" {
+        let id = arg_or_v20(args.clone(), "--id", "")
+        let kind = arg_or_v20(args.clone(), "--kind", "T")
+        if id.trim().is_empty() {
+            return emit_fail(["row add needs --id"])
+        }
+        if kind == "small" {
+            return emit_fail(["small row kind is not allowed"])
+        }
+        if jhas(rows.clone(), id.clone()) {
+            return emit_fail(["row already exists: ${id}"])
+        }
+        let row = blank_row(id.clone(), kind.clone())
+        let mut_next = jset(state.clone(), "rows", jset(rows, id.clone(), row_to_json(row)))
+        mut_next = refresh_scope_tree(root.clone(), mut_next)
+        let res = vobj([("ok", vb(true)), ("problems", vstrs([])), ("row_id", vstr(id)), ("kind", vstr(kind)), ("state", mut_next)])
+        return finish_action(root, "row add", res, 0, 2, false)
+    }
+    if sub == "reclassify" {
+        let from_id = arg_or_v20(args.clone(), "--from", "")
+        let to_id = arg_or_v20(args.clone(), "--to", "")
+        let event_id = arg_or_v20(args.clone(), "--event", "")
+        let fromv = jget(rows.clone(), from_id.clone())
+        let tov = jget(rows.clone(), to_id.clone())
+        if fromv.is_null() || tov.is_null() {
+            return emit_fail(["reclassify needs existing --from and --to rows"])
+        }
+        let r = row_reclassify(fromv, tov, event_id)
+        if !jbool(r.clone(), "ok") {
+            return emit_fail(jstrs(r.clone(), "problems"))
+        }
+        let mut_rows = jset(rows.clone(), from_id.clone(), jget(r.clone(), "from_row"))
+        mut_rows = jset(mut_rows, to_id.clone(), jget(r.clone(), "to_row"))
+        let mut_next = jset(state.clone(), "rows", mut_rows)
+        let res = vobj([
+            ("ok", vb(true)),
+            ("problems", vstrs([])),
+            ("from_row", jget(r.clone(), "from_row")),
+            ("to_row", jget(r.clone(), "to_row")),
+            ("state", mut_next),
+        ])
+        return finish_action(root, "row reclassify", res, 0, 2, false)
+    }
+    let rid = arg_or_v20(args.clone(), "--row", "")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return emit_fail(["row not found: ${rid}"])
+    }
+    if sub == "event" {
+        let etype = arg_or_v20(args.clone(), "--type", "work_failure")
+        let writer = arg_or_v20(args.clone(), "--writer", "")
+        let eid = arg_or_v20(args.clone(), "--event-id", "E${rid}-${jnum(rowv.clone(), "events") + 1}")
+        let mut_cause = arg_or_v20(args.clone(), "--cause", "work")
+        if has_arg_v20(args.clone(), "--infra") {
+            mut_cause = "infra".clone()
+        } else if has_arg_v20(args.clone(), "--work") {
+            mut_cause = "work".clone()
+        }
+        let r = row_event(rowv, eid, etype, mut_cause, writer)
+        if !jbool(r.clone(), "ok") {
+            return emit_fail(jstrs(r.clone(), "problems"))
+        }
+        let mut_next = jset(state.clone(), "rows", jset(rows.clone(), rid.clone(), jget(r.clone(), "row")))
+        let out = jset(r.clone(), "state", mut_next)
+        return finish_action(root, "row event", out, 0, 2, false)
+    }
+    if sub == "check" || sub == "pass" {
+        let cid = arg_or_v20(args.clone(), "--criterion", "")
+        if cid.is_empty() {
+            return emit_fail(["row ${sub} needs --criterion (runs the real proof command)"])
+        }
+        let writer = arg_or_v20(args.clone(), "--writer", "")
+        let r = row_check_real(state, rid, cid, writer, root.clone(), timeout_or(args.clone(), 30))
+        let persist = jbool(r.clone(), "persist") || jhas(r.clone(), "state")
+        if sub == "pass" {
+            let passed = jbool(r.clone(), "pass")
+            let rr = jset(r.clone(), "ok", vb(passed && jbool(r.clone(), "ok")))
+            if !passed {
+                let mut_probs = jstrs(r.clone(), "problems")
+                if mut_probs.len() == 0 {
+                    mut_probs.push("proof command did not pass / exit 0".clone())
+                    let rr2 = jset(rr.clone(), "problems", vstrs(mut_probs))
+                    return finish_action(root, "row pass", rr2, 0, 2, true)
+                }
+                return finish_action(root, "row pass", rr, 0, 2, true)
+            }
+            return finish_action(root, "row pass", rr, 0, 2, true)
+        }
+        return finish_action(root, "row check", r, 0, 2, jbool(r.clone(), "ok") || persist)
+    }
+    if sub == "analysis" {
+        let cert = load_json_flag(args.clone(), "--certificate", "analysis certificate")
+        if jhas(cert.clone(), "__error") {
+            return emit_fail([jstr(cert.clone(), "__error")])
+        }
+        let r = row_analysis_cert(state, rid, cert, root.clone(), timeout_or(args.clone(), 30))
+        return assert_cert_commit(root, "row analysis", r)
+    } else if sub == "controller" {
+        let cert = load_json_flag(args.clone(), "--certificate", "controller certificate")
+        if jhas(cert.clone(), "__error") {
+            return emit_fail([jstr(cert.clone(), "__error")])
+        }
+        let r = row_controller_cert(state, rid, cert, root.clone())
+        return assert_cert_commit(root, "row controller", r)
+    } else if sub == "retry" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(state.clone())
+        let r = row_retry(state, rid, token, pk)
+        return finish_action(root, "row retry", r, 0, 2, false)
+    } else if sub == "accept" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(state.clone())
+        let ex = load_json_flag(args.clone(), "--exception", "accepted_exception")
+        if jhas(ex.clone(), "__error") {
+            return emit_fail([jstr(ex.clone(), "__error")])
+        }
+        let r = row_accept(state, rid, token, pk, ex)
+        if !jbool(r.clone(), "ok") {
+            return emit_fail(jstrs(r.clone(), "problems"))
+        }
+        let final_ex = jget(jget(r.clone(), "row"), "accepted_exception")
+        let ep = validate_exception(final_ex.clone())
+        if ep.len() > 0 {
+            return emit_fail(ep)
+        }
+        return finish_action(root, "row accept", r, 0, 2, false)
+    } else {
+        return emit_fail(["unknown row subcommand: ${sub}"])
+    }
+}
+
+priv fn assert_cert_commit(root: str, kind: str, r: std.json.Value) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    finish_action(root, kind, r, 0, 2, true)
+}
+
+priv fn cmd_k(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let kid = arg_or_v20(args.clone(), "--id", "")
+    let finding = load_json_flag(args.clone(), "--finding", "finding")
+    if jhas(finding.clone(), "__error") {
+        return emit_fail([jstr(finding.clone(), "__error")])
+    }
+    if sub == "register" {
+        let from_ref = arg_or_v20(args.clone(), "--from", "")
+        let distinct = load_json_flag(args.clone(), "--distinctness", "distinctness critic")
+        if jhas(distinct.clone(), "__error") {
+            return emit_fail([jstr(distinct.clone(), "__error")])
+        }
+        let refs = jarr(distinct.clone(), "evidence_refs")
+        if refs.len() == 0 {
+            return emit_fail(["distinctness critic needs evidence_refs referencing real files"])
+        }
+        let rp = refs_problems(root.clone(), refs)
+        if rp.len() > 0 {
+            return emit_fail(rp)
+        }
+        let frefs = jarr(finding.clone(), "evidence_refs")
+        if frefs.len() > 0 {
+            let fp = refs_problems(root.clone(), frefs)
+            if fp.len() > 0 {
+                return emit_fail(fp)
+            }
+        }
+        let r = register_new_k(state, kid, finding, from_ref, distinct, root.clone())
+        return finish_action(root, "k register", r, 0, 2, false)
+    }
+    if sub == "extend" {
+        let rw_raw = arg_or_v20(args.clone(), "--requires-work", "true")
+        let rw = rw_raw == "true" || rw_raw == "1"
+        let report = load_json_flag(args.clone(), "--report", "coupling report")
+        if jhas(report.clone(), "__error") {
+            return emit_fail([jstr(report.clone(), "__error")])
+        }
+        let writer = arg_or_v20(args.clone(), "--writer", "")
+        let eh = arg_or_v20(args.clone(), "--evidence-hash", "")
+        let r = overlap_apply_real(state, kid, finding, rw, report, eh, writer, root.clone(), timeout_or(args.clone(), 30))
+        return finish_action(root, "k extend", r, 0, 2, false)
+    }
+    emit_fail(["k subcommand must be register or extend"])
+}
+
+priv fn cmd_assignment(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let aid = arg_or_v20(args.clone(), "--id", "")
+    if sub == "add" {
+        let actor = arg_or_v20(args.clone(), "--actor", "")
+        let r = assignment_record(state, aid, actor)
+        return finish_action(root, "assignment add", r, 0, 2, false)
+    }
+    if sub == "event" {
+        let kind = arg_or_v20(args.clone(), "--kind", "eval_no_delivery")
+        let cause = arg_or_v20(args.clone(), "--cause", "unknown")
+        let r = assignment_event(state, aid, kind, cause)
+        return finish_action(root, "assignment event", r, 0, 2, false)
+    }
+    if sub == "retry" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(state.clone())
+        let r = retry_assignment(state, aid, token, pk)
+        return finish_action(root, "assignment retry", r, 0, 2, false)
+    }
+    emit_fail(["assignment subcommand must be add, event or retry"])
+}
+
+priv fn cmd_strike(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    let actor = arg_or_v20(args.clone(), "--actor", "")
+    if sub == "add" {
+        let r = add_strike(state, actor)
+        return finish_action(root, "strike add", r, 0, 2, false)
+    }
+    if sub == "false-ref" {
+        let role = arg_or_v20(args.clone(), "--role", "critic")
+        let assignment = arg_or_v20(args.clone(), "--assignment", "")
+        let row_id = arg_or_v20(args.clone(), "--row", "")
+        let writer = arg_or_v20(args.clone(), "--writer", "")
+        let event_id = arg_or_v20(args.clone(), "--event-id", "FR-${actor}")
+        let r = false_reference(state, actor, role, assignment, row_id, writer, event_id)
+        return finish_action(root, "strike false-ref", r, 0, 2, false)
+    }
+    emit_fail(["strike subcommand must be add or false-ref"])
+}
+
+priv fn cmd_agent(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "start" {
+        let role = arg_or_v20(args.clone(), "--role", "")
+        let actor = arg_or_v20(args.clone(), "--actor", "")
+        let manifest = load_json_flag(args.clone(), "--file", "prompt manifest")
+        if jhas(manifest.clone(), "__error") {
+            return emit_fail([jstr(manifest.clone(), "__error")])
+        }
+        let now = std.num.parse_u64(arg_or_v20(args.clone(), "--now", "0")) ?? 0
+        let assignment = arg_or_v20(args.clone(), "--assignment", "")
+        let row_arg = arg_or_v20(args.clone(), "--row", "")
+        let r = agent_start_full(state, role, actor, manifest, now, assignment, row_arg)
+        return finish_action(root, "agent start", r, 0, 2, false)
+    }
+    if sub == "shutdown-all" {
+        let r = agent_shutdown_all(state)
+        return finish_action(root, "agent shutdown-all", r, 0, 2, false)
+    }
+    if sub == "sweep" {
+        let now = std.num.parse_u64(arg_or_v20(args.clone(), "--now", "0")) ?? 0
+        let ttl = std.num.parse_u64(arg_or_v20(args.clone(), "--ttl", "1000")) ?? 1000
+        let r = agent_sweep_ttl(state, now, ttl)
+        return finish_action(root, "agent sweep", r, 0, 2, false)
+    }
+    let lease = arg_or_v20(args.clone(), "--lease", "")
+    if sub == "launch" {
+        let timeout_raw = arg_or_v20(args.clone(), "--timeout", "0")
+        let timeout_arg = std.num.parse_u64(timeout_raw) ?? 0
+        let delay_raw = arg_or_v20(args.clone(), "--delay-ms", "30000")
+        let delay_ms = std.num.parse_u64(delay_raw) ?? 30000
+        let r = agent_launch(state, lease, root.clone(), timeout_arg, delay_ms)
+        let force = jbool(r.clone(), "launcher_failure") || jbool(r.clone(), "unsupported")
+        return finish_action(root, "agent launch", r, 0, 2, force)
+    }
+    if sub == "heartbeat" {
+        let now = std.num.parse_u64(arg_or_v20(args.clone(), "--now", "0")) ?? 0
+        let r = agent_heartbeat(state, lease, now)
+        return finish_action(root, "agent heartbeat", r, 0, 2, false)
+    }
+    if sub == "finish" {
+        let mut_token = vnull()
+        match arg_after_v20(args.clone(), "--token") {
+            .Some(p) => {
+                let token = read_json_doc(p, "host close token")
+                if jhas(token.clone(), "__error") {
+                    return emit_fail([jstr(token.clone(), "__error")])
+                }
+                mut_token = token
+            },
+            .None => {},
+        }
+        let pubk = load_host_pub(state.clone())
+        let r = agent_finish_root(state, lease, mut_token, pubk, root.clone())
+        return finish_action(root, "agent finish", r, 0, 2, false)
+    }
+    if sub == "confirm" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pubk = load_host_pub(state.clone())
+        let r = agent_confirm_close_root(state, lease, token, pubk, root.clone())
+        return finish_action(root, "agent confirm", r, 0, 2, false)
+    }
+    if sub == "revoke" {
+        let r = agent_revoke(state, lease)
+        return finish_action(root, "agent revoke", r, 0, 2, false)
+    }
+    emit_fail(["agent subcommand must be start, heartbeat, sweep, finish, confirm, revoke, shutdown-all or launch"])
+}
+
+priv fn cmd_pause(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "pause" {
+        let cause = arg_or_v20(args.clone(), "--cause", "")
+        let r = pause_run(state, cause)
+        return finish_action(root, "pause", r, 0, 2, false)
+    }
+    let action = if sub == "resume" {
+        arg_or_v20(args.clone(), "--action", "")
+    } else if sub == "stop" {
+        "stop".clone()
+    } else {
+        "".clone()
+    }
+    let token = load_token_file(args.clone())
+    if is_err_state(token.clone()) {
+        return emit_fail([jstr(token.clone(), "__error")])
+    }
+    let pk = load_user_pub(state.clone())
+    let r = pause_resume(state, action, token, pk)
+    finish_action(root, "pause", r, 0, 2, false)
+}
+
+priv fn cmd_provider(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "down" {
+        let reason = arg_or_v20(args.clone(), "--reason", "provider unavailable".clone())
+        let r = provider_down(state, reason)
+        return finish_action(root, "provider down", r, 0, 2, false)
+    }
+    if sub == "health" {
+        let raw = arg_or_v20(args.clone(), "--healthy", "")
+        if raw != "true" && raw != "false" {
+            return emit_fail(["--healthy must be true or false"])
+        }
+        let mut_now: u64 = 0
+        if has_arg_v20(args.clone(), "--now") {
+            mut_now = std.num.parse_u64(arg_or_v20(args.clone(), "--now", "0")) ?? 0
+        } else {
+            mut_now = std.sys.Clock.now()
+        }
+        let r = provider_health(state, raw == "true", mut_now)
+        return finish_action(root, "provider health", r, 0, 2, false)
+    }
+    emit_fail(["provider subcommand must be down or health"])
+}
+
+priv fn cmd_finish_cmd(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let r = finish_run_real(state, root.clone(), timeout_or(args.clone(), 30))
+    finish_action(root, "finish", r, 0, 2, false)
+}
+
+priv fn cmd_gate(root: str, args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "run".clone() }
+    if sub == "run" {
+        let rerun = has_arg_v20(args.clone(), "--rerun") || has_arg_v20(args.clone(), "--rerun=true")
+        let r = gate_run_real(state, root.clone(), timeout_or(args.clone(), 30), rerun)
+        let code = jnum(r.clone(), "exit").to_i32()
+        finish_action(root, "gate run", r, code, code, true)
+        return code
+    }
+    if sub == "accept-unreviewed" || sub == "reject-unreviewed" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(state.clone())
+        let r = unreviewed_decide(state, token, pk)
+        return finish_action(root, "gate unreviewed", r, 0, 2, false)
+    }
+    if sub == "formal" {
+        let kind = arg_or_v20(args.clone(), "--kind", "gate_failure_formal")
+        let r = gate_formal_event(state, kind)
+        return finish_action(root, "gate formal", r, 0, 2, false)
+    }
+    if sub == "retry" {
+        let token = load_token_file(args.clone())
+        if is_err_state(token.clone()) {
+            return emit_fail([jstr(token.clone(), "__error")])
+        }
+        let pk = load_user_pub(state.clone())
+        let r = retry_gate(state, token, pk)
+        return finish_action(root, "gate retry", r, 0, 2, false)
+    }
+    emit_fail(["gate subcommand must be run, accept-unreviewed, reject-unreviewed, formal or retry"])
+}
+
+priv fn cmd_cleanup(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let doc = load_json_flag(args.clone(), "--file", "cleanup paths")
+    if jhas(doc.clone(), "__error") {
+        return emit_fail([jstr(doc.clone(), "__error")])
+    }
+    let paths = if std.json.Value.is_array(doc.clone()) {
+        let out: Vec<str> = []
+        for item in bones_first.contract.list_items(doc.clone()) ?? [] {
+            out.push(bones_first.contract.as_str(item) ?? "")
+        }
+        out
+    } else {
+        jstrs(doc.clone(), "paths")
+    }
+    let r = cleanup_temp(root.clone(), state, paths)
+    finish_action(root, "cleanup", r, 0, 2, false)
+}
+
+priv fn cmd_task(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "copy" {
+        let rid = arg_or_v20(args.clone(), "--row", "")
+        let lease = arg_or_v20(args.clone(), "--lease", "")
+        let dest = arg_or_v20(args.clone(), "--dest", "")
+        let r = task_copy(state, rid, lease, dest, root.clone())
+        return finish_action(root, "task copy", r, 0, 2, false)
+    }
+    if sub == "merge" {
+        let rid = arg_or_v20(args.clone(), "--row", "")
+        let mut_copy = arg_or_v20(args.clone(), "--copy", "")
+        if mut_copy.is_empty() {
+            mut_copy = arg_or_v20(args.clone(), "--dest", "")
+        }
+        let r = task_merge(state, rid, mut_copy, root.clone())
+        let force = !jbool(r.clone(), "ok") && (jbool(r.clone(), "state_changed") || jbool(r.clone(), "row_reopened"))
+        return finish_action(root, "task merge", r, 0, 2, force)
+    }
+    emit_fail(["task subcommand must be copy or merge"])
+}
+
+priv fn cmd_alarm(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let reason = arg_or_v20(args.clone(), "--reason", "")
+    let doc = load_json_flag(args.clone(), "--file", "alarm evidence")
+    if jhas(doc.clone(), "__error") {
+        return emit_fail([jstr(doc.clone(), "__error")])
+    }
+    let r = alarm_raise(state, reason, doc, root.clone())
+    finish_action(root, "alarm", r, 0, 2, false)
+}
+
+priv fn cmd_n5(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub != "checkpoint" {
+        return emit_fail(["n5 subcommand must be checkpoint"])
+    }
+    let report = load_json_flag(args.clone(), "--file", "N5 checkpoint report")
+    if jhas(report.clone(), "__error") {
+        return emit_fail([jstr(report.clone(), "__error")])
+    }
+    let actor = arg_or_v20(args.clone(), "--actor", "")
+    let lease = arg_or_v20(args.clone(), "--lease", "")
+    let r = n5_checkpoint(state, report, actor, lease, root.clone())
+    finish_action(root, "n5 checkpoint", r, 0, 2, false)
+}
+
+priv fn cmd_claims(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let sub = if args.len() > 0 { args[0].clone() } else { "submit".clone() }
+    if sub != "submit" {
+        return emit_fail(["claims subcommand must be submit"])
+    }
+    let doc = load_json_flag(args.clone(), "--file", "claims document")
+    if jhas(doc.clone(), "__error") {
+        return emit_fail([jstr(doc.clone(), "__error")])
+    }
+    let row_ref = arg_or_v20(args.clone(), "--row", "")
+    let r = claims_submit(state, doc, row_ref, root.clone())
+    finish_action(root, "claims submit", r, 0, 2, false)
+}
+
+priv fn cmd_cover(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let mut_has_doc = false
+    let mut_doc = vnull()
+    match arg_after_v20(args.clone(), "--file") {
+        .Some(p) => {
+            let d = read_json_doc(p, "coverage report")
+            if jhas(d.clone(), "__error") {
+                return emit_fail([jstr(d.clone(), "__error")])
+            }
+            mut_doc = d
+            mut_has_doc = true
+        },
+        .None => {},
+    }
+    let r = cover_validate(state, mut_doc, mut_has_doc, root.clone())
+    let ok = jbool(r.clone(), "ok")
+    let _ = emit_json_v20(r)
+    if ok { 0 } else { 1 }
+}
+
+priv fn cmd_recut(root: str, args: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let doc = load_json_flag(args.clone(), "--file", "recut request")
+    if jhas(doc.clone(), "__error") {
+        return emit_fail([jstr(doc.clone(), "__error")])
+    }
+    let r = recut_apply(state, doc, root.clone())
+    finish_action(root, "recut", r, 0, 2, false)
+}
+
+priv fn cmd_state(root: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = need_state_v20(root.clone())
+    if is_err_state(state.clone()) {
+        return state_err_exit(state)
+    }
+    let fresh = refresh_scope_tree(root.clone(), state.clone())
+    let same = jstr(state.clone(), "scope_hash") == jstr(fresh.clone(), "scope_hash")
+    let summary = vobj([
+        ("ok", vb(true)),
+        ("goal", vstr(jstr(state.clone(), "goal"))),
+        ("version", vstr(VERSION)),
+        ("contract_locked", vb(jbool(state.clone(), "contract_locked"))),
+        ("lock_hash", vstr(jstr(state.clone(), "lock_hash"))),
+        ("scope_hash", vstr(jstr(state.clone(), "scope_hash"))),
+        ("scope_matches_tree", vb(same)),
+        ("current_scope_hash", vstr(jstr(fresh.clone(), "scope_hash"))),
+        ("tree_hash", vstr(jstr(state.clone(), "tree_hash"))),
+        ("rows", vnum_keys_v20(jget(state.clone(), "rows"))),
+        ("ks", vnum_keys_v20(jget(state.clone(), "ks"))),
+        ("active_leases", vu(active_leases(state.clone()).len())),
+        ("paused", vb(jbool(jget(state.clone(), "pause"), "paused"))),
+        ("foundation", vstr(jstr(jget(state.clone(), "foundation"), "status"))),
+        ("post_foundation", jget(state.clone(), "post_foundation")),
+        ("gate", jget(state.clone(), "gate")),
+        ("last_gate_snapshot", jget(state.clone(), "last_gate_snapshot")),
+        ("unreviewed_acceptance", jget(state.clone(), "unreviewed_acceptance")),
+        ("coupling_required", vb(coupling_required(state.clone()))),
+        ("coupling_not_required", jget(state.clone(), "coupling_not_required")),
+        ("audit_n", vu(jnum(state.clone(), "audit_n"))),
+        ("audit_hash", vstr(jstr(state.clone(), "audit_hash"))),
+        ("state_hash", vstr(jstr(state.clone(), "state_hash"))),
+        ("user_pub_hex", vstr(jstr(state.clone(), "user_pub_hex"))),
+        ("host_pub_hex", vstr(jstr(state.clone(), "host_pub_hex"))),
+        ("state", state.clone()),
+    ])
+    let _ = emit_json_v20(summary)
+    0
+}
+
+priv fn vnum_keys_v20(v: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for k in bones_first.contract.object_keys(v) ?? [] {
+        out.push(k.clone(), vb(true))
+    }
+    out.finish()
+}
+
+priv fn cmd_audit_verify(root: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let ver = verify_audit_file(root.clone())
+    let state = load_verified_state(root.clone())
+    let mut_ok = jbool(ver.clone(), "ok")
+    let mut_probs = jstrs(ver.clone(), "problems")
+    if !state.is_null() && is_err_state(state.clone()) {
+        mut_ok = false
+        mut_probs.push(jstr(state.clone(), "__error"))
+    }
+    let _ = emit_json_v20(vobj([
+        ("ok", vb(mut_ok)),
+        ("lines", vu(jnum(ver.clone(), "lines"))),
+        ("last_hash", vstr(jstr(ver.clone(), "last_hash"))),
+        ("problems", vstrs(mut_probs.clone())),
+    ]))
+    if mut_ok { 0 } else { 1 }
+}
+
+priv fn reject_size_flags(args: Vec<str>) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == "--size" || args[i] == "-s" || std.text.starts_with(args[i].clone(), "--size=") {
+            return .Some("--size/--size small is removed; full mode always".clone())
+        }
+    }
+    .None
+}
+
+pub fn run_cli(args_in: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Tty } {
+    if args_in.len() == 0 || args_in[0] == "help" || args_in[0] == "--help" || args_in[0] == "-h" {
+        match try std.sys.Stdio.write_out(std.bytes.of_str(help_text_v20())) { .Ok(_) => {}, .Err(_) => {} }
+        return 0
+    }
+    let mut_root = ".".clone()
+    let mut_args: Vec<str> = []
+    let start: u64 = if args_in[0] == "--root" && args_in.len() >= 3 {
+        mut_root = args_in[1].clone()
+        2
+    } else {
+        0
+    }
+    for i in start..args_in.len() {
+        mut_args.push(args_in[i].clone())
+    }
+    let root = mut_root.clone()
+    let args = mut_args.clone()
+    if args.len() == 0 {
+        match try std.sys.Stdio.write_out(std.bytes.of_str(help_text_v20())) { .Ok(_) => {}, .Err(_) => {} }
+        return 0
+    }
+    match reject_size_flags(args.clone()) {
+        .Some(msg) => return emit_fail([msg]),
+        .None => {},
+    }
+    let cmd = args[0].clone()
+    let rest: Vec<str> = if args.len() > 1 {
+        let out: Vec<str> = []
+        for i in 1..args.len() {
+            out.push(args[i].clone())
+        }
+        out
+    } else {
+        []
+    }
+    if cmd == "version" || cmd == "--version" {
+        let _ = emit_json_v20(vobj([("version", vstr(VERSION)), ("ok", vb(true))]))
+        return 0
+    }
+    if cmd == "init" {
+        return cmd_init(root, rest)
+    }
+    if cmd == "user" || cmd == "host" {
+        let kind = if cmd == "host" { "host".clone() } else { "user".clone() }
+        return cmd_user_channel(root, rest, kind)
+    }
+    if cmd == "decision" {
+        return cmd_decision_basis(root, rest)
+    }
+    if cmd == "prompt-check" {
+        return cmd_prompt_check(root, rest)
+    }
+    if cmd == "scope" {
+        return cmd_scope_cmd(root, rest)
+    }
+    if cmd == "contract" {
+        let sub = if rest.len() > 0 { rest[0].clone() } else { "".clone() }
+        if sub == "lock" {
+            return cmd_contract_cmd(root, rest, false)
+        }
+        if sub == "amend" {
+            return cmd_contract_cmd(root, rest, true)
+        }
+    }
+    if cmd == "dispute" {
+        return cmd_dispute(root, rest)
+    }
+    if cmd == "foundation" {
+        return cmd_foundation(root, rest)
+    }
+    if cmd == "coupling" {
+        return cmd_coupling(root, rest)
+    }
+    if cmd == "impact" {
+        return cmd_impact(root, rest)
+    }
+    if cmd == "verifier" {
+        return cmd_review_submit(root, rest, "verifier".clone())
+    }
+    if cmd == "review" {
+        return cmd_review_submit(root, rest, "n6".clone())
+    }
+    if cmd == "row" {
+        return cmd_row(root, rest)
+    }
+    if cmd == "k" {
+        return cmd_k(root, rest)
+    }
+    if cmd == "assignment" {
+        return cmd_assignment(root, rest)
+    }
+    if cmd == "strike" {
+        return cmd_strike(root, rest)
+    }
+    if cmd == "agent" {
+        return cmd_agent(root, rest)
+    }
+    if cmd == "task" {
+        return cmd_task(root, rest)
+    }
+    if cmd == "alarm" {
+        return cmd_alarm(root, rest)
+    }
+    if cmd == "n5" {
+        return cmd_n5(root, rest)
+    }
+    if cmd == "claims" {
+        return cmd_claims(root, rest)
+    }
+    if cmd == "cover" {
+        return cmd_cover(root, rest)
+    }
+    if cmd == "recut" {
+        return cmd_recut(root, rest)
+    }
+    if cmd == "pause" {
+        return cmd_pause(root, rest)
+    }
+    if cmd == "provider" {
+        return cmd_provider(root, rest)
+    }
+    if cmd == "unreviewed" {
+        let st = need_state_v20(root.clone())
+        if is_err_state(st.clone()) {
+            return state_err_exit(st)
+        }
+        let mode = arg_or_v20(rest.clone(), "--mode", "alone")
+        let lease = arg_or_v20(rest.clone(), "--lease", "")
+        let r = unreviewed_mark(st, mode, lease)
+        return finish_action(root, "alone unreviewed", r, 0, 2, false)
+    }
+    if cmd == "alone-review" {
+        let st = need_state_v20(root.clone())
+        if is_err_state(st.clone()) {
+            return state_err_exit(st)
+        }
+        let parent = arg_or_v20(rest.clone(), "--lease", "")
+        let role = arg_or_v20(rest.clone(), "--role", "review")
+        let manifest = load_json_flag(rest.clone(), "--file", "prompt manifest")
+        if jhas(manifest.clone(), "__error") {
+            return emit_fail([jstr(manifest.clone(), "__error")])
+        }
+        let now = std.num.parse_u64(arg_or_v20(rest.clone(), "--now", "0")) ?? 0
+        let r = alone_review_start_root(st, parent, role, manifest, now, root.clone())
+        return finish_action(root, "alone-review", r, 0, 2, false)
+    }
+    if cmd == "finish" {
+        return cmd_finish_cmd(root, rest)
+    }
+    if cmd == "gate" {
+        return cmd_gate(root, rest)
+    }
+    if cmd == "cleanup" {
+        return cmd_cleanup(root, rest)
+    }
+    if cmd == "state" || cmd == "status" {
+        return cmd_state(root)
+    }
+    if cmd == "audit" {
+        return cmd_audit_verify(root)
+    }
+    emit_fail(["unknown command: ${cmd}; run 'bones help'"])
+}
+
+pub fn cli_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Tty } {
+    let args = std.os.args()
+    let code = run_cli(args)
+    if code < 0 || code > 255 {
+        1
+    } else {
+        code.to_u8()
+    }
+}

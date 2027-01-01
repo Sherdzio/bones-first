@@ -1,0 +1,4150 @@
+﻿namespace bones_first.v20impl
+
+// bones-first structure engine v20 in Blood (separate from the legacy bones_first CLI).
+// State is durable JSON in .bones/v20/state.json plus an append-only hash-chained audit log.
+
+pub const VERSION: str = "20.0.0"
+pub const DIR: str = ".bones/v20"
+
+pub const ROLES: [str; 7] = ["lead", "delegator", "worker", "critic", "coupling", "verifier", "review"]
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+pub fn vstr(s: str) -> std.json.Value {
+    .Str { value: s.clone() }
+}
+
+pub fn vu(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+pub fn vb(b: bool) -> std.json.Value {
+    .Bool { value: b }
+}
+
+pub fn vnull() -> std.json.Value {
+    .Null
+}
+
+pub fn vlist(move items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in move items {
+        b.push(x)
+    }
+    .List { items: b }
+}
+
+pub fn vstrs(items: [str]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(vstr(x.clone()))
+    }
+    .List { items: b }
+}
+
+pub fn vobj(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs {
+        o.push(p.0.clone(), p.1.clone())
+    }
+    o.finish()
+}
+
+pub fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+pub fn jhas(v: std.json.Value, key: str) -> bool {
+    bones_first.contract.has_field(v, key)
+}
+
+pub fn jstr(v: std.json.Value, key: str) -> str {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_str(x) ?? "",
+        .None => "",
+    }
+}
+
+pub fn jbool(v: std.json.Value, key: str) -> bool {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.as_bool(x) ?? false,
+        .None => false,
+    }
+}
+
+pub fn jnum(v: std.json.Value, key: str) -> u64 {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => match bones_first.contract.as_int(x) {
+            .Some(n) => if n > 0 { n.to_u64() } else { 0 },
+            .None => 0,
+        },
+        .None => 0,
+    }
+}
+
+pub fn jstrs(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match bones_first.contract.field(v, key) {
+        .Some(x) => match bones_first.contract.list_items(x) {
+            .Some(items) => {
+                for item in items {
+                    match bones_first.contract.as_str(item) {
+                        .Some(s) => out.push(s),
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn jarr(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match bones_first.contract.field(v, key) {
+        .Some(x) => bones_first.contract.list_items(x) ?? [],
+        .None => [],
+    }
+}
+
+pub fn jset(v: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            let found = true
+            let hit = false
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if std.text.cmp(k, key) == .Equal {
+                    o.push(k.clone(), val.clone())
+                    hit = true
+                } else {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            if !hit {
+                o.push(key, val)
+            }
+            let _ = found
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+pub fn jset_many(v: std.json.Value, pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = v.clone()
+    for p in pairs {
+        out = jset(out, p.0.clone(), p.1.clone())
+    }
+    out
+}
+
+pub fn jpush(v: std.json.Value, key: str, item: std.json.Value) -> std.json.Value {
+    let items = jarr(v.clone(), key)
+    items.push(item.clone())
+    jset(v, key, vlist(move items))
+}
+
+pub fn jdel(v: std.json.Value, key: str) -> std.json.Value {
+    match v {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if std.text.cmp(k, key) != .Equal {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+pub fn sort_dedupe(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    if xs.len() == 0 {
+        return out
+    }
+    let tmp = xs.clone()
+    tmp.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    for x in tmp {
+        if !seen.contains_str(x.clone()) {
+            let _ = seen.insert(x.clone())
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+pub fn has_any(hay: str, needles: [str]) -> bool {
+    for n in needles {
+        if hay.contains(n.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Roles / configuration / prompts
+// ---------------------------------------------------------------------------
+
+pub fn roles_problems(cfg: std.json.Value) -> Vec<str> {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(cfg.clone()) {
+        probs.push("roles config must be a JSON object")
+        return probs
+    }
+    if jhas(cfg.clone(), "size") {
+        probs.push("size/small is removed in v20; full mode always")
+    }
+    for role in ROLES {
+        if !jhas(cfg.clone(), role) {
+            probs.push("missing required role: ${role}")
+        } else {
+            let entry = jget(cfg.clone(), role)
+            let ok = if std.json.Value.is_str(entry.clone()) {
+                !jstr(cfg.clone(), role).trim().is_empty()
+            } else if std.json.Value.is_object(entry.clone()) {
+                let model = jstr(entry.clone(), "model")
+                let cmd = jstr(entry.clone(), "command")
+                let who = jstr(entry.clone(), "agent")
+                let has_any_field = !model.trim().is_empty() || !cmd.trim().is_empty() || !who.trim().is_empty()
+                let valid_bool = match bones_first.contract.field(entry.clone(), "size") {
+                    .Some(_) => false,
+                    .None => true,
+                }
+                has_any_field && valid_bool
+            } else {
+                false
+            }
+            if !ok {
+                probs.push("role ${role}: needs model/public command or agent")
+            }
+        }
+    }
+    probs
+}
+
+pub fn is_evaluator_role(role: str) -> bool {
+    role == "critic" || role == "coupling" || role == "verifier" || role == "review" || role == "diagnose" || role == "dispute_critic"
+}
+
+pub fn prompt_problems(role: str, text: str) -> Vec<str> {
+    let probs: Vec<str> = []
+    let chars = std.text.char_count(text.clone())
+    if chars < 300 {
+        probs.push("prompt too short (<300 chars); full context is required")
+    }
+    let low = std.text.lower(text.clone())
+    if !has_any(low.clone(), ["jesteś", "jestes", "tożsamo", "tozsam", "identity"]) {
+        probs.push("prompt missing identity section")
+    }
+    if !has_any(low.clone(), ["cel", "goal", "odpowiedzialno"]) {
+        probs.push("prompt missing goal section")
+    }
+    if !has_any(low.clone(), ["kontekst", "context", "źródł", "zrodl", "sources"]) {
+        probs.push("prompt missing context/sources section")
+    }
+    if !has_any(low.clone(), ["dokładnie", "dokladnie", "analitycz", "accurate", "thorough"]) {
+        probs.push("prompt missing accuracy/analytic rule")
+    }
+    if !has_any(low.clone(), ["prawda", "truth"]) {
+        probs.push("prompt missing truth rule")
+    }
+    if !low.clone().contains("no pass") {
+        probs.push("prompt missing NO PASS rule")
+    }
+    if !has_any(low.clone(), ["nieoczekiwane zależności", "nieoczekiwane zaleznosci", "unexpected depend"]) {
+        probs.push("prompt missing unexpected-dependencies rule")
+    }
+    if !has_any(low.clone(), ["format", "json"]) {
+        probs.push("prompt missing format section")
+    }
+    if !low.clone().contains("provider_modes") {
+        probs.push("prompt missing provider_modes")
+    }
+    if !has_any(low.clone(), ["zakaz", "zakazy", "nie edytuj", "forbid", "prohibition"]) {
+        probs.push("prompt missing prohibitions")
+    }
+    if role == "coupling" {
+        for key in ["structural_components", "requires_work", "scope_hash"] {
+            if !low.clone().contains(key) {
+                probs.push("coupling prompt missing ${key}")
+            }
+        }
+    }
+    probs
+}
+
+pub fn manifest_problems(role: str, m: std.json.Value, cfg: std.json.Value) -> Vec<str> {
+    let probs: Vec<str> = []
+    let p = roles_problems(cfg.clone())
+    for x in p {
+        probs.push(x.clone())
+    }
+    let known = jhas(cfg.clone(), role) || role == "diagnose" || role == "dispute_critic"
+    if !known {
+        probs.push("unknown/unconfigured role: ${role}")
+    }
+    let mr = jstr(m.clone(), "role")
+    if !mr.is_empty() && mr != role {
+        probs.push("manifest role differs from requested role")
+    }
+    if jstr(m.clone(), "version").trim().is_empty() {
+        probs.push("prompt manifest missing version")
+    }
+    if jstr(m.clone(), "actor_id").trim().is_empty() {
+        probs.push("prompt manifest missing actor_id")
+    }
+    if jarr(m.clone(), "sources").len() == 0 {
+        probs.push("prompt manifest missing sources")
+    }
+    if jarr(m.clone(), "checklist").len() == 0 {
+        probs.push("prompt manifest missing review checklist")
+    }
+    let text = jstr(m.clone(), "text")
+    if text.is_empty() {
+        let prompt_file = jstr(m.clone(), "prompt_file")
+        if prompt_file.is_empty() {
+            probs.push("prompt manifest missing text")
+        }
+    } else {
+        let pp = prompt_problems(role.clone(), text)
+        for x in pp {
+            probs.push(x.clone())
+        }
+    }
+    probs
+}
+
+// ---------------------------------------------------------------------------
+// Contract / N1 / foundation / dispute
+// ---------------------------------------------------------------------------
+
+pub fn protected_field(name: str) -> bool {
+    name == "goal"
+        || name == "effect"
+        || name == "effect_hash"
+        || name == "kind"
+        || name == "rules"
+        || name == "in_scope"
+        || name == "out_of_scope"
+        || name == "ignore"
+        || name == "read_fully"
+        || name == "allow_self_review"
+        || name == "max_unverified_share"
+        || name == "prepared"
+        || name == "questions"
+        || name == "proofs"
+        || name == "criteria"
+        || name == "size"
+        || name == "small"
+}
+
+pub fn canonical_effect_hash(c: std.json.Value) -> str {
+    let base = vobj([
+        ("goal", vstr(jstr(c.clone(), "goal"))),
+        ("effect", vstr(jstr(c.clone(), "effect"))),
+        ("kind", vstr(jstr(c.clone(), "kind"))),
+        ("rules", vstrs(jstrs(c.clone(), "rules"))),
+        ("in_scope", vstrs(jstrs(c.clone(), "in_scope"))),
+        ("out_of_scope", vstrs(jstrs(c.clone(), "out_of_scope"))),
+    ])
+    bones_first.io.digest(base)
+}
+
+pub fn validate_contract(c: std.json.Value) -> Vec<str> {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(c.clone()) {
+        probs.push("contract must be a JSON object")
+        return probs
+    }
+    if jhas(c.clone(), "size") || jhas(c.clone(), "small") {
+        probs.push("size/small is not allowed in v20")
+    }
+    if jstr(c.clone(), "goal").trim().len() < 8 {
+        probs.push("goal: say what will be true when done (min 8 chars)")
+    }
+    let kind = jstr(c.clone(), "kind")
+    if kind != "general" && kind != "code" && kind != "research" {
+        probs.push("kind: one of general, code, research")
+    }
+    if jstr(c.clone(), "effect").trim().is_empty() {
+        probs.push("effect: required")
+    }
+    let allow = jget(c.clone(), "allow_self_review")
+    if !allow.is_null() && !std.json.Value.is_bool(allow.clone()) {
+        probs.push("allow_self_review: true or false")
+    }
+    for key in ["rules", "in_scope", "out_of_scope", "ignore", "read_fully", "prepared"] {
+        if jhas(c.clone(), key) && jarr(c.clone(), key).len() == 0 && !jget(c.clone(), key).is_null() {
+            if !std.json.Value.is_array(jget(c.clone(), key)) {
+                probs.push("${key}: must be a list")
+            }
+        }
+    }
+    let crits = jarr(c.clone(), "criteria")
+    let mut_seen: std.Set<str> = std.Set.new()
+    for cr in crits {
+        let cid = jstr(cr.clone(), "criterion_id")
+        if cid.trim().is_empty() {
+            probs.push("criterion missing criterion_id")
+        } else if mut_seen.contains_str(cid.clone()) {
+            probs.push("duplicate criterion_id: ${cid}")
+        } else {
+            let _ = mut_seen.insert(cid)
+        }
+        if jstr(cr.clone(), "effect").trim().is_empty() && jstr(cr.clone(), "text").trim().is_empty() {
+            probs.push("criterion missing effect")
+        }
+    }
+    let proofs = jarr(c.clone(), "proofs")
+    for pr in proofs {
+        let pk = jstr(pr.clone(), "kind")
+        if pk != "check" && pk != "judge" {
+            probs.push("proof kind must be check or judge")
+        }
+        if jnum(pr.clone(), "proof_version") == 0 {
+            probs.push("proof needs proof_version >= 1")
+        }
+    }
+    probs
+}
+
+pub fn lock_contract(c: std.json.Value) -> std.json.Value {
+    let probs = validate_contract(c.clone())
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("contract", c.clone())])
+    }
+    let eff = if jstr(c.clone(), "effect_hash").trim().is_empty() {
+        canonical_effect_hash(c.clone())
+    } else {
+        jstr(c.clone(), "effect_hash")
+    }
+    let locked = jset(c.clone(), "effect_hash", vstr(eff.clone()))
+    let h = bones_first.io.digest(locked.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("contract", locked.clone()),
+        ("lock_hash", vstr(h.clone())),
+    ])
+}
+
+priv fn answered_questions(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for q in jarr(v.clone(), "questions") {
+        let st = jstr(q.clone(), "status")
+        if st == "answered" {
+            out.push(q.clone())
+        }
+    }
+    out
+}
+
+pub fn amend_contract(contract: std.json.Value, amend: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(contract.clone()) || !std.json.Value.is_object(amend.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["contract and amend must be JSON objects"])), ("contract", contract.clone())])
+    }
+    if jstr(amend.clone(), "reason").trim().is_empty() {
+        probs.push("amend needs reason")
+    }
+    for key in ["size", "small"] {
+        if jhas(amend.clone(), key) || jhas(jget(amend.clone(), "changes"), key) {
+            probs.push("size/small is removed; use foundation if changing goal")
+        }
+    }
+    let changes = jget(amend.clone(), "changes")
+    if jhas(amend.clone(), "changes") && !std.json.Value.is_object(changes.clone()) {
+        probs.push("changes must be a JSON object")
+    }
+    let mut_next = contract.clone()
+    if std.json.Value.is_object(changes.clone()) {
+        match changes {
+            .Object { keys: ks, values: vs } => {
+                for i in 0..ks.len() {
+                    let k = std.buf.get(ks, i).clone()
+                    let val = std.buf.get(vs, i).clone()
+                    if protected_field(k.clone()) {
+                        probs.push("amend rejected: protected field '${k}' requires foundation gate")
+                    } else if k == "plan" || k == "cards" || k == "order" || k == "waves" || k == "notes" || k == "tasks" || k == "why_no_split" {
+                        probs.push("amend rejected: plan/card/order change '${k}' requires a fresh critic review; use recut --file RECUT.json")
+                    } else {
+                        probs.push("amend field '${k}' is not allocable without critic; allowed: recut for plan/cards, new_criterion with plan_critic, new_prepared")
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    if jhas(amend.clone(), "questions") {
+        let new_q = jget(amend.clone(), "questions")
+        let old_answered = answered_questions(contract.clone())
+        let new_answered = answered_questions(new_q.clone())
+        let mut_same = old_answered.len() == new_answered.len()
+        if mut_same {
+            for i in 0..old_answered.len() {
+                if bones_first.io.digest(old_answered[i].clone()) != bones_first.io.digest(new_answered[i].clone()) {
+                    mut_same = false
+                }
+            }
+        }
+        if !mut_same {
+            probs.push("amend rejected: answered questions are protected")
+        } else {
+            mut_next = jset(mut_next, "questions", new_q)
+        }
+    }
+    if jhas(amend.clone(), "new_criterion") {
+        let nc = jget(amend.clone(), "new_criterion")
+        let cid = jstr(nc.clone(), "criterion_id")
+        let parent = jstr(nc.clone(), "parent_criterion_id")
+        let eh = jstr(nc.clone(), "effect_hash")
+        if cid.trim().is_empty() {
+            probs.push("new criterion needs criterion_id")
+        }
+        if jhas(contract.clone(), "criteria") {
+            for cr in jarr(contract.clone(), "criteria") {
+                if jstr(cr.clone(), "criterion_id") == cid {
+                    probs.push("new criterion id already exists: ${cid}")
+                }
+            }
+        }
+        if parent.trim().is_empty() {
+            probs.push("new criterion requires parent_criterion_id (derivative decomposition only)")
+        } else {
+            let mut_found = false
+            for cr in jarr(contract.clone(), "criteria") {
+                if jstr(cr.clone(), "criterion_id") == parent {
+                    mut_found = true
+                }
+            }
+            if !mut_found {
+                probs.push("parent_criterion_id not found in approved criteria: ${parent}")
+            }
+        }
+        let approved = canonical_effect_hash(contract.clone())
+        let eff_match = eh == approved || (!jstr(contract.clone(), "effect_hash").is_empty() && eh == jstr(contract.clone(), "effect_hash"))
+        if !eff_match {
+            probs.push("new criterion effect_hash must equal approved effect_hash (no goal change)")
+        }
+        if jstr(nc.clone(), "effect").trim().is_empty() && jstr(nc.clone(), "text").trim().is_empty() {
+            probs.push("new criterion needs effect/text")
+        }
+        if !jbool(nc.clone(), "equivalently_decomposes") {
+            probs.push("new criterion must be equivalent decomposition (equivalently_decomposes=true); no strict=false bypass")
+        }
+        let pc = jget(amend.clone(), "plan_critic")
+        if jstr(pc.clone(), "actor_id").trim().is_empty() || jstr(pc.clone(), "lease_id").trim().is_empty() {
+            probs.push("new criterion requires fresh plan critic actor_id and lease_id from registry")
+        }
+        if probs.len() == 0 {
+            mut_next = jpush(mut_next.clone(), "criteria", nc.clone())
+        }
+    }
+    if jhas(amend.clone(), "new_prepared") {
+        let prepared = jarr(mut_next.clone(), "prepared")
+        let mut_names: std.Set<str> = std.Set.new()
+        for p in prepared.clone() {
+            let path = if std.json.Value.is_str(p.clone()) { bones_first.contract.as_str(p.clone()) ?? "" } else { jstr(p.clone(), "path") }
+            let _ = mut_names.insert(path)
+        }
+        for np in jarr(amend.clone(), "new_prepared") {
+            let path = if std.json.Value.is_str(np.clone()) { bones_first.contract.as_str(np.clone()) ?? "" } else { jstr(np.clone(), "path") }
+            if path.trim().is_empty() {
+                probs.push("new_prepared entry needs path")
+            } else if mut_names.contains_str(path.clone()) {
+                probs.push("new_prepared cannot replace existing prepared: ${path}")
+            } else {
+                let _ = mut_names.insert(path.clone())
+                prepared.push(np.clone())
+            }
+        }
+        if probs.len() == 0 {
+            mut_next = jset(mut_next, "prepared", vlist(move prepared))
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(probs)),
+            ("contract", contract.clone()),
+        ])
+    }
+    let lh = bones_first.io.digest(mut_next.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("contract", mut_next.clone()),
+        ("lock_hash", vstr(lh)),
+    ])
+}
+
+pub fn dispute_apply(contract: std.json.Value, req: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    let cid = jstr(req.clone(), "criterion_id")
+    let old_ver = jnum(req.clone(), "old_proof_version")
+    let newp = jget(req.clone(), "new_proof")
+    let critic = jget(req.clone(), "critic")
+    let author = jstr(req.clone(), "author_id")
+    if cid.trim().is_empty() {
+        probs.push("dispute needs criterion_id")
+    }
+    if author.trim().is_empty() {
+        probs.push("dispute needs registered writer author_id")
+    }
+    if !jbool(req.clone(), "writer_registered") {
+        probs.push("dispute author proof must be a registered row writer")
+    }
+    let mut_idx: i64 = -1
+    let proofs = jarr(contract.clone(), "proofs")
+    for i in 0..proofs.len() {
+        let pr = proofs[i].clone()
+        if jstr(pr.clone(), "criterion_id") == cid && jnum(pr.clone(), "proof_version") == old_ver {
+            mut_idx = i.to_i64()
+        }
+    }
+    if mut_idx < 0 {
+        probs.push("old proof version not found for criterion")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("contract", contract.clone())])
+    }
+    let oldp = proofs[mut_idx.to_u64()].clone()
+    let old_kind = jstr(oldp.clone(), "kind")
+    let new_kind = jstr(newp.clone(), "kind")
+    if old_kind != "check" || new_kind != "check" {
+        probs.push("dispute is allowed only for proof kind check; judge requires foundation gate")
+    }
+    let old_cases_raw = jarr(oldp.clone(), "control_cases")
+    let new_cases_raw = jarr(newp.clone(), "control_cases")
+    if new_cases_raw.len() == 0 {
+        probs.push("new proof needs frozen control_cases")
+    }
+    let mut_new_set: std.Set<str> = std.Set.new()
+    let mut_new_keys: Vec<std.json.Value> = []
+    for c in new_cases_raw.clone() {
+        let inp = case_input(c.clone())
+        let _ = mut_new_set.insert(inp.clone())
+        mut_new_keys.push(vstr(inp.clone()))
+    }
+    for c in old_cases_raw.clone() {
+        let inp = case_input(c)
+        if !mut_new_set.contains_str(inp.clone()) {
+            probs.push("control_cases must be a superset of old cases; missing: ${inp}")
+        }
+    }
+    if jstr(critic.clone(), "actor_id").trim().is_empty() {
+        probs.push("dispute needs critic actor_id")
+    }
+    if jstr(critic.clone(), "lease_id").trim().is_empty() {
+        probs.push("dispute needs critic lease_id from evaluator registry")
+    }
+    if jstr(critic.clone(), "actor_id") == author {
+        probs.push("proof author cannot be the sole dispute critic")
+    }
+    if !jbool(critic.clone(), "confirm_equivalent") {
+        probs.push("critic must confirm_equivalent=true")
+    }
+    if !jbool(oldp.clone(), "never_fails") && jbool(newp.clone(), "never_fails") {
+        probs.push("new proof cannot be weaker (never_fails true)")
+    }
+    let crit_hash = jstr(critic.clone(), "control_cases_hash")
+    if crit_hash.is_empty() {
+        probs.push("critic must freeze control_cases_hash before running")
+    } else if crit_hash != bones_first.io.digest(vlist(mut_new_keys.clone())) {
+        probs.push("control_cases_hash mismatch")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("contract", contract.clone())])
+    }
+    let new_ver = old_ver + 1
+    let mut_np = jset(newp.clone(), "proof_version", vu(new_ver))
+    mut_np = jset(mut_np, "criterion_id", vstr(cid.clone()))
+    mut_np = jset(mut_np, "status", vstr("active"))
+    let old_tagged = jset_many(oldp.clone(), [
+        ("status", vstr("superseded_bad_proof")),
+        ("superseded_by", vu(new_ver)),
+    ])
+    let mut_out: Vec<std.json.Value> = []
+    for i in 0..proofs.len() {
+        if i == mut_idx.to_u64() {
+            mut_out.push(mut_np.clone())
+        } else {
+            mut_out.push(proofs[i].clone())
+        }
+    }
+    let mut_next = jset(contract.clone(), "proofs", vlist(move mut_out))
+    let superseded = jarr(mut_next.clone(), "superseded_proofs")
+    superseded.push(old_tagged)
+    mut_next = jset(mut_next, "superseded_proofs", vlist(move superseded))
+    let lh = bones_first.io.digest(mut_next.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("contract", mut_next.clone()),
+        ("lock_hash", vstr(lh)),
+        ("new_proof_version", vu(new_ver)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Row engine (PREP / T / INTEGRACJA / K): 12 events, 3 analyses, 2 controllers,
+// swing/reopen, forced round, no_delivery infra vs work, retry/accept.
+// ---------------------------------------------------------------------------
+
+pub struct HistOp {
+    pub op: str,
+    pub event_id: str,
+    pub etype: str,
+    pub cause: str,
+    pub writer: str,
+    pub accepted: bool,
+    pub quote: str,
+    pub basis_hash: str,
+    pub exception: std.json.Value,
+    pub detail: std.json.Value,
+}
+
+pub struct Row {
+    pub id: str,
+    pub kind: str,
+    pub state: str,
+    pub round_kind: str,
+    pub events: u64,
+    pub analyses: u64,
+    pub controllers: u64,
+    pub analysis_attempts: u64,
+    pub controller_attempts: u64,
+    pub repair_events: u64,
+    pub forced_analysis: bool,
+    pub swing: u64,
+    pub had_pass: bool,
+    pub limit: str,
+    pub analysis_due: bool,
+    pub controller_due: u64,
+    pub quote: str,
+    pub basis_hash: str,
+    pub accepted_exception: std.json.Value,
+    pub writer_events: Map<str, u64>,
+    pub history: Vec<HistOp>,
+}
+
+priv fn empty_hist() -> HistOp {
+    HistOp {
+        op: "",
+        event_id: "",
+        etype: "",
+        cause: "",
+        writer: "",
+        accepted: false,
+        quote: "",
+        basis_hash: "",
+        exception: .Null,
+        detail: .Null,
+    }
+}
+
+pub fn blank_row(id: str, kind: str) -> Row {
+    Row {
+        id: id.clone(),
+        kind: kind.clone(),
+        state: "open".clone(),
+        round_kind: "normal".clone(),
+        events: 0,
+        analyses: 0,
+        controllers: 0,
+        analysis_attempts: 0,
+        controller_attempts: 0,
+        repair_events: 0,
+        forced_analysis: false,
+        swing: 0,
+        had_pass: false,
+        limit: "".clone(),
+        analysis_due: false,
+        controller_due: 0,
+        quote: "".clone(),
+        basis_hash: "".clone(),
+        accepted_exception: .Null,
+        writer_events: Map.new(),
+        history: [],
+    }
+}
+
+priv fn reset_round(mut r: Row) {
+    r.events = 0
+    r.analyses = 0
+    r.controllers = 0
+    r.analysis_attempts = 0
+    r.controller_attempts = 0
+    r.repair_events = 0
+    r.forced_analysis = false
+    r.analysis_due = false
+    r.controller_due = 0
+    r.writer_events = Map.new()
+}
+
+priv fn charge_writer(mut r: Row, op: HistOp) {
+    let infra = op.etype == "no_delivery" && op.cause == "infra"
+    let mut_charged = !infra
+    if mut_charged && !op.writer.is_empty() {
+        match r.writer_events.lookup(op.writer.clone()) {
+            .Some(n) => r.writer_events.insert(op.writer.clone(), n + 1),
+            .None => r.writer_events.insert(op.writer.clone(), 1),
+        }
+    }
+}
+
+priv fn apply_op(mut r: Row, op: HistOp) {
+    if op.op == "event" {
+        if jbool(op.detail.clone(), "superseded") {
+            return
+        }
+        if r.limit != "" && r.state != "closed" && r.state != "accepted_unproven" {
+            return
+        }
+        if r.state == "forced_fail" {
+            return
+        }
+        let infra_event = op.etype == "no_delivery" && op.cause == "infra"
+        if r.state == "closed" || r.state == "accepted_unproven" {
+            if infra_event {
+                // infra no_delivery never adds swing/forced_fail; it still counts 1-12
+                r.state = "open".clone()
+                r.round_kind = "normal".clone()
+                reset_round(mut r)
+            } else if r.had_pass {
+                if r.swing >= 3 {
+                    r.state = "forced_fail".clone()
+                    r.limit = "forced_fail".clone()
+                    return
+                }
+                if r.swing == 2 {
+                    r.swing = 3
+                    r.state = "open".clone()
+                    r.round_kind = "forced".clone()
+                    reset_round(mut r)
+                    r.forced_analysis = false
+                    return
+                }
+                r.swing += 1
+                r.state = "open".clone()
+                r.round_kind = "normal".clone()
+                reset_round(mut r)
+            } else {
+                r.state = "open".clone()
+                r.round_kind = "normal".clone()
+                reset_round(mut r)
+            }
+        }
+        if r.round_kind == "forced" {
+            if !r.forced_analysis {
+                return
+            }
+            r.repair_events += 1
+            charge_writer(mut r, op.clone())
+            if r.repair_events >= 3 {
+                r.state = "forced_fail".clone()
+                r.limit = "forced_fail".clone()
+            }
+            return
+        }
+        r.events += 1
+        charge_writer(mut r, op.clone())
+        if r.events == 3 {
+            r.analysis_due = true
+        } else if r.events == 6 {
+            r.controller_due = 1
+        } else if r.events == 9 {
+            r.controller_due = 2
+        } else if r.events >= 12 {
+            r.events = 12
+            r.limit = "events_12".clone()
+        }
+    } else if op.op == "analysis" {
+        if r.state != "open" || r.limit != "" {
+            return
+        }
+        if r.round_kind == "forced" {
+            if op.accepted {
+                if !r.forced_analysis {
+                    r.forced_analysis = true
+                    r.analysis_attempts = 0
+                }
+            } else {
+                r.analysis_attempts += 1
+                if r.analysis_attempts >= 3 {
+                    r.state = "forced_fail".clone()
+                    r.limit = "forced_fail".clone()
+                }
+            }
+            return
+        }
+        if op.accepted {
+            if r.analyses >= 3 {
+                return
+            }
+            r.analyses += 1
+            r.analysis_attempts = 0
+            r.analysis_due = false
+        } else {
+            r.analysis_attempts += 1
+            if r.analysis_attempts >= 3 {
+                r.limit = "analysis_limit".clone()
+            }
+        }
+    } else if op.op == "controller" {
+        if r.state != "open" || r.limit != "" || r.round_kind == "forced" {
+            return
+        }
+        if op.accepted {
+            if r.controllers >= 2 {
+                return
+            }
+            r.controllers += 1
+            r.controller_attempts = 0
+            if r.controller_due > 0 {
+                r.controller_due -= 1
+            }
+        } else {
+            r.controller_attempts += 1
+            if r.controller_attempts >= 3 {
+                r.limit = "controller_limit".clone()
+            }
+        }
+    } else if op.op == "pass" {
+        if r.state != "open" || r.limit != "" {
+            return
+        }
+        r.state = "closed".clone()
+        r.had_pass = true
+        r.limit = "".clone()
+        r.round_kind = "normal".clone()
+        r.quote = "".clone()
+        r.basis_hash = "".clone()
+        r.accepted_exception = .Null
+        reset_round(mut r)
+    } else if op.op == "accept" {
+        if r.state == "forced_fail" || r.state == "open" || r.state == "closed" {
+            r.state = "accepted_unproven".clone()
+            r.limit = "".clone()
+            r.quote = op.quote.clone()
+            r.basis_hash = op.basis_hash.clone()
+            r.accepted_exception = op.exception.clone()
+            reset_round(mut r)
+        }
+    } else if op.op == "reopen" {
+        reset_round(mut r)
+        r.state = "open".clone()
+        r.round_kind = "normal".clone()
+        r.limit = "".clone()
+        r.quote = "".clone()
+        r.basis_hash = "".clone()
+        r.accepted_exception = .Null
+    } else if op.op == "retry" {
+        reset_round(mut r)
+        r.swing = 0
+        r.had_pass = false
+        r.state = "open".clone()
+        r.round_kind = "normal".clone()
+        r.limit = "".clone()
+        r.quote = "".clone()
+        r.basis_hash = "".clone()
+        r.accepted_exception = .Null
+    }
+}
+
+pub fn replay_row(base: Row) -> Row {
+    let out = blank_row(base.id.clone(), base.kind.clone())
+    out.history = base.history.clone()
+    for i in 0..out.history.len() {
+        let op = out.history[i].clone()
+        apply_op(mut out, op)
+    }
+    out
+}
+
+// JSON conversion for rows kept in state.json
+pub fn row_to_json(r: Row) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", vstr(r.id.clone()))
+    o.push("kind", vstr(r.kind.clone()))
+    o.push("state", vstr(r.state.clone()))
+    o.push("round_kind", vstr(r.round_kind.clone()))
+    o.push("events", vu(r.events))
+    o.push("analyses", vu(r.analyses))
+    o.push("controllers", vu(r.controllers))
+    o.push("analysis_attempts", vu(r.analysis_attempts))
+    o.push("controller_attempts", vu(r.controller_attempts))
+    o.push("repair_events", vu(r.repair_events))
+    o.push("forced_analysis", vb(r.forced_analysis))
+    o.push("swing", vu(r.swing))
+    o.push("had_pass", vb(r.had_pass))
+    o.push("limit", vstr(r.limit.clone()))
+    o.push("analysis_due", vb(r.analysis_due))
+    o.push("controller_due", vu(r.controller_due))
+    o.push("quote", vstr(r.quote.clone()))
+    o.push("basis_hash", vstr(r.basis_hash.clone()))
+    o.push("accepted_exception", r.accepted_exception.clone())
+    let we2 = std.json.object()
+    for k in r.writer_events.keys_view() {
+        let n = r.writer_events.lookup(k.clone()) ?? 0
+        we2.push(k.clone(), vu(n))
+    }
+    o.push("writer_events", we2.finish())
+    let hists: Vec<std.json.Value> = []
+    for h in r.history {
+        let ho = std.json.object()
+        ho.push("op", vstr(h.op.clone()))
+        ho.push("event_id", vstr(h.event_id.clone()))
+        ho.push("etype", vstr(h.etype.clone()))
+        ho.push("cause", vstr(h.cause.clone()))
+        ho.push("writer", vstr(h.writer.clone()))
+        ho.push("accepted", vb(h.accepted))
+        ho.push("quote", vstr(h.quote.clone()))
+        ho.push("basis_hash", vstr(h.basis_hash.clone()))
+        ho.push("exception", h.exception.clone())
+        ho.push("detail", h.detail.clone())
+        hists.push(ho.finish())
+    }
+    o.push("history", vlist(move hists))
+    o.finish()
+}
+
+pub fn row_from_json(v: std.json.Value) -> Row {
+    let r = blank_row(jstr(v.clone(), "id"), jstr(v.clone(), "kind"))
+    r.state = jstr(v.clone(), "state")
+    if r.state.is_empty() {
+        r.state = "open".clone()
+    }
+    r.round_kind = jstr(v.clone(), "round_kind")
+    if r.round_kind.is_empty() {
+        r.round_kind = "normal".clone()
+    }
+    r.events = jnum(v.clone(), "events")
+    r.analyses = jnum(v.clone(), "analyses")
+    r.controllers = jnum(v.clone(), "controllers")
+    r.analysis_attempts = jnum(v.clone(), "analysis_attempts")
+    r.controller_attempts = jnum(v.clone(), "controller_attempts")
+    r.repair_events = jnum(v.clone(), "repair_events")
+    r.forced_analysis = jbool(v.clone(), "forced_analysis")
+    r.swing = jnum(v.clone(), "swing")
+    r.had_pass = jbool(v.clone(), "had_pass")
+    r.limit = jstr(v.clone(), "limit")
+    r.analysis_due = jbool(v.clone(), "analysis_due")
+    r.controller_due = jnum(v.clone(), "controller_due")
+    r.quote = jstr(v.clone(), "quote")
+    r.basis_hash = jstr(v.clone(), "basis_hash")
+    r.accepted_exception = jget(v.clone(), "accepted_exception")
+    let we = jget(v.clone(), "writer_events")
+    if std.json.Value.is_object(we.clone()) {
+        let wkeys = bones_first.contract.object_keys(we.clone()) ?? []
+        for i in 0..wkeys.len() {
+            let key = wkeys[i].clone()
+            let val = jnum(we.clone(), key.clone())
+            r.writer_events.insert(key, val)
+        }
+    }
+    let hists = jarr(v.clone(), "history")
+    for h in hists {
+        let op = empty_hist()
+        op.op = jstr(h.clone(), "op")
+        op.event_id = jstr(h.clone(), "event_id")
+        op.etype = jstr(h.clone(), "etype")
+        op.cause = jstr(h.clone(), "cause")
+        op.writer = jstr(h.clone(), "writer")
+        op.accepted = jbool(h.clone(), "accepted")
+        op.quote = jstr(h.clone(), "quote")
+        op.basis_hash = jstr(h.clone(), "basis_hash")
+        op.exception = jget(h.clone(), "exception")
+        op.detail = jget(h.clone(), "detail")
+        r.history.push(op)
+    }
+    r
+}
+
+pub fn event_allowed(r: Row) -> str {
+    if r.state == "forced_fail" || r.limit == "forced_fail" {
+        return "forced_fail".clone()
+    }
+    if r.limit != "" && r.state != "closed" && r.state != "accepted_unproven" {
+        return r.limit.clone()
+    }
+    if r.state == "closed" || r.state == "accepted_unproven" {
+        if r.had_pass && r.swing >= 3 {
+            return "".clone()
+        }
+        return "".clone()
+    }
+    if r.round_kind == "forced" {
+        if !r.forced_analysis {
+            return "forced_analysis_due".clone()
+        }
+        return "".clone()
+    }
+    if r.events >= 12 {
+        return "events_12".clone()
+    }
+    if r.events >= 9 {
+        if r.analyses < 3 || r.controllers < 2 {
+            if r.controllers < 2 {
+                return "controller2_due".clone()
+            }
+            return "analysis3_due".clone()
+        }
+    } else if r.events >= 6 {
+        if r.controllers < 1 {
+            return "controller1_due".clone()
+        }
+        if r.analyses < 2 {
+            return "analysis2_due".clone()
+        }
+    } else if r.events >= 3 {
+        if r.analyses < 1 {
+            return "analysis1_due".clone()
+        }
+    }
+    "".clone()
+}
+
+pub fn row_event(rowv: std.json.Value, event_id: str, etype: str, cause: str, writer: str) -> std.json.Value {
+    row_event_with_detail(rowv, event_id, etype, cause, writer, vnull())
+}
+
+pub fn row_event_with_detail(rowv: std.json.Value, event_id: str, etype: str, cause: str, writer: str, detail: std.json.Value) -> std.json.Value {
+    if jstr(rowv.clone(), "state") == "replaced" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row ${jstr(rowv.clone(), "id")} is replaced; event rejected"])), ("row", rowv.clone())])
+    }
+    let r = row_from_json(rowv.clone())
+    let why = event_allowed(r.clone())
+    if why != "" && why != "forced_fail" {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["event not allowed: ${why}"])),
+            ("reason", vstr(why.clone())),
+            ("row", rowv.clone()),
+        ])
+    }
+    if etype != "work_failure" && etype != "no_delivery" {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["event type must be work_failure or no_delivery"])),
+            ("row", rowv.clone()),
+        ])
+    }
+    let mut_cause = cause.clone()
+    if etype == "work_failure" {
+        mut_cause = "work".clone()
+    } else if mut_cause != "infra" && mut_cause != "work" && mut_cause != "unknown" {
+        mut_cause = "unknown".clone()
+    }
+    let op = empty_hist()
+    op.op = "event".clone()
+    op.event_id = event_id.clone()
+    op.etype = etype.clone()
+    op.cause = mut_cause.clone()
+    op.detail = detail.clone()
+    // infra no_delivery has writer:null (not charged); work/unknown charges writer
+    op.writer = if etype == "no_delivery" && mut_cause == "infra" { "".clone() } else { writer.clone() }
+    r.history.push(op)
+    let next = replay_row(r)
+    let forced_fail = next.state == "forced_fail" || next.limit == "forced_fail"
+    let limit = next.limit.clone()
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("forced_fail", vb(forced_fail)),
+        ("limit", vstr(limit)),
+        ("charged_writer", vstr(if etype == "no_delivery" && mut_cause == "infra" { "".clone() } else { writer.clone() })),
+    ])
+}
+
+pub fn analysis_allowed(r: Row) -> str {
+    if r.state == "forced_fail" || r.limit == "forced_fail" {
+        return "forced_fail".clone()
+    }
+    if r.limit != "" {
+        return r.limit.clone()
+    }
+    if r.state != "open" {
+        return "row_not_open".clone()
+    }
+    if r.round_kind == "forced" {
+        if r.forced_analysis {
+            return "forced_analysis_done".clone()
+        }
+        return "".clone()
+    }
+    if r.analyses >= 3 {
+        return "analysis_limit_reached".clone()
+    }
+    if r.analyses == 0 {
+        if r.events < 3 {
+            return "analysis1_not_due".clone()
+        }
+    } else if r.analyses == 1 {
+        if r.controllers < 1 || r.events < 6 {
+            return "analysis2_not_due".clone()
+        }
+    } else if r.analyses == 2 {
+        if r.controllers < 2 || r.events < 9 {
+            return "analysis3_not_due".clone()
+        }
+    }
+    "".clone()
+}
+
+pub fn row_analysis(rowv: std.json.Value, accepted: bool) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let why = analysis_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["analysis rejected: ${why}"])), ("reason", vstr(why)), ("row", rowv.clone())])
+    }
+    let op = empty_hist()
+    op.op = "analysis".clone()
+    op.accepted = accepted
+    r.history.push(op)
+    let next = replay_row(r)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("limit", vstr(next.limit.clone())),
+        ("forced_fail", vb(next.state == "forced_fail")),
+    ])
+}
+
+pub fn controller_allowed(r: Row) -> str {
+    if r.state == "forced_fail" || r.limit == "forced_fail" {
+        return "forced_fail".clone()
+    }
+    if r.limit != "" {
+        return r.limit.clone()
+    }
+    if r.state != "open" {
+        return "row_not_open".clone()
+    }
+    if r.round_kind == "normal" {
+        if r.controllers == 0 && r.events < 6 {
+            return "controller1_not_due".clone()
+        }
+        if r.controllers == 1 && r.events < 9 {
+            return "controller2_not_due".clone()
+        }
+        if r.controllers >= 2 {
+            return "controller_limit_reached".clone()
+        }
+    } else {
+        return "forced_round_has_no_controller".clone()
+    }
+    "".clone()
+}
+
+pub fn row_controller(rowv: std.json.Value, accepted: bool) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let why = controller_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["controller rejected: ${why}"])), ("reason", vstr(why)), ("row", rowv.clone())])
+    }
+    let op = empty_hist()
+    op.op = "controller".clone()
+    op.accepted = accepted
+    r.history.push(op)
+    let next = replay_row(r)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("limit", vstr(next.limit.clone())),
+    ])
+}
+
+pub fn row_pass(rowv: std.json.Value) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    if r.state != "open" || r.limit != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["pass requires open row without limit"])), ("row", rowv.clone())])
+    }
+    let op = empty_hist()
+    op.op = "pass".clone()
+    r.history.push(op)
+    let next = replay_row(r)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("state", vstr(next.state.clone())),
+        ("swing", vu(next.swing)),
+    ])
+}
+
+priv fn row_retry_apply(rowv: std.json.Value, quote: str, basis_hash: str, nonce: str) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let op = empty_hist()
+    op.op = "retry".clone()
+    op.quote = quote.clone()
+    op.basis_hash = basis_hash.clone()
+    op.detail = vobj([("decision_nonce", vstr(nonce.clone()))])
+    r.history.push(op)
+    let next = replay_row(r)
+    row_to_json(next.clone())
+}
+
+pub fn row_retry(state: std.json.Value, rid: str, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let rows = jget(state.clone(), "rows")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row not found: ${rid}"])), ("state", state.clone())])
+    }
+    let basis = row_decision_basis(rowv.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "row_retry", "retry", basis.clone(), pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let screenshot = jget(dec.clone(), "state")
+    let next_row = row_retry_apply(rowv.clone(), jstr(dec.clone(), "quote"), basis.clone(), jstr(dec.clone(), "nonce"))
+    let next = jset(screenshot, "rows", jset(rows, rid.clone(), next_row.clone()))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", next_row),
+        ("state", next),
+        ("swing", vu(0)),
+    ])
+}
+
+priv fn row_accept_apply(rowv: std.json.Value, quote: str, basis_hash: str, nonce: str, exception: std.json.Value) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let op = empty_hist()
+    op.op = "accept".clone()
+    op.quote = quote.clone()
+    op.basis_hash = basis_hash.clone()
+    op.exception = exception.clone()
+    op.detail = vobj([("decision_nonce", vstr(nonce.clone()))])
+    r.history.push(op)
+    let next = replay_row(r)
+    row_to_json(next.clone())
+}
+
+pub fn row_accept(state: std.json.Value, rid: str, token: std.json.Value, pubkey_hex: str, exception: std.json.Value) -> std.json.Value {
+    let rows = jget(state.clone(), "rows")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row not found: ${rid}"])), ("state", state.clone())])
+    }
+    let mut_ex = exception.clone()
+    if std.json.Value.is_object(mut_ex.clone()) && jstr(mut_ex.clone(), "basis_hash").is_empty() {
+        // basis_hash is filled after the token basis is computed
+    }
+    let basis = row_accept_decision_basis(rowv.clone(), mut_ex.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "row_accept", "accept", basis.clone(), pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let outer_state = jget(dec.clone(), "state")
+    let quote = jstr(dec.clone(), "quote")
+    if std.json.Value.is_object(mut_ex.clone()) {
+        // the script owns the basis_hash: it is the signed decision basis, not a client claim
+        mut_ex = jset(mut_ex, "basis_hash", vstr(basis.clone()))
+        mut_ex = jset(mut_ex, "quote", vstr(if jstr(mut_ex.clone(), "quote").is_empty() { quote.clone() } else { jstr(mut_ex.clone(), "quote") }))
+    }
+    let next_row = row_accept_apply(rowv.clone(), quote, basis.clone(), jstr(dec.clone(), "nonce"), mut_ex.clone())
+    let next = jset(outer_state, "rows", jset(rows, rid.clone(), next_row.clone()))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", next_row),
+        ("state", next),
+        ("quote", vstr(quote)),
+    ])
+}
+
+pub fn row_reclassify(fromv: std.json.Value, tov: std.json.Value, event_id: str) -> std.json.Value {
+    let from = row_from_json(fromv.clone())
+    let to = row_from_json(tov.clone())
+    let mut_moved: Option<HistOp> = .None
+    let from_hist: Vec<HistOp> = []
+    for i in 0..from.history.len() {
+        let h = from.history[i].clone()
+        if mut_moved is .None && h.op == "event" && h.event_id == event_id {
+            mut_moved = .Some(h)
+        } else {
+            from_hist.push(h)
+        }
+    }
+    match mut_moved {
+        .None => vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["event not found in source row: ${event_id}"])),
+            ("from", fromv.clone()),
+            ("to", tov.clone()),
+        ]),
+        .Some(h) => {
+            let from_base = from.clone()
+            from_base.history = from_hist
+            let from_next = replay_row(from_base)
+            let to_base = to.clone()
+            to_base.history.push(h)
+            let to_next = replay_row(to_base)
+            vobj([
+                ("ok", vb(true)),
+                ("problems", vstrs([])),
+                ("from_row", row_to_json(from_next.clone())),
+                ("to_row", row_to_json(to_next.clone())),
+                ("event_id", vstr(event_id.clone())),
+            ])
+        },
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// State, scope hash, N1 foundation gate
+// ---------------------------------------------------------------------------
+
+pub fn new_state(roles: std.json.Value, contract: std.json.Value, goal: str) -> std.json.Value {
+    let g = if goal.trim().is_empty() { jstr(contract.clone(), "goal") } else { goal.clone() }
+    let st = vobj([
+        ("version", vu(20)),
+        ("goal", vstr(g.clone())),
+        ("roles", roles.clone()),
+        ("contract", contract.clone()),
+        ("contract_locked", vb(false)),
+        ("lock_hash", vstr("")),
+        ("rows", vobj([])),
+        ("ks", vobj([])),
+        ("case_registry", vlist([])),
+        ("finding_seq", vu(0)),
+        ("dispute_replays", vlist([])),
+        ("agents", vobj([])),
+        ("lease_seq", vu(0)),
+        ("assignments", vobj([])),
+        ("coupling_reports", vobj([])),
+        ("verifier_reports", vlist([])),
+        ("n6_reports", vlist([])),
+        ("decisions_used", vobj([])),
+        ("cleanup_evidence", vlist([])),
+        ("unreviewed_acceptance_history", vlist([])),
+        ("strikes", vobj([])),
+        ("blocked", vlist([])),
+        ("reserve_used", vobj([])),
+        ("provider", vobj([("unavailable", vb(false)), ("terminal", vb(false)), ("health_attempts", vu(0)), ("last_health_ms", vu(0)), ("reason", vstr(""))])),
+        ("pause", vobj([("paused", vb(false)), ("pause_cause", vstr("")), ("active_unclosed", vb(false)), ("history", vlist([]))])),
+        ("foundation", vobj([("status", vstr("none"))])),
+        ("scope_entries", vlist([])),
+        ("scope_hash", vstr("")),
+        ("plan", vobj([])),
+        ("unreviewed", vb(false)),
+        ("alone_review", vb(false)),
+        ("unreviewed_source", vnull()),
+        ("alone_reviews", vlist([])),
+        ("user_pub_hex", vstr("")),
+        ("host_pub_hex", vstr("")),
+        ("task_copies", vobj([])),
+        ("coupling_alarm", vb(false)),
+        ("coupling_alarm_record", vnull()),
+        ("alarm_required", vb(false)),
+        ("alarm_seq", vu(0)),
+        ("coupling_alarms", vlist([])),
+        ("n5_checkpoints", vlist([])),
+        ("claims", vlist([])),
+        ("coverage", vlist([])),
+        ("recuts", vlist([])),
+        ("unreviewed_acceptance", vobj([("status", vstr("pending")), ("basis_hash", vstr("")), ("accepted_basis_hash", vstr("")), ("quote", vstr(""))])),
+        ("accepted_exceptions", vlist([])),
+        ("gate", vobj([("status", vstr("")), ("exit", vu(1))])),
+        ("gate_formal_counter", vu(0)),
+        ("stopped", vb(false)),
+        ("phase", vu(1)),
+        ("generation", vu(1)),
+        ("audit_n", vu(0)),
+        ("audit_hash", vstr("0000000000000000")),
+    ])
+    refresh_scope_hash(st)
+}
+
+pub fn is_excluded_scope_entry(e: std.json.Value) -> bool {
+    let kind = jstr(e.clone(), "kind")
+    let lowk = std.text.lower(kind.clone())
+    if lowk == "report" || lowk == "verdict" || lowk == "registry" || lowk == "snapshot" || lowk == "session" || lowk == "lease" {
+        return true
+    }
+    let raw = jstr(e.clone(), "path")
+    if raw.is_empty() && std.json.Value.is_str(e.clone()) {
+        return is_excluded_path(bones_first.contract.as_str(e.clone()) ?? "")
+    }
+    is_excluded_path(raw)
+}
+
+pub fn is_excluded_path(raw: str) -> bool {
+    let p = raw.clone().replace("\\", "/")
+    let low = std.text.lower(p.clone())
+    low == ".bones" || std.text.starts_with(low.clone(), ".bones/")
+        || std.text.contains(low.clone(), "/.bones/")
+        || low == "reports" || std.text.starts_with(low.clone(), "reports/")
+        || low == "verdicts" || std.text.starts_with(low.clone(), "verdicts/")
+        || std.text.ends_with(low.clone(), "report.md") || std.text.ends_with(low.clone(), "report.json")
+        || std.text.ends_with(low.clone(), "-report.md") || std.text.ends_with(low.clone(), "-report.json")
+        || std.text.ends_with(low.clone(), "verdict.md") || std.text.ends_with(low.clone(), "verdict.json")
+}
+
+pub fn canonical_scope_entries(entries: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let pairs: Vec<(str, std.json.Value)> = []
+    for e in entries {
+        if is_excluded_scope_entry(e.clone()) {
+            continue
+        }
+        let path = if std.json.Value.is_str(e.clone()) {
+            bones_first.contract.as_str(e.clone()) ?? ""
+        } else {
+            jstr(e.clone(), "path")
+        }
+        if path.is_empty() {
+            continue
+        }
+        let h = if std.json.Value.is_str(e.clone()) {
+            bones_first.contract.as_str(e.clone()) ?? ""
+        } else {
+            jstr(e.clone(), "hash")
+        }
+        let np = path.replace("\\", "/")
+        pairs.push((np.clone(), vobj([("path", vstr(np.clone())), ("hash", vstr(h))])))
+    }
+    pairs.sort_by { a, b => std.text.cmp(a.0.clone(), b.0.clone()) }
+    let out: Vec<std.json.Value> = []
+    let seen: std.Set<str> = std.Set.new()
+    for p in pairs {
+        if !seen.contains_str(p.0.clone()) {
+            let _ = seen.insert(p.0.clone())
+            out.push(p.1.clone())
+        }
+    }
+    out
+}
+
+pub fn scope_hash_entries(entries: Vec<std.json.Value>) -> str {
+    bones_first.io.digest(vlist(canonical_scope_entries(entries)))
+}
+
+pub fn contract_scope_fingerprint(c: std.json.Value) -> str {
+    if jstr(c.clone(), "effect").is_empty() && jarr(c.clone(), "criteria").len() == 0 {
+        return bones_first.io.digest(c.clone())
+    }
+    let obj = vobj([
+        ("goal", vstr(jstr(c.clone(), "goal"))),
+        ("kind", vstr(jstr(c.clone(), "kind"))),
+        ("effect", vstr(jstr(c.clone(), "effect"))),
+        ("effect_hash", vstr(canonical_effect_hash(c.clone()))),
+        ("rules", vstrs(jstrs(c.clone(), "rules"))),
+        ("criteria", vlist(jarr(c.clone(), "criteria"))),
+        ("proofs", vlist(jarr(c.clone(), "proofs"))),
+        ("prepared", vlist(jarr(c.clone(), "prepared"))),
+        ("in_scope", vstrs(jstrs(c.clone(), "in_scope"))),
+        ("out_of_scope", vstrs(jstrs(c.clone(), "out_of_scope"))),
+    ])
+    bones_first.io.digest(obj)
+}
+
+pub fn compute_scope_hash(state: std.json.Value) -> str {
+    let entries = canonical_scope_entries(jarr(state.clone(), "scope_entries"))
+    let obj = vobj([
+        ("entries", vlist(entries)),
+        ("contract", vstr(contract_scope_fingerprint(jget(state.clone(), "contract")))),
+        ("plan", vstr(bones_first.io.digest(jget(state.clone(), "plan")))),
+    ])
+    bones_first.io.digest(obj)
+}
+
+pub fn refresh_scope_hash(state: std.json.Value) -> std.json.Value {
+    let h = compute_scope_hash(state.clone())
+    jset(state, "scope_hash", vstr(h))
+}
+
+pub fn set_scope_entries(state: std.json.Value, entries: Vec<std.json.Value>) -> std.json.Value {
+    let next = jset(state, "scope_entries", vlist(entries.clone()))
+    refresh_scope_hash(next)
+}
+
+pub fn init_locked_contract(state: std.json.Value, contract: std.json.Value) -> std.json.Value {
+    let lc = lock_contract(contract)
+    if !jbool(lc.clone(), "ok") {
+        return jset(state, "init_error", jget(lc, "problems"))
+    }
+    let next = jset(state, "contract", jget(lc.clone(), "contract"))
+    let next2 = jset(next, "contract_locked", vb(true))
+    let next3 = jset(next2, "lock_hash", vstr(jstr(lc.clone(), "lock_hash")))
+    refresh_scope_hash(next3)
+}
+
+pub fn state_contract_problems(state: std.json.Value) -> Vec<str> {
+    let probs: Vec<str> = []
+    let rp = roles_problems(jget(state.clone(), "roles"))
+    for x in rp {
+        probs.push(x.clone())
+    }
+    if jstr(state.clone(), "goal").trim().len() < 8 && jstr(jget(state.clone(), "contract"), "goal").trim().len() < 8 {
+        probs.push("init needs a real goal")
+    }
+    probs
+}
+
+pub fn foundation_propose(state: std.json.Value, packet: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    if !jbool(state.clone(), "contract_locked") {
+        probs.push("contract must be locked before foundation proposal")
+    }
+    let fcur = jget(state.clone(), "foundation")
+    let stcur = jstr(fcur.clone(), "status")
+    if stcur == "pending" || stcur == "awaiting_user" {
+        probs.push("a foundation proposal is already pending")
+    }
+    if !std.json.Value.is_object(packet.clone()) {
+        probs.push("foundation packet must be a JSON object")
+    }
+    let changes = jget(packet.clone(), "proposed_changes")
+    let replacement = jget(packet.clone(), "proposed_contract")
+    if !std.json.Value.is_object(changes.clone()) && !std.json.Value.is_object(replacement.clone()) {
+        probs.push("foundation needs proposed_changes or proposed_contract")
+    }
+    if jarr(packet.clone(), "alternatives").len() == 0 {
+        probs.push("foundation needs alternatives tried within the fixed goal")
+    }
+    let ev = jget(packet.clone(), "evidence")
+    let ev_hash = jstr(packet.clone(), "evidence_hash")
+    if ev_hash.is_empty() && ev.is_null() && jarr(packet.clone(), "evidence_refs").len() == 0 {
+        probs.push("foundation needs evidence or evidence_hash")
+    }
+    let impact = jget(packet.clone(), "impact_forecast")
+    if impact.is_null() {
+        probs.push("foundation needs impact_forecast")
+    }
+    let rep = jget(packet.clone(), "coupling_report")
+    if rep.is_null() {
+        probs.push("foundation needs coupling_report")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let diff_obj = vobj([
+        ("proposed_changes", changes.clone()),
+        ("proposed_contract", replacement.clone()),
+    ])
+    let diff_fp = bones_first.io.digest(diff_obj)
+    let eh = if !ev_hash.is_empty() {
+        ev_hash
+    } else if !ev.is_null() {
+        bones_first.io.digest(ev)
+    } else {
+        bones_first.io.digest(vobj([("refs", vlist(jarr(packet.clone(), "evidence_refs")))]))
+    }
+    if stcur == "rejected" && jstr(fcur.clone(), "diff_fingerprint") == diff_fp && jstr(fcur.clone(), "evidence_hash") == eh {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["same foundation proposal without new evidence is automatically rejected"])),
+            ("reason", vstr("duplicate_rejected")),
+            ("state", state.clone()),
+        ])
+    }
+    let sh = jstr(state.clone(), "scope_hash")
+    let fhobj = vobj([("diff", vstr(diff_fp.clone())), ("scope", vstr(sh.clone()))])
+    let fid = "F${bones_first.io.digest(fhobj)}"
+    let f = vobj([
+        ("foundation_id", vstr(fid.clone())),
+        ("status", vstr("pending")),
+        ("inactive", vb(true)),
+        ("active", vb(false)),
+        ("diff_fingerprint", vstr(diff_fp.clone())),
+        ("evidence_hash", vstr(eh.clone())),
+        ("scope_hash", vstr(sh.clone())),
+        ("proposed_changes", changes.clone()),
+        ("proposed_contract", replacement.clone()),
+        ("alternatives", vlist(jarr(packet.clone(), "alternatives"))),
+        ("impact_forecast", impact.clone()),
+        ("coupling_report", rep.clone()),
+        ("critic", .Null),
+        ("user_decision", .Null),
+    ])
+    let next = jset(state, "foundation", f)
+    let n2 = jset(next, "scope_hash", vstr(sh))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", n2),
+        ("foundation_id", vstr(fid)),
+        ("evidence_hash", vstr(eh)),
+        ("diff_fingerprint", vstr(diff_fp)),
+    ])
+}
+
+pub fn foundation_critic(state: std.json.Value, review: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    let f = jget(state.clone(), "foundation")
+    if jstr(f.clone(), "status") != "pending" {
+        probs.push("foundation proposal is not pending")
+    }
+    let c_actor = jstr(review.clone(), "actor_id")
+    let c_lease = jstr(review.clone(), "lease_id")
+    let lp = lease_check_evaluator(state.clone(), "critic", c_actor.clone(), c_lease.clone(), "foundation_critic")
+    for p in lp {
+        probs.push(p.clone())
+    }
+    if !std.json.Value.is_bool(jget(review.clone(), "necessary")) {
+        probs.push("necessity critic needs boolean necessary")
+    }
+    if jstr(review.clone(), "evidence_hash").is_empty() && jstr(review.clone(), "reason").trim().is_empty() && jarr(review.clone(), "evidence_refs").len() == 0 {
+        probs.push("necessity critic needs reason/evidence")
+    }
+    if !jstr(review.clone(), "foundation_id").is_empty() && jstr(review.clone(), "foundation_id") != jstr(f.clone(), "foundation_id") {
+        probs.push("foundation_id mismatch")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let necessary = jbool(review.clone(), "necessary")
+    let nf = jset_many(f.clone(), [
+        ("critic", review.clone()),
+        ("status", vstr(if necessary { "awaiting_user" } else { "returned" })),
+        ("inactive", vb(!necessary)),
+    ])
+    let next = lease_mark_used(jset(state, "foundation", nf), jstr(review.clone(), "lease_id"), "foundation_critic")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next),
+        ("decision", vstr(if necessary { "awaiting_user" } else { "returned_no_user" })),
+        ("necessary", vb(necessary)),
+    ])
+}
+
+priv fn jset_mut_effect(c: std.json.Value, eff: str) -> std.json.Value {
+    let out = jset(c.clone(), "effect_hash", vstr(eff.clone()))
+    let crits = jarr(out.clone(), "criteria")
+    let mut_c: Vec<std.json.Value> = []
+    for cr in crits {
+        let one = cr.clone()
+        if jstr(one.clone(), "effect_hash").is_empty() {
+            one = jset(one, "effect_hash", vstr(eff.clone()))
+        }
+        mut_c.push(one)
+    }
+    jset(out, "criteria", vlist(move mut_c))
+}
+
+pub fn foundation_resolve(state: std.json.Value, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    let f = jget(state.clone(), "foundation")
+    let status = jstr(f.clone(), "status")
+    let req_decision = jstr(token.clone(), "decision")
+    if status == "approved" || status == "rejected" {
+        let ud = jget(f.clone(), "user_decision")
+        let stored_basis = jstr(ud.clone(), "basis_hash")
+        let ver = verify_decision_token(pubkey_hex.clone(), token.clone(), "foundation", jstr(ud.clone(), "decision"), stored_basis.clone())
+        if jbool(ver.clone(), "ok") {
+            let consumed = consume_user_decision(state.clone(), token.clone(), "foundation", jstr(ud.clone(), "decision"), stored_basis, pubkey_hex)
+            if jbool(consumed.clone(), "ok") {
+                return vobj([
+                    ("ok", vb(true)),
+                    ("problems", vstrs([])),
+                    ("state", jget(consumed.clone(), "state")),
+                    ("idempotent", vb(true)),
+                    ("status", vstr(status.clone())),
+                ])
+            }
+        }
+        probs.push("foundation already resolved as ${status}")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    if status != "awaiting_user" && status != "pending" {
+        probs.push("no pending foundation proposal to resolve (status ${status})")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let crit = jget(f.clone(), "critic")
+    if !jbool(crit.clone(), "necessary") {
+        probs.push("necessity critic has not confirmed necessary=true")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    if req_decision != "approve" && req_decision != "reject" {
+        probs.push("decision must be approve or reject")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let cur_scope = jstr(state.clone(), "scope_hash")
+    let pending_scope = jstr(f.clone(), "scope_hash")
+    if cur_scope != pending_scope {
+        let expired = jset_many(f.clone(), [
+            ("status", vstr("expired")),
+            ("inactive", vb(true)),
+        ])
+        let next = jset(state, "foundation", expired)
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["foundation proposal expired: scope_hash changed; rerun both gates"])),
+            ("reason", vstr("expired")),
+            ("state", next),
+        ])
+    }
+    let basis = foundation_decision_basis(state.clone())
+    let consumed = consume_user_decision(state.clone(), token.clone(), "foundation", req_decision.clone(), basis.clone(), pubkey_hex)
+    if !jbool(consumed.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(consumed.clone(), "problems")), ("state", state.clone())])
+    }
+    let state = jget(consumed.clone(), "state")
+    let quote = jstr(consumed.clone(), "quote")
+    let decision = req_decision.clone()
+    let dh_obj = vobj([
+        ("decision", vstr(decision.clone())),
+        ("quote", vstr(quote.clone())),
+        ("scope_hash", vstr(cur_scope.clone())),
+        ("diff_fingerprint", vstr(jstr(f.clone(), "diff_fingerprint"))),
+        ("basis_hash", vstr(basis.clone())),
+    ])
+    let ud = vobj([
+        ("decision", vstr(decision.clone())),
+        ("quote", vstr(quote.clone())),
+        ("scope_hash", vstr(cur_scope.clone())),
+        ("diff_fingerprint", vstr(jstr(f.clone(), "diff_fingerprint"))),
+        ("basis_hash", vstr(basis.clone())),
+        ("nonce", vstr(jstr(token.clone(), "nonce"))),
+        ("decision_hash", vstr(bones_first.io.digest(dh_obj))),
+    ])
+    if decision == "reject" {
+        let nf = jset_many(f.clone(), [
+            ("status", vstr("rejected")),
+            ("inactive", vb(true)),
+            ("user_decision", ud.clone()),
+        ])
+        return vobj([
+            ("ok", vb(true)),
+            ("problems", vstrs([])),
+            ("state", jset(state, "foundation", nf)),
+            ("status", vstr("rejected")),
+        ])
+    }
+    let mut_contract = jget(state.clone(), "contract")
+    let replacement = jget(f.clone(), "proposed_contract")
+    if std.json.Value.is_object(replacement.clone()) {
+        mut_contract = replacement.clone()
+    }
+    let changes = jget(f.clone(), "proposed_changes")
+    if std.json.Value.is_object(changes.clone()) {
+        match changes {
+            .Object { keys: ks, values: vs } => {
+                for i in 0..ks.len() {
+                    let k = std.buf.get(ks, i).clone()
+                    mut_contract = jset(mut_contract, k, std.buf.get(vs, i).clone())
+                }
+            },
+            _ => {},
+        }
+    }
+    let eff = canonical_effect_hash(mut_contract.clone())
+    mut_contract = jset_mut_effect(mut_contract, eff)
+    let lh = bones_first.io.digest(mut_contract.clone())
+    let mut_state = jset(state.clone(), "contract", mut_contract.clone())
+    mut_state = jset(mut_state, "lock_hash", vstr(lh.clone()))
+    mut_state = jset(mut_state, "contract_locked", vb(true))
+    let new_scope = compute_scope_hash(mut_state.clone())
+    mut_state = jset(mut_state, "scope_hash", vstr(new_scope.clone()))
+    let nf = jset_many(f.clone(), [
+        ("status", vstr("approved")),
+        ("inactive", vb(true)),
+        ("user_decision", ud.clone()),
+        ("new_scope_hash", vstr(new_scope.clone())),
+    ])
+    let next = jset(mut_state, "foundation", nf)
+    let next2 = jset(next, "post_foundation", vobj([
+        ("scope_hash", vstr(new_scope.clone())),
+        ("coupling_required", vb(true)),
+        ("coupling_done", vb(false)),
+        ("impact_critics_required", vb(true)),
+        ("impact_done", vb(false)),
+        ("deterministic_invalidations", vstrs(jrow_ids(next.clone()))),
+    ]))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next2),
+        ("status", vstr("approved")),
+        ("new_scope_hash", vstr(new_scope)),
+        ("lock_hash", vstr(lh)),
+    ])
+}
+
+pub fn jrow_ids(state: std.json.Value) -> Vec<str> {
+    bones_first.contract.object_keys(jget(state.clone(), "rows")) ?? []
+}
+
+// ---------------------------------------------------------------------------
+// Coupling report / K registry / structural components
+// ---------------------------------------------------------------------------
+
+pub fn valid_dep_type(t: str) -> bool {
+    t == "file" || t == "interface" || t == "data" || t == "decision" || t == "test" || t == "order" || t == "shared_prepared" || t == "other"
+}
+
+pub fn valid_severity(s: str) -> bool {
+    s == "blocking" || s == "major" || s == "minor"
+}
+
+pub fn valid_impact_action(a: str) -> bool {
+    a == "reopen" || a == "task_again" || a == "recheck" || a == "add_test" || a == "replan"
+}
+
+priv fn edge_token(e: std.json.Value) -> str {
+    let f = jstr(e.clone(), "from")
+    let t = jstr(e.clone(), "to")
+    let k = jstr(e.clone(), "type")
+    "${f}|${t}|${k}"
+}
+
+pub fn core_of_components(sc: std.json.Value) -> std.json.Value {
+    let ifaces: Vec<str> = []
+    for x in jstrs(sc.clone(), "interfaces") {
+        let s = x.trim()
+        if !s.is_empty() {
+            ifaces.push(s)
+        }
+    }
+    let criteria: Vec<str> = []
+    for x in jstrs(sc.clone(), "criteria") {
+        let s = x.trim()
+        if !s.is_empty() {
+            criteria.push(s)
+        }
+    }
+    let edges: Vec<str> = []
+    for e in jarr(sc.clone(), "dependency_edges") {
+        if std.json.Value.is_object(e.clone()) {
+            if !jstr(e.clone(), "from").is_empty() && !jstr(e.clone(), "to").is_empty() {
+                edges.push(edge_token(e))
+            }
+        } else if std.json.Value.is_str(e.clone()) {
+            edges.push(bones_first.contract.as_str(e.clone()) ?? "")
+        }
+    }
+    vobj([
+        ("interfaces", vstrs(sort_dedupe(ifaces))),
+        ("dependency_edges", vstrs(sort_dedupe(edges))),
+        ("criteria", vstrs(sort_dedupe(criteria))),
+    ])
+}
+
+pub fn core_is_empty(core: std.json.Value) -> bool {
+    jstrs(core.clone(), "interfaces").len() == 0
+        && jstrs(core.clone(), "dependency_edges").len() == 0
+        && jstrs(core.clone(), "criteria").len() == 0
+}
+
+pub fn core_union(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    let mut_i: Vec<str> = []
+    for x in jstrs(a.clone(), "interfaces") {
+        mut_i.push(x.clone())
+    }
+    for x in jstrs(b.clone(), "interfaces") {
+        mut_i.push(x.clone())
+    }
+    let mut_e: Vec<str> = []
+    for x in jstrs(a.clone(), "dependency_edges") {
+        mut_e.push(x.clone())
+    }
+    for x in jstrs(b.clone(), "dependency_edges") {
+        mut_e.push(x.clone())
+    }
+    let mut_c: Vec<str> = []
+    for x in jstrs(a.clone(), "criteria") {
+        mut_c.push(x.clone())
+    }
+    for x in jstrs(b.clone(), "criteria") {
+        mut_c.push(x.clone())
+    }
+    vobj([
+        ("interfaces", vstrs(sort_dedupe(mut_i))),
+        ("dependency_edges", vstrs(sort_dedupe(mut_e))),
+        ("criteria", vstrs(sort_dedupe(mut_c))),
+    ])
+}
+
+pub fn core_intersection_count(a: std.json.Value, b: std.json.Value) -> u64 {
+    let mut_n: u64 = 0
+    let sa: std.Set<str> = std.Set.new()
+    for x in jstrs(a.clone(), "interfaces") {
+        let _ = sa.insert(x.clone())
+    }
+    for x in jstrs(b.clone(), "interfaces") {
+        if sa.contains_str(x.clone()) {
+            mut_n += 1
+        }
+    }
+    let se: std.Set<str> = std.Set.new()
+    for x in jstrs(a.clone(), "dependency_edges") {
+        let _ = se.insert(x.clone())
+    }
+    for x in jstrs(b.clone(), "dependency_edges") {
+        if se.contains_str(x.clone()) {
+            mut_n += 1
+        }
+    }
+    let sc: std.Set<str> = std.Set.new()
+    for x in jstrs(a.clone(), "criteria") {
+        let _ = sc.insert(x.clone())
+    }
+    for x in jstrs(b.clone(), "criteria") {
+        if sc.contains_str(x.clone()) {
+            mut_n += 1
+        }
+    }
+    mut_n
+}
+
+pub fn case_key_from_core(core: std.json.Value) -> str {
+    if core_is_empty(core.clone()) {
+        return "".clone()
+    }
+    bones_first.io.digest(core)
+}
+
+pub fn case_key_of_finding(finding: std.json.Value) -> str {
+    let sc = jget(finding, "structural_components")
+    let core = core_of_components(sc)
+    case_key_from_core(core)
+}
+
+priv fn join_reasons(xs: Vec<str>) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+priv fn report_work_signals(report: std.json.Value) -> Vec<str> {
+    let rs: Vec<str> = []
+    if !jstr(report.clone(), "diff").is_empty() {
+        rs.push("diff present".clone())
+    }
+    for k in ["new_tasks", "new_criteria", "new_proofs", "invalidates", "revalidates"] {
+        if jarr(report.clone(), k).len() > 0 {
+            rs.push(k.clone())
+        }
+    }
+    for o in jarr(report.clone(), "options_within_goal") {
+        if jarr(o.clone(), "required_changes").len() > 0 {
+            rs.push("required_changes present".clone())
+        }
+    }
+    let imp = jget(report.clone(), "impact_forecast")
+    if jarr(imp.clone(), "actions").len() > 0 || jarr(imp.clone(), "items").len() > 0 {
+        rs.push("impact_forecast requires work".clone())
+    }
+    rs
+}
+
+pub fn validate_coupling_report(report: std.json.Value, expected_scope_hash: str) -> Vec<str> {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(report.clone()) {
+        probs.push("coupling report must be a JSON object")
+        return probs
+    }
+    for key in ["scope_hash", "covered_scopes", "dependencies", "findings", "options_within_goal", "goal_change_required", "impact_forecast", "recommended_option", "open_questions"] {
+        if !jhas(report.clone(), key) {
+            probs.push("coupling report missing field: ${key}")
+        }
+    }
+    let sh = jstr(report.clone(), "scope_hash")
+    if sh.is_empty() {
+        probs.push("coupling report scope_hash is empty")
+    } else if !expected_scope_hash.is_empty() && sh != expected_scope_hash {
+        probs.push("coupling report scope_hash is stale")
+    }
+    if !std.json.Value.is_array(jget(report.clone(), "covered_scopes")) {
+        probs.push("covered_scopes must be a list")
+    }
+    for d in jarr(report.clone(), "dependencies") {
+        if !std.json.Value.is_object(d.clone()) {
+            probs.push("dependency must be an object")
+            continue
+        }
+        if jstr(d.clone(), "from").is_empty() || jstr(d.clone(), "to").is_empty() {
+            probs.push("dependency needs from and to")
+        }
+        if !valid_dep_type(jstr(d.clone(), "type")) {
+            probs.push("dependency type invalid")
+        }
+        if jstr(d.clone(), "evidence").is_empty() {
+            probs.push("dependency needs evidence")
+        }
+    }
+    let work_signals = report_work_signals(report.clone())
+    for o in jarr(report.clone(), "options_within_goal") {
+        if !std.json.Value.is_object(o.clone()) {
+            probs.push("option must be an object")
+            continue
+        }
+        if jstr(o.clone(), "summary").is_empty() {
+            probs.push("option needs summary")
+        }
+        if jstr(o.clone(), "evidence").is_empty() && jarr(o.clone(), "evidence").len() == 0 && !std.json.Value.is_array(jget(o.clone(), "evidence")) {
+            probs.push("option needs evidence")
+        }
+    }
+    let findings = jarr(report.clone(), "findings")
+    for f in findings {
+        if !std.json.Value.is_object(f.clone()) {
+            probs.push("finding must be an object")
+            continue
+        }
+        let sc = jget(f.clone(), "structural_components")
+        if !std.json.Value.is_object(sc.clone()) {
+            probs.push("finding needs structural_components object")
+            continue
+        }
+        if !std.json.Value.is_bool(jget(f.clone(), "requires_work")) {
+            probs.push("finding needs boolean requires_work")
+        }
+        if !valid_severity(jstr(f.clone(), "severity")) {
+            probs.push("finding severity invalid")
+        }
+        if jstr(f.clone(), "claim").trim().is_empty() {
+            probs.push("finding needs claim")
+        }
+        if jget(f.clone(), "evidence").is_null() {
+            probs.push("finding needs evidence")
+        }
+        if !std.json.Value.is_array(jget(sc.clone(), "modules")) || !std.json.Value.is_array(jget(sc.clone(), "rows"))
+            || !std.json.Value.is_array(jget(sc.clone(), "files")) || !std.json.Value.is_array(jget(sc.clone(), "interfaces"))
+            || !std.json.Value.is_array(jget(sc.clone(), "criteria")) || !std.json.Value.is_array(jget(sc.clone(), "dependency_edges")) {
+            probs.push("structural_components must contain modules, rows, criteria, files, interfaces, dependency_edges arrays")
+        }
+        for e in jarr(sc.clone(), "dependency_edges") {
+            if !std.json.Value.is_object(e.clone()) {
+                probs.push("dependency_edges entry must be an object")
+            } else if jstr(e.clone(), "from").is_empty() || jstr(e.clone(), "to").is_empty() || !valid_dep_type(jstr(e.clone(), "type")) {
+                probs.push("dependency_edges entry has bad from/to/type")
+            }
+        }
+        let core = core_of_components(sc)
+        if core_is_empty(core.clone()) {
+            probs.push("finding structural_components core (interfaces U dependency_edges U criteria) is empty")
+        }
+        if !jbool(f.clone(), "requires_work") && work_signals.len() > 0 {
+            probs.push("requires_work=false (evidence_only) contradicts report work signals: ${join_reasons(work_signals.clone())}")
+        }
+    }
+    let gcr = jget(report.clone(), "goal_change_required")
+    if !std.json.Value.is_object(gcr.clone()) {
+        probs.push("goal_change_required must be an object")
+    } else {
+        if !std.json.Value.is_bool(jget(gcr.clone(), "bool")) {
+            probs.push("goal_change_required.bool must be boolean")
+        }
+        if jbool(gcr.clone(), "bool") && jstr(gcr.clone(), "why_if_no_alternative").trim().is_empty() {
+            probs.push("goal_change_required needs why_if_no_alternative")
+        }
+    }
+    let imp = jget(report.clone(), "impact_forecast")
+    if !std.json.Value.is_object(imp.clone()) {
+        probs.push("impact_forecast must be an object")
+    } else {
+        for it in jarr(imp.clone(), "items") {
+            if !valid_impact_action(jstr(it.clone(), "action")) {
+                probs.push("impact item action invalid")
+            }
+            if jstr(it.clone(), "row").is_empty() || jstr(it.clone(), "criterion").is_empty() {
+                probs.push("impact item needs row and criterion")
+            }
+        }
+        for a in jstrs(imp.clone(), "actions") {
+            if !valid_impact_action(a.clone()) {
+                probs.push("impact action invalid: ${a}")
+            }
+        }
+        if jstr(imp.clone(), "evidence").is_empty() && jarr(imp.clone(), "evidence").len() == 0 && !std.json.Value.is_array(jget(imp.clone(), "evidence")) {
+            probs.push("impact_forecast needs evidence")
+        }
+    }
+    if jstr(report.clone(), "recommended_option").trim().is_empty() {
+        probs.push("recommended_option required")
+    }
+    if !jhas(report.clone(), "open_questions") || !std.json.Value.is_array(jget(report.clone(), "open_questions")) {
+        probs.push("open_questions must be a list")
+    }
+    probs
+}
+
+pub fn validate_requires_work_for_finding(report: std.json.Value, finding_idx: u64, diff_nonempty: bool) -> Vec<str> {
+    let probs: Vec<str> = []
+    let findings = jarr(report.clone(), "findings")
+    if finding_idx >= findings.len() {
+        probs.push("finding index out of range")
+        return probs
+    }
+    let f = findings[finding_idx].clone()
+    if jbool(f.clone(), "requires_work") {
+        return probs
+    }
+    if diff_nonempty {
+        probs.push("requires_work=false invalid: product/test/prepared diff exists")
+    }
+    for o in jarr(report.clone(), "options_within_goal") {
+        if jarr(o.clone(), "required_changes").len() > 0 {
+            probs.push("requires_work=false invalid: required_changes nonempty")
+        }
+    }
+    let imp = jget(report.clone(), "impact_forecast")
+    if jarr(imp.clone(), "actions").len() > 0 || jarr(imp.clone(), "items").len() > 0 {
+        probs.push("requires_work=false invalid: impact_forecast requires work/revalidation")
+    }
+    for k in ["new_tasks", "new_criteria", "new_proofs", "invalidates", "revalidates"] {
+        if jarr(report.clone(), k).len() > 0 {
+            probs.push("requires_work=false invalid: ${k} nonempty")
+        }
+    }
+    probs
+}
+
+pub fn find_overlap(state: std.json.Value, finding: std.json.Value, from_ref: str) -> std.json.Value {
+    let core = core_of_components(jget(finding.clone(), "structural_components"))
+    let ck = case_key_from_core(core.clone())
+    let ks = jget(state.clone(), "ks")
+    let kkeys = bones_first.contract.object_keys(ks.clone()) ?? []
+    let mut_best = "".clone()
+    let mut_best_count: u64 = 0
+    let mut_best_hit = false
+    let mut_all: Vec<str> = []
+    for i in 0..kkeys.len() {
+        let kid = kkeys[i].clone()
+        let k = jget(ks.clone(), kid.clone())
+        let kcore = jget(k.clone(), "core")
+        let count = core_intersection_count(core.clone(), kcore.clone())
+        let mut_hit = count > 0 || (!ck.is_empty() && (ck == jstr(k.clone(), "case_key") || jstrs(k.clone(), "aliases").contains(ck.clone())))
+        if !mut_hit && !from_ref.is_empty() {
+            if from_ref == kid || from_ref == jstr(k.clone(), "case_key") || from_ref == jstr(k.clone(), "from") || jstrs(k.clone(), "aliases").contains(from_ref.clone()) {
+                mut_hit = true
+            }
+            for fid in jarr(k.clone(), "findings") {
+                if jstr(fid.clone(), "finding_id") == from_ref {
+                    mut_hit = true
+                }
+            }
+        }
+        if mut_hit {
+            mut_all.push(kid.clone())
+            let better = !mut_best_hit || count > mut_best_count || (count == mut_best_count && std.text.cmp(kid.clone(), mut_best.clone()) == .Less)
+            if better {
+                mut_best = kid.clone()
+                mut_best_count = count
+                mut_best_hit = true
+            }
+        }
+    }
+    vobj([
+        ("overlap", vb(mut_best_hit)),
+        ("K_id", vstr(mut_best.clone())),
+        ("overlap_count", vu(mut_best_count)),
+        ("case_key", vstr(ck.clone())),
+        ("overlapping_K_ids", vstrs(mut_all)),
+    ])
+}
+
+pub fn validate_distinctness(c: std.json.Value, expected_overlap_ids: [str]) -> Vec<str> {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(c.clone()) {
+        probs.push("distinctness critic JSON object required for a new K")
+        return probs
+    }
+    if jstr(c.clone(), "actor_id").trim().is_empty() {
+        probs.push("distinctness critic needs actor_id")
+    }
+    if jstr(c.clone(), "lease_id").trim().is_empty() {
+        probs.push("distinctness critic needs lease_id from evaluator registry")
+    }
+    if !std.json.Value.is_bool(jget(c.clone(), "distinct")) {
+        probs.push("distinctness critic needs boolean distinct")
+    } else if !jbool(c.clone(), "distinct") {
+        probs.push("distinctness critic returned distinct=false")
+    }
+    if jstr(c.clone(), "reason").trim().is_empty() {
+        probs.push("distinctness critic needs reason")
+    }
+    if jstr(c.clone(), "evidence").is_empty() && jarr(c.clone(), "evidence").len() == 0 && jarr(c.clone(), "evidence_refs").len() == 0 {
+        probs.push("distinctness critic needs evidence refs")
+    }
+    let overids = jstrs(c.clone(), "overlapping_K_ids")
+    if overids.len() > 0 {
+        probs.push("distinctness critic reports overlapping_K_ids; must map to existing K")
+    }
+    for id in expected_overlap_ids {
+        if id != "" {
+            probs.push("script computed overlapping K: ${id}")
+        }
+    }
+    probs
+}
+
+pub fn register_new_k(state: std.json.Value, kid: str, finding: std.json.Value, from_ref: str, distinctness: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    let d_refs = jarr(distinctness.clone(), "evidence_refs")
+    if d_refs.len() == 0 {
+        probs.push("distinctness critic needs evidence_refs referencing real files".clone())
+    } else {
+        for p in refs_problems(root.clone(), d_refs) {
+            probs.push("distinctness evidence_refs: ${p}".clone())
+        }
+    }
+    let d_arts = jarr(distinctness.clone(), "evidence_artifacts")
+    if d_arts.len() > 0 {
+        for p in check_hash_artifacts(root.clone(), d_arts) {
+            probs.push("distinctness evidence_artifacts: ${p}".clone())
+        }
+    }
+    for hkey in ["evidence_hashes", "hashes"] {
+        let dhv = jget(distinctness.clone(), hkey)
+        if std.json.Value.is_array(dhv.clone()) {
+            for p in check_hash_artifacts(root.clone(), jarr(distinctness.clone(), hkey)) {
+                probs.push("distinctness ${hkey}: ${p}".clone())
+            }
+        } else if std.json.Value.is_object(dhv.clone()) {
+            let hkeys = bones_first.contract.object_keys(dhv.clone()) ?? []
+            let mut_arts: Vec<std.json.Value> = []
+            for i in 0..hkeys.len() {
+                let hk = hkeys[i].clone()
+                mut_arts.push(vobj([("path", vstr(hk.clone())), ("hash", vstr(jstr(dhv.clone(), hk.clone())))]))
+            }
+            for p in check_hash_artifacts(root.clone(), mut_arts) {
+                probs.push("distinctness ${hkey}: ${p}".clone())
+            }
+        }
+    }
+    let f_refs = jarr(finding.clone(), "evidence_refs")
+    if f_refs.len() > 0 {
+        for p in refs_problems(root.clone(), f_refs) {
+            probs.push("finding evidence_refs: ${p}".clone())
+        }
+    }
+    let f_arts = jarr(finding.clone(), "evidence_artifacts")
+    if f_arts.len() > 0 {
+        for p in check_hash_artifacts(root.clone(), f_arts) {
+            probs.push("finding evidence_artifacts: ${p}".clone())
+        }
+    }
+    if kid.trim().is_empty() {
+        probs.push("new K needs K id")
+    }
+    if jhas(jget(state.clone(), "rows"), kid.clone()) || jhas(jget(state.clone(), "ks"), kid.clone()) {
+        probs.push("K id already exists: ${kid}")
+    }
+    if from_ref.trim().is_empty() {
+        probs.push("new K requires from (finding_id/case_key of coupling report)")
+    }
+    let core = core_of_components(jget(finding.clone(), "structural_components"))
+    let ck = case_key_from_core(core.clone())
+    if core_is_empty(core.clone()) || ck.is_empty() {
+        probs.push("new K requires nonempty structural core; finding goes normal diagnosis")
+    }
+    let ov = find_overlap(state.clone(), finding.clone(), from_ref.clone())
+    if jbool(ov.clone(), "overlap") {
+        probs.push("new K rejected: overlaps existing ${jstr(ov.clone(), "K_id")}; reopen existing K instead")
+    }
+    let dids: Vec<str> = []
+    for id in jstrs(ov.clone(), "overlapping_K_ids") {
+        dids.push(id.clone())
+    }
+    let dp = validate_distinctness(distinctness.clone(), dids)
+    for p in dp {
+        probs.push(p.clone())
+    }
+    let d_actor = jstr(distinctness.clone(), "actor_id")
+    let d_lease = jstr(distinctness.clone(), "lease_id")
+    for p in lease_check_evaluator(state.clone(), "critic", d_actor.clone(), d_lease.clone(), "distinctness") {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(probs)),
+            ("state", state.clone()),
+            ("overlap", ov.clone()),
+        ])
+    }
+    let n = jnum(state.clone(), "finding_seq") + 1
+    let s = "FND"
+    s.push_u64(n)
+    let fid = if jstr(finding.clone(), "finding_id").is_empty() || jstr(finding.clone(), "finding_id") == "null" { s } else { jstr(finding.clone(), "finding_id") }
+    let row = blank_row(kid.clone(), "K")
+    let k = vobj([
+        ("K_id", vstr(kid.clone())),
+        ("case_key", vstr(ck.clone())),
+        ("from", vstr(from_ref.clone())),
+        ("core", core.clone()),
+        ("aliases", vstrs([ck.clone()])),
+        ("findings", vlist([finding.clone()])),
+        ("evidence_hash", vstr(bones_first.io.digest(jget(finding.clone(), "evidence")))),
+        ("report_hash", vstr("")),
+        ("distinctness", distinctness.clone()),
+    ])
+    let mut_state = jset(state, "finding_seq", vu(n))
+    let mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), kid.clone(), row_to_json(row)))
+    let mut_state = jset(mut_state, "ks", jset(jget(mut_state.clone(), "ks"), kid.clone(), k))
+    let reg = jarr(mut_state.clone(), "case_registry")
+    reg.push(vobj([("case_key", vstr(ck.clone())), ("finding_id", vstr(fid.clone())), ("K_id", vstr(kid.clone()))]))
+    let mut_state = jset(mut_state, "case_registry", vlist(move reg))
+    mut_state = lease_mark_used(mut_state, d_lease.clone(), "distinctness")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("K_id", vstr(kid.clone())),
+        ("finding_id", vstr(fid)),
+        ("case_key", vstr(ck)),
+    ])
+}
+
+pub fn overlap_apply(state: std.json.Value, kid: str, finding: std.json.Value, requires_work: bool, report: std.json.Value, evidence_hash: str, writer: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    let ks = jget(state.clone(), "ks")
+    let mut_k = jget(ks.clone(), kid.clone())
+    if mut_k.is_null() || !std.json.Value.is_object(mut_k.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["K not found: ${kid}"])), ("state", state.clone())])
+    }
+    let sc = jget(finding.clone(), "structural_components")
+    let core = core_of_components(sc)
+    if core_is_empty(core.clone()) {
+        probs.push("finding has empty structural core; cannot extend K")
+    }
+    if !requires_work {
+        if !std.json.Value.is_object(report.clone()) {
+            probs.push("requires_work=false needs coupling report for validator")
+        } else {
+            if !jstr(report.clone(), "diff").is_empty() {
+                probs.push("requires_work=false invalid: product/test/prepared diff exists")
+            }
+            let sigs = report_work_signals(report.clone())
+            for s in sigs {
+                probs.push("requires_work=false invalid: ${s}")
+            }
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let ck = case_key_from_core(core.clone())
+    let old_core = jget(mut_k.clone(), "core")
+    let merged = core_union(old_core, core.clone())
+    let mut_aliases: Vec<str> = jstrs(mut_k.clone(), "aliases")
+    if !mut_aliases.contains(ck.clone()) {
+        mut_aliases.push(ck.clone())
+    }
+    let mut_findings = jarr(mut_k.clone(), "findings")
+    let f_copy = jset(finding.clone(), "requires_work", vb(requires_work))
+    mut_findings.push(f_copy.clone())
+    let eh = if evidence_hash.is_empty() { bones_first.io.digest(jget(finding.clone(), "evidence")) } else { evidence_hash.clone() }
+    let mut_k2 = jset_many(mut_k.clone(), [
+        ("core", merged.clone()),
+        ("aliases", vstrs(mut_aliases.clone())),
+        ("findings", vlist(move mut_findings)),
+        ("evidence_hash", vstr(eh.clone())),
+    ])
+    let mut_state = jset(state.clone(), "ks", jset(ks.clone(), kid.clone(), mut_k2.clone()))
+    let reg = jarr(mut_state.clone(), "case_registry")
+    let fid = if jstr(finding.clone(), "finding_id").is_empty() || jstr(finding.clone(), "finding_id") == "null" {
+        let n = jnum(mut_state.clone(), "finding_seq") + 1
+        mut_state = jset(mut_state, "finding_seq", vu(n))
+        let s0 = "FND"
+        s0.push_u64(n)
+        s0
+    } else {
+        jstr(finding.clone(), "finding_id")
+    }
+    reg.push(vobj([("case_key", vstr(ck.clone())), ("finding_id", vstr(fid.clone())), ("K_id", vstr(kid.clone()))]))
+    mut_state = jset(mut_state, "case_registry", vlist(move reg))
+    let rowv = jget(jget(mut_state.clone(), "rows"), kid.clone())
+    let mut_rowv = rowv.clone()
+    let mut_outcome = "attached".clone()
+    let mut_limit = "".clone()
+    let row = row_from_json(rowv.clone())
+    if requires_work {
+        if row.state == "closed" || row.state == "accepted_unproven" {
+            let was_accepted_no_pass = row.state == "accepted_unproven" && !row.had_pass
+            let old_swing = row.swing
+            let ev = row_event(rowv.clone(), "overlap:${kid}", "work_failure", "work", writer.clone())
+            if jbool(ev.clone(), "ok") {
+                mut_rowv = jget(ev.clone(), "row")
+                mut_limit = jstr(ev.clone(), "limit")
+                if jbool(ev.clone(), "forced_fail") || jstr(mut_rowv.clone(), "limit") == "forced_fail" {
+                    mut_outcome = "forced_fail".clone()
+                } else {
+                    let row2 = row_from_json(mut_rowv.clone())
+                    if row2.state == "forced_fail" {
+                        mut_outcome = "forced_fail".clone()
+                    } else if row2.round_kind == "forced" && !row2.forced_analysis && row2.events == 0 {
+                        mut_outcome = "reopen_forced_trigger".clone()
+                    } else if was_accepted_no_pass && row2.swing == old_swing {
+                        mut_outcome = "new_round_zero_swing".clone()
+                    } else {
+                        mut_outcome = "reopen_by_table".clone()
+                    }
+                }
+            }
+        } else if row.state == "forced_fail" {
+            mut_outcome = "forced_fail".clone()
+            mut_limit = "forced_fail".clone()
+        } else {
+            mut_outcome = if row.round_kind == "forced" { "attached_forced_round".clone() } else { "attached_current_round".clone() }
+        }
+    } else {
+        mut_outcome = "evidence_only".clone()
+    }
+    mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), kid.clone(), mut_rowv))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("outcome", vstr(mut_outcome)),
+        ("limit", vstr(mut_limit)),
+        ("alias", vstr(ck)),
+        ("evidence_hash", vstr(eh)),
+    ])
+}
+
+
+// ---------------------------------------------------------------------------
+// Agents, leases, strikes, assignment limits, pause/resume, gate
+// ---------------------------------------------------------------------------
+
+pub fn now_ms_stub() -> u64 {
+    0
+}
+
+pub fn lease_active(a: std.json.Value) -> bool {
+    // A lease is open until the host/launcher confirms the process closed.
+    // shutdown-all / revoke / stop never set closed_confirmed themselves.
+    !jbool(a.clone(), "closed_confirmed")
+}
+
+pub fn active_leases(state: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let agents = jget(state.clone(), "agents")
+    if std.json.Value.is_object(agents.clone()) {
+        let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+        for i in 0..keys.len() {
+            let a = jget(agents.clone(), keys[i].clone())
+            if lease_active(a.clone()) {
+                out.push(a)
+            }
+        }
+    }
+    out
+}
+
+pub fn registry_empty(state: std.json.Value) -> bool {
+    active_leases(state.clone()).len() == 0 && !jbool(jget(state.clone(), "pause"), "active_unclosed")
+}
+
+pub fn active_lease_or_copy_on_row(state: std.json.Value, rid: str) -> bool {
+    if rid.trim().is_empty() {
+        return false
+    }
+    for l in active_leases(state.clone()) {
+        if jstr(l.clone(), "row_id") == rid {
+            return true
+        }
+    }
+    let tc = jget(state.clone(), "task_copies")
+    let tkeys = bones_first.contract.object_keys(tc.clone()) ?? []
+    for k in tkeys {
+        let rec = jget(tc.clone(), k.clone())
+        if jstr(rec.clone(), "status") == "active" && jstr(rec.clone(), "row") == rid {
+            return true
+        }
+    }
+    false
+}
+
+pub fn actor_blocked(state: std.json.Value, actor: str) -> bool {
+    if actor.is_empty() {
+        return false
+    }
+    if jstrs(state.clone(), "blocked").contains(actor.clone()) {
+        return true
+    }
+    jnum(jget(state.clone(), "strikes"), actor.clone()) >= 3
+}
+
+pub fn agent_start(state: std.json.Value, role: str, actor: str, manifest: std.json.Value, now_ms: u64) -> std.json.Value {
+    agent_start_full(state, role, actor, manifest, now_ms, "", "")
+}
+
+pub fn agent_start_assign(state: std.json.Value, role: str, actor: str, manifest: std.json.Value, now_ms: u64, assignment_arg: str) -> std.json.Value {
+    agent_start_full(state, role, actor, manifest, now_ms, assignment_arg, "")
+}
+
+pub fn agent_start_full(state: std.json.Value, role: str, actor: str, manifest: std.json.Value, now_ms: u64, assignment_arg: str, row_arg: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    let mp = manifest_problems(role.clone(), manifest.clone(), jget(state.clone(), "roles"))
+    for p in mp {
+        probs.push(p.clone())
+    }
+    if actor_blocked(state.clone(), actor.clone()) {
+        probs.push("actor ${actor} is blocked after 3 strikes; use reserve or user decision")
+    }
+    if jbool(jget(state.clone(), "provider"), "unavailable") {
+        probs.push("provider unavailable; provider health --healthy true is required before starting new agents")
+    }
+    if jbool(jget(state.clone(), "pause"), "paused") {
+        let pcause = jstr(jget(state.clone(), "pause"), "pause_cause")
+        probs.push("run is paused (${pcause}); resolve pause before starting new agents")
+    }
+    if actor.trim().is_empty() {
+        probs.push("actor_id required")
+    }
+    let author = jstr(manifest.clone(), "author_id")
+    if is_evaluator_role(role.clone()) && author == actor && !actor.is_empty() {
+        let allow = jbool(jget(state.clone(), "contract"), "allow_self_review")
+        if !allow {
+            probs.push("self-review forbidden: evaluator actor equals author")
+        }
+    }
+    let seq = jnum(state.clone(), "lease_seq") + 1
+    let explicit_aid = if !assignment_arg.is_empty() { assignment_arg.clone() } else { jstr(manifest.clone(), "assignment_id") }
+    let mut_aid = explicit_aid.clone()
+    let mut_auto_create = false
+    if explicit_aid.is_empty() && is_evaluator_role(role.clone()) {
+        mut_aid = "AUTO-${actor}".clone()
+        let a_auto = jget(jget(state.clone(), "assignments"), mut_aid.clone())
+        if a_auto.is_null() || !std.json.Value.is_object(a_auto.clone()) {
+            let blocked_limit = assignment_limit_for_actor(state.clone(), actor.clone())
+            if !blocked_limit.is_empty() {
+                probs.push("actor has ${blocked_limit}; use retry_assignment token or reconfigure")
+            } else {
+                mut_auto_create = true
+            }
+        } else {
+            let ast_auto = jstr(a_auto.clone(), "status")
+            if ast_auto != "active" {
+                probs.push("assignment ${mut_aid} status is ${ast_auto}; retry_assignment/reconfigure required")
+            }
+        }
+    }
+    if !explicit_aid.is_empty() {
+        let a = jget(jget(state.clone(), "assignments"), explicit_aid.clone())
+        if a.is_null() || !std.json.Value.is_object(a.clone()) {
+            probs.push("assignment not found: ${explicit_aid}")
+        } else {
+            let a_actor = jstr(a.clone(), "actor_id")
+            if a_actor != actor {
+                probs.push("assignment ${explicit_aid} actor mismatch: expected ${a_actor}, got ${actor}")
+            }
+            let ast = jstr(a.clone(), "status")
+            if ast != "active" {
+                probs.push("assignment ${explicit_aid} status is ${ast}; retry_assignment/reconfigure required")
+            }
+        }
+    }
+    let row_ref = if !row_arg.trim().is_empty() { row_arg.trim().clone() } else if jstr(manifest.clone(), "row_id").is_empty() { jstr(manifest.clone(), "row") } else { jstr(manifest.clone(), "row_id") }
+    if role == "worker" {
+        if row_ref.trim().is_empty() {
+            probs.push("worker agent start requires non-empty row_id in manifest or --row R")
+        } else {
+            let rv = jget(jget(state.clone(), "rows"), row_ref.clone())
+            if rv.is_null() || !std.json.Value.is_object(rv.clone()) {
+                probs.push("worker row not found: ${row_ref}")
+            } else {
+                let rstate = jstr(rv.clone(), "state")
+                if rstate != "open" {
+                    probs.push("worker agent start requires row state open: ${row_ref} (state=${rstate})")
+                }
+            }
+        }
+    }
+    // no duplicate active lease for the same actor
+    let agents = jget(state.clone(), "agents")
+    if std.json.Value.is_object(agents.clone()) {
+        let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+        for i in 0..keys.len() {
+            let a = jget(agents.clone(), keys[i].clone())
+            if jstr(a.clone(), "actor_id") == actor && lease_active(a.clone()) {
+                probs.push("actor ${actor} already has an active lease")
+            }
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let lease_id = "L${seq}"
+    let session_id = "S${seq}"
+    let mut_neutral = !is_evaluator_role(role.clone()) || author != actor
+    let aid = mut_aid.clone()
+    let rec = vobj([
+        ("lease_id", vstr(lease_id.clone())),
+        ("session_id", vstr(session_id.clone())),
+        ("actor_id", vstr(actor.clone())),
+        ("role", vstr(role.clone())),
+        ("state", vstr("active")),
+        ("prompt_hash", vstr(bones_first.io.digest(manifest.clone()))),
+        ("prompt_manifest", manifest.clone()),
+        ("neutral", vb(mut_neutral)),
+        ("fresh_from_registry", vb(true)),
+        ("used_for", vlist([])),
+        ("copy", vstr(jstr(manifest.clone(), "copy"))),
+        ("assignment_id", vstr(aid.clone())),
+        ("row_id", vstr(row_ref.clone())),
+        ("valid_report", vb(false)),
+        ("delivered", vb(false)),
+        ("eval_no_delivery_charged", vb(false)),
+        ("close_event_charged", vb(false)),
+        ("close_cause", vstr(jstr(manifest.clone(), "close_cause"))),
+        ("infra_evidence", jget(manifest.clone(), "infra_evidence")),
+        ("turn_timeout_ms", vu(jnum(manifest.clone(), "turn_timeout_ms"))),
+        ("operation_timeout_ms", vu(jnum(manifest.clone(), "operation_timeout_ms"))),
+        ("started_ms", vu(now_ms)),
+        ("last_heartbeat_ms", vu(now_ms)),
+        ("closed_confirmed", vb(false)),
+        ("active_unclosed", vb(false)),
+        ("shutdown_requested", vb(false)),
+    ])
+    let mut_state = jset(state.clone(), "lease_seq", vu(seq))
+    if mut_auto_create {
+        let arec = vobj([
+            ("assignment_id", vstr(aid.clone())),
+            ("actor_id", vstr(actor.clone())),
+            ("eval_no_delivery", vu(0)),
+            ("delegation_reject", vu(0)),
+            ("status", vstr("active")),
+            ("retry_count", vu(0)),
+            ("cause_labels", vlist([])),
+            ("auto", vb(true)),
+        ])
+        mut_state = jset(mut_state, "assignments", jset(jget(mut_state.clone(), "assignments"), aid.clone(), arec))
+    }
+    mut_state = jset(mut_state, "agents", jset(agents.clone(), lease_id.clone(), rec))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("lease_id", vstr(lease_id.clone())),
+        ("session_id", vstr(session_id)),
+        ("assignment_id", vstr(aid)),
+        ("row_id", vstr(row_ref)),
+    ])
+}
+
+pub fn agent_heartbeat(state: std.json.Value, lease_id: str, now_ms: u64) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let a = jget(agents.clone(), lease_id.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["lease not found: ${lease_id}"])), ("state", state.clone())])
+    }
+    let st = jstr(a.clone(), "state")
+    if st == "closed" || st == "revoked" || st == "revoke_pending" || st == "closing" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["lease ${lease_id} is ${st}"])), ("state", state.clone())])
+    }
+    let na = jset_many(a.clone(), [
+        ("last_heartbeat_ms", vu(now_ms)),
+        ("heartbeat_count", vu(jnum(a.clone(), "heartbeat_count") + 1)),
+    ])
+    let next = jset(state.clone(), "agents", jset(agents, lease_id.clone(), na))
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", next), ("lease_id", vstr(lease_id.clone()))])
+}
+
+pub fn agent_sweep_ttl(state: std.json.Value, now_ms: u64, ttl_ms: u64) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let mut_state = state.clone()
+    let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+    let mut_stale: Vec<str> = []
+    for i in 0..keys.len() {
+        let lid = keys[i].clone()
+        let a = jget(agents.clone(), lid.clone())
+        if jstr(a.clone(), "state") == "active" && ttl_ms > 0 {
+            let last = jnum(a.clone(), "last_heartbeat_ms")
+            if now_ms > last && now_ms - last > ttl_ms {
+                let na = jset_many(a.clone(), [
+                    ("state", vstr("stale")),
+                    ("active_unclosed", vb(true)),
+                ])
+                mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), na))
+                mut_stale.push(lid)
+            }
+        }
+    }
+    let mut_pause = jget(mut_state.clone(), "pause")
+    if mut_stale.len() > 0 {
+        mut_state = jset(mut_state, "pause", jset(mut_pause, "active_unclosed", vb(true)))
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("stale", vstrs(mut_stale)),
+    ])
+}
+
+pub fn mark_assignment_leases_charged(state: std.json.Value, aid: str, actor: str) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    if !std.json.Value.is_object(agents.clone()) {
+        return state.clone()
+    }
+    let mut_state = state.clone()
+    let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+    for i in 0..keys.len() {
+        let lid = keys[i].clone()
+        let l = jget(agents.clone(), lid.clone())
+        if !std.json.Value.is_object(l.clone()) {
+            continue
+        }
+        let l_aid = jstr(l.clone(), "assignment_id")
+        let l_actor = jstr(l.clone(), "actor_id")
+        let matches = if !aid.is_empty() {
+            l_aid == aid && (actor.is_empty() || l_actor == actor)
+        } else {
+            !actor.is_empty() && l_actor == actor && is_evaluator_role(jstr(l.clone(), "role"))
+        }
+        if matches {
+            let nl = jset(l, "eval_no_delivery_charged", vb(true))
+            mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), nl))
+        }
+    }
+    mut_state
+}
+
+pub fn has_infra_evidence(v: std.json.Value) -> bool {
+    if v.is_null() {
+        return false
+    }
+    if std.json.Value.is_bool(v) {
+        return bones_first.contract.as_bool(v) ?? false
+    }
+    if std.json.Value.is_str(v) {
+        return !(bones_first.contract.as_str(v) ?? "").trim().is_empty()
+    }
+    if std.json.Value.is_array(v) {
+        let items = bones_first.contract.list_items(v) ?? []
+        return items.len() > 0
+    }
+    if std.json.Value.is_object(v) {
+        let keys = bones_first.contract.object_keys(v) ?? []
+        return keys.len() > 0
+    }
+    true
+}
+
+pub fn agent_confirm_close(state: std.json.Value, lease_id: str, token: std.json.Value, host_pub_hex: str) -> std.json.Value {
+    agent_confirm_close_core(state, lease_id, token, host_pub_hex, false)
+}
+
+pub fn agent_confirm_close_root(state: std.json.Value, lease_id: str, token: std.json.Value, host_pub_hex: str, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let mut_infra_ok = false
+    if std.json.Value.is_object(token.clone()) {
+        let cause = jstr(token.clone(), "cause")
+        let ep = jstr(token.clone(), "evidence_path").trim().replace("\\", "/")
+        let eh = jstr(token.clone(), "evidence_hash").trim()
+        if cause == "infra" && !ep.is_empty() && !eh.is_empty() && !path_contains_dotdot(ep.clone()) && !ep.starts_with("/") && !std.text.contains(ep.clone(), ":") {
+            let full = std.path.join_in(std.path.host_flavor(), root.clone(), ep.clone())
+            match try bones_first.io.file_hash(full) {
+                .Ok(actual) => if actual == eh {
+                    mut_infra_ok = true
+                },
+                .Err(_) => {},
+            }
+        }
+    }
+    agent_confirm_close_core(state, lease_id, token, host_pub_hex, mut_infra_ok)
+}
+
+priv fn agent_confirm_close_core(state: std.json.Value, lease_id: str, token: std.json.Value, host_pub_hex: str, infra_ok: bool) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let a = jget(agents.clone(), lease_id.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["lease not found: ${lease_id}"])), ("state", state.clone())])
+    }
+    if jbool(a.clone(), "closed_confirmed") {
+        return vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", state.clone()), ("confirmed", vb(true)), ("idempotent", vb(true))])
+    }
+    let basis = host_lease_basis(state.clone(), lease_id.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "host_close", "confirmed", basis.clone(), host_pub_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let signed_cause = jstr(dec.clone(), "cause")
+    let cause_eff = if signed_cause == "infra" {
+        if infra_ok { "infra".clone() } else { "work".clone() }
+    } else if signed_cause == "work" { "work".clone() } else { "unknown".clone() }
+    let mut_state = jget(dec.clone(), "state")
+    let na = jset_many(a.clone(), [
+        ("state", vstr("closed")),
+        ("closed_confirmed", vb(true)),
+        ("active_unclosed", vb(false)),
+        ("closed_quote", vstr(jstr(dec.clone(), "quote"))),
+        ("closed_nonce", vstr(jstr(dec.clone(), "nonce"))),
+        ("closed_cause", vstr(cause_eff.clone())),
+    ])
+    mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lease_id.clone(), na))
+    let role = jstr(a.clone(), "role")
+    let aid = jstr(a.clone(), "assignment_id")
+    // Host-confirmed close of an evaluator lease without a valid report creates one automatic eval_no_delivery.
+    if is_evaluator_role(role.clone()) && !aid.is_empty() && !jbool(a.clone(), "valid_report") && !jbool(a.clone(), "eval_no_delivery_charged") {
+        if jhas(jget(mut_state.clone(), "assignments"), aid.clone()) {
+            let ev = assignment_event(mut_state.clone(), aid.clone(), "eval_no_delivery", cause_eff.clone())
+            if jbool(ev.clone(), "ok") {
+                mut_state = jget(ev.clone(), "state")
+            }
+            let cur = jget(jget(mut_state.clone(), "agents"), lease_id.clone())
+            if !cur.is_null() && std.json.Value.is_object(cur.clone()) {
+                let marked = jset(cur, "eval_no_delivery_charged", vb(true))
+                mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lease_id.clone(), marked))
+            }
+        }
+    }
+    // Host-confirmed close of a worker lease bound to a row without delivered work creates one automatic no_delivery.
+    if role == "worker" {
+        let rid = jstr(a.clone(), "row_id")
+        if !rid.is_empty() && !jbool(a.clone(), "delivered") && !jbool(a.clone(), "close_event_charged") {
+            if jhas(jget(mut_state.clone(), "rows"), rid.clone()) {
+                let variant = cause_eff.clone()
+                let rowv = jget(jget(mut_state.clone(), "rows"), rid.clone())
+                let ev = row_event(rowv, "ND-${lease_id}", "no_delivery", variant.clone(), jstr(a.clone(), "actor_id"))
+                if jbool(ev.clone(), "ok") {
+                    mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), rid.clone(), jget(ev.clone(), "row")))
+                    let cur = jget(jget(mut_state.clone(), "agents"), lease_id.clone())
+                    if !cur.is_null() && std.json.Value.is_object(cur.clone()) {
+                        let marked = jset(cur, "close_event_charged", vb(true))
+                        mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lease_id.clone(), marked))
+                    }
+                }
+            }
+        }
+    }
+    if active_leases(mut_state.clone()).len() == 0 {
+        let p = jget(mut_state.clone(), "pause")
+        mut_state = jset(mut_state, "pause", jset(p, "active_unclosed", vb(false)))
+    }
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state), ("confirmed", vb(true)), ("quote", vstr(jstr(dec.clone(), "quote"))), ("cause", vstr(cause_eff)), ("signed_cause", vstr(signed_cause))])
+}
+
+pub fn agent_finish(state: std.json.Value, lease_id: str, token: std.json.Value, host_pub_hex: str) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let a = jget(agents.clone(), lease_id.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["lease not found: ${lease_id}"])), ("state", state.clone())])
+    }
+    if std.json.Value.is_object(token.clone()) {
+        return agent_confirm_close(state, lease_id, token, host_pub_hex)
+    }
+    let na = jset_many(a.clone(), [
+        ("state", vstr("closing")),
+        ("closed_confirmed", vb(false)),
+        ("active_unclosed", vb(true)),
+        ("shutdown_requested", vb(true)),
+    ])
+    let mut_state = jset(state.clone(), "agents", jset(agents, lease_id.clone(), na))
+    let p = jget(mut_state.clone(), "pause")
+    mut_state = jset(mut_state, "pause", jset(p, "active_unclosed", vb(true)))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("confirmed", vb(false)),
+        ("note", vstr("shutdown initiated; host close confirmation token required")),
+    ])
+}
+
+pub fn agent_finish_root(state: std.json.Value, lease_id: str, token: std.json.Value, host_pub_hex: str, root: str) -> std.json.Value needs { std.sys.Fs } {
+    if std.json.Value.is_object(token.clone()) {
+        return agent_confirm_close_root(state, lease_id, token, host_pub_hex, root)
+    }
+    agent_finish(state, lease_id, token, host_pub_hex)
+}
+
+pub fn agent_revoke(state: std.json.Value, lease_id: str) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let a = jget(agents.clone(), lease_id.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["lease not found: ${lease_id}"])), ("state", state.clone())])
+    }
+    let na = jset_many(a.clone(), [
+        ("state", vstr("revoke_pending")),
+        ("closed_confirmed", vb(false)),
+        ("active_unclosed", vb(true)),
+    ])
+    let mut_state = jset(state.clone(), "agents", jset(agents, lease_id.clone(), na))
+    let p = jget(mut_state.clone(), "pause")
+    mut_state = jset(mut_state, "pause", jset(p, "active_unclosed", vb(true)))
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state), ("confirmed", vb(false)), ("note", vstr("revocation pending host confirmation"))])
+}
+
+pub fn agent_shutdown_all(state: std.json.Value) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let mut_state = state.clone()
+    let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+    let mut_n: u64 = 0
+    for i in 0..keys.len() {
+        let lid = keys[i].clone()
+        let a = jget(agents.clone(), lid.clone())
+        if lease_active(a.clone()) {
+            let na = jset_many(a.clone(), [
+                ("state", vstr("closing")),
+                ("closed_confirmed", vb(false)),
+                ("active_unclosed", vb(true)),
+                ("shutdown_requested", vb(true)),
+            ])
+            mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), na))
+            mut_n += 1
+        }
+    }
+    if mut_n > 0 {
+        let p = jget(mut_state.clone(), "pause")
+        mut_state = jset(mut_state, "pause", jset(p, "active_unclosed", vb(true)))
+    }
+    let reg_empty = registry_empty(mut_state.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("closed", vu(0)),
+        ("shutdown_requested", vu(mut_n)),
+        ("registry_empty", vb(reg_empty)),
+        ("note", vstr("shutdown initiated only; each lease needs host close confirmation")),
+    ])
+}
+
+pub fn mark_writer_delivered(state: std.json.Value, row_id: str, writer: str) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    if !std.json.Value.is_object(agents.clone()) || row_id.is_empty() {
+        return state.clone()
+    }
+    let mut_state = state.clone()
+    let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+    for i in 0..keys.len() {
+        let lid = keys[i].clone()
+        let l = jget(agents.clone(), lid.clone())
+        if !std.json.Value.is_object(l.clone()) || jstr(l.clone(), "role") != "worker" || jbool(l.clone(), "closed_confirmed") {
+            continue
+        }
+        let actor = jstr(l.clone(), "actor_id")
+        let l_row = jstr(l.clone(), "row_id")
+        if l_row == row_id && (writer.is_empty() || actor == writer) {
+            let nl = jset(l, "delivered", vb(true))
+            mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), nl))
+        }
+    }
+    mut_state
+}
+
+pub fn row_reopen_reason(rowv: std.json.Value, reason: str) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let op = empty_hist()
+    op.op = "reopen".clone()
+    op.detail = vobj([("reason", vstr(reason.clone()))])
+    r.history.push(op)
+    let next = replay_row(r)
+    row_to_json(next)
+}
+
+pub fn row_copy_for_recut(oldv: std.json.Value, new_id: str, reason: str, from_id: str) -> std.json.Value {
+    let hist = jarr(oldv.clone(), "history")
+    hist.push(vobj([
+        ("op", vstr("recut")),
+        ("event_id", vstr("")),
+        ("etype", vstr("")),
+        ("cause", vstr("")),
+        ("writer", vstr("")),
+        ("accepted", vb(false)),
+        ("quote", vstr("")),
+        ("basis_hash", vstr("")),
+        ("exception", vnull()),
+        ("detail", vobj([("reason", vstr(reason.clone())), ("from", vstr(from_id.clone()))])),
+    ]))
+    let out = jset(oldv.clone(), "id", vstr(new_id.clone()))
+    jset(out, "history", vlist(hist))
+}
+
+// ---------------------------------------------------------------------------
+// Alone / unreviewed: writer session lease required, same-session read-only reviewer lease
+// ---------------------------------------------------------------------------
+
+pub fn unreviewed_mark(state: std.json.Value, mode: str, lease_id: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    if mode != "alone" {
+        probs.push("unreviewed mode must be alone: --mode alone")
+    }
+    if lease_id.trim().is_empty() {
+        probs.push("unreviewed --mode alone requires an active worker --lease L")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let agents = jget(state.clone(), "agents")
+    let lease = jget(agents.clone(), lease_id.clone())
+    if lease.is_null() || !std.json.Value.is_object(lease.clone()) {
+        probs.push("lease not found in registry: ${lease_id}")
+    } else {
+        if jstr(lease.clone(), "role") != "worker" {
+            probs.push("unreviewed requires an active lease of role worker, got ${jstr(lease.clone(), "role")}")
+        }
+        if jstr(lease.clone(), "state") != "active" || jbool(lease.clone(), "closed_confirmed") {
+            probs.push("unreviewed requires an active open lease (state=${jstr(lease.clone(), "state")})")
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let source = vobj([
+        ("lease_id", vstr(lease_id.clone())),
+        ("session_id", vstr(jstr(lease.clone(), "session_id"))),
+        ("actor_id", vstr(jstr(lease.clone(), "actor_id"))),
+        ("role", vstr("worker")),
+        ("marked", vb(true)),
+    ])
+    let next = jset_many(state.clone(), [
+        ("unreviewed", vb(true)),
+        ("alone_review", vb(true)),
+        ("unreviewed_source", source.clone()),
+        ("unreviewed_source_lease", vstr(lease_id.clone())),
+        ("unreviewed_source_session", vstr(jstr(lease.clone(), "session_id"))),
+    ])
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next),
+        ("unreviewed", vb(true)),
+        ("source_lease", vstr(lease_id)),
+        ("source_session", vstr(jstr(lease.clone(), "session_id"))),
+    ])
+}
+
+pub fn alone_review_role_allowed(role: str) -> bool {
+    role == "review" || role == "coupling" || role == "verifier" || role == "critic"
+}
+
+pub fn alone_review_start_root(state: std.json.Value, parent_lease: str, role: str, manifest: std.json.Value, now_ms: u64, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let agents = jget(st0.clone(), "agents")
+    let parent = jget(agents.clone(), parent_lease.clone())
+    let parent_copy = if std.json.Value.is_object(parent.clone()) { jstr(parent.clone(), "copy") } else { "".clone() }
+    let snapshot = alone_snapshot_current(st0.clone(), parent_copy, root.clone())
+    let conflicts = alone_snapshot_conflicts(snapshot.clone())
+    if conflicts.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(conflicts)), ("state", st0.clone())])
+    }
+    let fh = alone_snapshot_hash(snapshot.clone())
+    alone_review_start_core(st0, parent_lease, role, manifest, now_ms, fh, snapshot)
+}
+
+priv fn alone_review_start_core(state: std.json.Value, parent_lease: str, role: str, manifest: std.json.Value, now_ms: u64, files_hash: str, snapshot: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    if !jbool(state.clone(), "unreviewed") {
+        probs.push("alone-review requires unreviewed --mode alone --lease L first")
+    }
+    if jbool(jget(state.clone(), "pause"), "paused") {
+        probs.push("alone-review start blocked: run is paused")
+    }
+    if !alone_review_role_allowed(role.clone()) {
+        probs.push("alone-review role must be review, coupling, verifier or critic")
+    }
+    let agents = jget(state.clone(), "agents")
+    let parent = jget(agents.clone(), parent_lease.clone())
+    if parent.is_null() || !std.json.Value.is_object(parent.clone()) {
+        probs.push("parent writer lease not found: ${parent_lease}")
+    } else {
+        if jstr(parent.clone(), "role") != "worker" {
+            probs.push("alone-review requires an active worker lease, got role ${jstr(parent.clone(), "role")}")
+        }
+        if jstr(parent.clone(), "state") != "active" || jbool(parent.clone(), "closed_confirmed") {
+            probs.push("parent writer lease ${parent_lease} is not active")
+        }
+    }
+    for p in manifest_problems(role.clone(), manifest.clone(), jget(state.clone(), "roles")) {
+        probs.push(p.clone())
+    }
+    if jstr(manifest.clone(), "role") != role {
+        probs.push("alone-review manifest role must equal requested evaluator role ${role}")
+    }
+    if !parent.is_null() && std.json.Value.is_object(parent.clone()) {
+        let m_actor = jstr(manifest.clone(), "actor_id")
+        if m_actor != jstr(parent.clone(), "actor_id") {
+            probs.push("alone-review manifest actor_id must equal parent writer actor_id ${jstr(parent.clone(), "actor_id")}")
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let seq = jnum(state.clone(), "lease_seq") + 1
+    let lease_id = "L${seq}"
+    let rec = vobj([
+        ("lease_id", vstr(lease_id.clone())),
+        ("session_id", vstr(jstr(parent.clone(), "session_id"))),
+        ("actor_id", vstr(jstr(parent.clone(), "actor_id"))),
+        ("role", vstr(role.clone())),
+        ("state", vstr("active")),
+        ("prompt_hash", vstr(bones_first.io.digest(manifest.clone()))),
+        ("prompt_manifest", manifest.clone()),
+        ("neutral", vb(true)),
+        ("fresh_from_registry", vb(false)),
+        ("read_only", vb(true)),
+        ("unreviewed", vb(true)),
+        ("alone_review", vb(true)),
+        ("files_hash", vstr(files_hash.clone())),
+        ("review_snapshot", snapshot.clone()),
+        ("parent_lease", vstr(parent_lease.clone())),
+        ("used_for", vlist([])),
+        ("copy", vstr(jstr(parent.clone(), "copy"))),
+        ("assignment_id", vstr("")),
+        ("row_id", vstr("")),
+        ("valid_report", vb(false)),
+        ("delivered", vb(false)),
+        ("eval_no_delivery_charged", vb(false)),
+        ("close_event_charged", vb(false)),
+        ("close_cause", vstr("")),
+        ("turn_timeout_ms", vu(jnum(manifest.clone(), "turn_timeout_ms"))),
+        ("operation_timeout_ms", vu(jnum(manifest.clone(), "operation_timeout_ms"))),
+        ("started_ms", vu(now_ms)),
+        ("created_ms", vu(now_ms)),
+        ("last_heartbeat_ms", vu(now_ms)),
+        ("closed_confirmed", vb(false)),
+        ("active_unclosed", vb(false)),
+        ("shutdown_requested", vb(false)),
+    ])
+    let mut_state = jset(state.clone(), "lease_seq", vu(seq))
+    mut_state = jset(mut_state, "agents", jset(agents.clone(), lease_id.clone(), rec))
+    mut_state = jpush(mut_state, "alone_reviews", vobj([
+        ("lease_id", vstr(lease_id.clone())),
+        ("parent_lease", vstr(parent_lease.clone())),
+        ("session_id", vstr(jstr(parent.clone(), "session_id"))),
+        ("actor_id", vstr(jstr(parent.clone(), "actor_id"))),
+        ("role", vstr(role.clone())),
+        ("files_hash", vstr(files_hash.clone())),
+        ("review_snapshot", snapshot.clone()),
+        ("started_ms", vu(now_ms)),
+    ]))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("lease_id", vstr(lease_id.clone())),
+        ("session_id", vstr(jstr(parent.clone(), "session_id"))),
+        ("actor_id", vstr(jstr(parent.clone(), "actor_id"))),
+        ("role", vstr(role)),
+        ("alone_review", vb(true)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Strikes and assignments
+// ---------------------------------------------------------------------------
+
+pub fn add_strike(state: std.json.Value, actor: str) -> std.json.Value {
+    if actor.trim().is_empty() {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["strike needs actor"])), ("state", state.clone())])
+    }
+    let strikes = jget(state.clone(), "strikes")
+    let n = jnum(strikes.clone(), actor.clone()) + 1
+    let mut_state = jset(state.clone(), "strikes", jset(strikes, actor.clone(), vu(n)))
+    let mut_blocked = jstrs(mut_state.clone(), "blocked")
+    let blocked_now = n >= 3 && !mut_blocked.contains(actor.clone())
+    if n >= 3 {
+        if !mut_blocked.contains(actor.clone()) {
+            mut_blocked.push(actor.clone())
+        }
+        mut_state = jset(mut_state, "blocked", vstrs(mut_blocked))
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("actor_id", vstr(actor.clone())),
+        ("strikes", vu(n)),
+        ("blocked", vb(n >= 3)),
+        ("blocked_now", vb(blocked_now)),
+    ])
+}
+
+pub fn assignment_limit_for_actor(state: std.json.Value, actor: str) -> str {
+    let assignments = jget(state.clone(), "assignments")
+    let keys = bones_first.contract.object_keys(assignments.clone()) ?? []
+    for k in keys {
+        let a = jget(assignments.clone(), k.clone())
+        if jstr(a.clone(), "actor_id") == actor {
+            let st = jstr(a.clone(), "status")
+            if st == "eval_limit" || st == "delegation_limit" {
+                return st.clone()
+            }
+        }
+    }
+    "".clone()
+}
+
+priv fn evaluator_assignment_id_for(state: std.json.Value, actor: str, explicit: str) -> str {
+    let assignments = jget(state.clone(), "assignments")
+    if !explicit.trim().is_empty() {
+        if !jhas(assignments.clone(), explicit.clone()) {
+            return "".clone()
+        }
+        let a_ex = jget(assignments.clone(), explicit.clone())
+        if a_ex.is_null() || !std.json.Value.is_object(a_ex.clone()) || jstr(a_ex.clone(), "actor_id") != actor {
+            return "".clone()
+        }
+        return explicit.clone()
+    }
+    let agents = jget(state.clone(), "agents")
+    let mut_last_lease_aid = "".clone()
+    if std.json.Value.is_object(agents.clone()) {
+        let lkeys = bones_first.contract.object_keys(agents.clone()) ?? []
+        for k in lkeys {
+            let l = jget(agents.clone(), k.clone())
+            if std.json.Value.is_object(l.clone()) && jstr(l.clone(), "actor_id") == actor && is_evaluator_role(jstr(l.clone(), "role")) {
+                let aid = jstr(l.clone(), "assignment_id")
+                if !aid.is_empty() && jhas(assignments.clone(), aid.clone()) {
+                    if jstr(l.clone(), "state") == "active" && !jbool(l.clone(), "closed_confirmed") {
+                        return aid
+                    }
+                    mut_last_lease_aid = aid
+                }
+            }
+        }
+    }
+    if !mut_last_lease_aid.is_empty() {
+        return mut_last_lease_aid
+    }
+    let akeys = bones_first.contract.object_keys(assignments.clone()) ?? []
+    let mut_active = "".clone()
+    let mut_last = "".clone()
+    for k in akeys {
+        let a = jget(assignments.clone(), k.clone())
+        if jstr(a.clone(), "actor_id") == actor {
+            mut_last = k.clone()
+            if jstr(a.clone(), "status") == "active" {
+                mut_active = k.clone()
+            }
+        }
+    }
+    if !mut_active.is_empty() {
+        return mut_active
+    }
+    mut_last
+}
+
+pub fn assignment_record(state: std.json.Value, aid: str, actor: str) -> std.json.Value {
+    if aid.trim().is_empty() || actor.trim().is_empty() {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["assignment needs id and actor_id"])), ("state", state.clone())])
+    }
+    if jhas(jget(state.clone(), "assignments"), aid.clone()) {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["assignment already exists: ${aid} (assignment add is immutable; use assignment event or retry_assignment)"])),
+            ("state", state.clone()),
+        ])
+    }
+    let blocked_limit = assignment_limit_for_actor(state.clone(), actor.clone())
+    if !blocked_limit.is_empty() {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["actor has ${blocked_limit}; use retry_assignment token or reconfigure"])),
+            ("state", state.clone()),
+        ])
+    }
+    let rec = vobj([
+        ("assignment_id", vstr(aid.clone())),
+        ("actor_id", vstr(actor.clone())),
+        ("eval_no_delivery", vu(0)),
+        ("delegation_reject", vu(0)),
+        ("status", vstr("active")),
+        ("retry_count", vu(0)),
+        ("cause_labels", vlist([])),
+    ])
+    let mut_state = jset(state.clone(), "assignments", jset(jget(state.clone(), "assignments"), aid.clone(), rec))
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state)])
+}
+
+pub fn assignment_event(state: std.json.Value, aid: str, kind: str, cause: str) -> std.json.Value {
+    let assignments = jget(state.clone(), "assignments")
+    let a = jget(assignments.clone(), aid.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["assignment not found: ${aid}"])), ("state", state.clone())])
+    }
+    let mut_n = "".clone()
+    let mut_status = jstr(a.clone(), "status")
+    let mut_a = a.clone()
+    if kind == "eval_no_delivery" || kind == "no_delivery" {
+        let n = jnum(a.clone(), "eval_no_delivery") + 1
+        mut_a = jset(mut_a, "eval_no_delivery", vu(n))
+        mut_a = jpush(mut_a, "cause_labels", vstr(if cause.is_empty() { "unknown".clone() } else { cause.clone() }))
+        mut_n = "eval_no_delivery".clone()
+        if n >= 3 && jnum(a.clone(), "delegation_reject") < 3 {
+            mut_a = jset(mut_a, "status", vstr("eval_limit"))
+            mut_status = "eval_limit".clone()
+        }
+    } else if kind == "delegation_reject" {
+        let n = jnum(a.clone(), "delegation_reject") + 1
+        mut_a = jset(mut_a, "delegation_reject", vu(n))
+        mut_n = "delegation_reject".clone()
+        if n >= 3 {
+            mut_a = jset(mut_a, "status", vstr("delegation_limit"))
+            mut_status = "delegation_limit".clone()
+        }
+    } else {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["unknown assignment event: ${kind}"])), ("state", state.clone())])
+    }
+    let mut_state = jset(state.clone(), "assignments", jset(assignments, aid.clone(), mut_a.clone()))
+    if kind == "eval_no_delivery" || kind == "no_delivery" {
+        mut_state = mark_assignment_leases_charged(mut_state, aid.clone(), "".clone())
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("status", vstr(mut_status.clone())),
+        ("count", vu(jnum(mut_a.clone(), if mut_n == "eval_no_delivery" { "eval_no_delivery" } else { "delegation_reject" }))),
+        ("limit_reached", vb(mut_status == "eval_limit" || mut_status == "delegation_limit")),
+    ])
+}
+
+pub fn retry_assignment(state: std.json.Value, aid: str, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let assignments = jget(state.clone(), "assignments")
+    let a = jget(assignments.clone(), aid.clone())
+    if a.is_null() || !std.json.Value.is_object(a.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["assignment not found: ${aid}"])), ("state", state.clone())])
+    }
+    let probs: Vec<str> = []
+    let st = jstr(a.clone(), "status")
+    if st != "eval_limit" && st != "delegation_limit" {
+        probs.push("retry_assignment only applies at eval_limit or delegation_limit (current ${st})")
+    }
+    let actor = jstr(a.clone(), "actor_id")
+    if actor_blocked(state.clone(), actor.clone()) {
+        probs.push("actor ${actor} is blocked; use reconfigure/reserve")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let basis = assignment_decision_basis(state.clone(), aid.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "retry_assignment", "retry_assignment", basis, pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jget(dec.clone(), "state")
+    let na = jset_many(a.clone(), [
+        ("eval_no_delivery", vu(0)),
+        ("delegation_reject", vu(0)),
+        ("status", vstr("active")),
+        ("retry_count", vu(jnum(a.clone(), "retry_count") + 1)),
+        ("decision_quote", vstr(jstr(dec.clone(), "quote"))),
+        ("decision_nonce", vstr(jstr(dec.clone(), "nonce"))),
+    ])
+    let seq = jnum(mut_state.clone(), "lease_seq") + 1
+    let ns = jset_many(na, [("new_attempt_lease", vstr("L${seq}")), ("new_attempt_session", vstr("S${seq}"))])
+    mut_state = jset(mut_state, "assignments", jset(jget(mut_state.clone(), "assignments"), aid.clone(), ns))
+    mut_state = jset(mut_state, "lease_seq", vu(seq))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("assignment_id", vstr(aid)),
+        ("actor_id", vstr(actor)),
+    ])
+}
+
+pub fn false_reference(state: std.json.Value, actor: str, role: str, assignment_id: str, row_id: str, writer_id: str, event_id: str) -> std.json.Value {
+    if is_evaluator_role(role.clone()) && !assignment_id.trim().is_empty() {
+        let assignments = jget(state.clone(), "assignments")
+        let a_ex = jget(assignments.clone(), assignment_id.clone())
+        if a_ex.is_null() || !std.json.Value.is_object(a_ex.clone()) {
+            return vobj([
+                ("ok", vb(false)),
+                ("problems", vstrs(["assignment not found: ${assignment_id}"])),
+                ("state", state.clone()),
+                ("outcome", vstr("evaluator_false_reference_rejected")),
+                ("strikes", vu(jnum(jget(state.clone(), "strikes"), actor.clone()))),
+                ("blocked", vb(actor_blocked(state.clone(), actor.clone()))),
+            ])
+        }
+        let a_actor = jstr(a_ex.clone(), "actor_id")
+        if a_actor != actor {
+            return vobj([
+                ("ok", vb(false)),
+                ("problems", vstrs(["assignment ${assignment_id} actor mismatch: expected ${a_actor}, got ${actor}"])),
+                ("state", state.clone()),
+                ("outcome", vstr("evaluator_false_reference_rejected")),
+                ("strikes", vu(jnum(jget(state.clone(), "strikes"), actor.clone()))),
+                ("blocked", vb(actor_blocked(state.clone(), actor.clone()))),
+            ])
+        }
+    }
+    let mut_state = state.clone()
+    let strike_res = add_strike(mut_state.clone(), actor.clone())
+    mut_state = jget(strike_res.clone(), "state")
+    let mut_outcome = "".clone()
+    let mut_problems = jstrs(strike_res.clone(), "problems")
+    if is_evaluator_role(role.clone()) {
+        mut_outcome = "evaluator_strike_eval_no_delivery".clone()
+        let mut_eff_aid = evaluator_assignment_id_for(mut_state.clone(), actor.clone(), assignment_id.clone())
+        if mut_eff_aid.is_empty() {
+            mut_eff_aid = "AUTO-${actor}".clone()
+            if !jhas(jget(mut_state.clone(), "assignments"), mut_eff_aid.clone()) {
+                let auto_rec = vobj([
+                    ("assignment_id", vstr(mut_eff_aid.clone())),
+                    ("actor_id", vstr(actor.clone())),
+                    ("eval_no_delivery", vu(0)),
+                    ("delegation_reject", vu(0)),
+                    ("status", vstr("active")),
+                    ("retry_count", vu(0)),
+                    ("cause_labels", vlist([])),
+                    ("auto", vb(true)),
+                ])
+                mut_state = jset(mut_state, "assignments", jset(jget(mut_state.clone(), "assignments"), mut_eff_aid.clone(), auto_rec))
+            }
+        }
+        if !mut_eff_aid.is_empty() && jhas(jget(mut_state.clone(), "assignments"), mut_eff_aid.clone()) {
+            let ev = assignment_event(mut_state.clone(), mut_eff_aid.clone(), "eval_no_delivery", "work")
+            if jbool(ev.clone(), "ok") {
+                mut_state = jget(ev.clone(), "state")
+            } else {
+                for p in jstrs(ev.clone(), "problems") {
+                    mut_problems.push(p.clone())
+                }
+            }
+        }
+        // never charges row/writer/swing
+        mut_state = mark_assignment_leases_charged(mut_state, mut_eff_aid.clone(), actor.clone())
+    } else {
+        mut_outcome = "writer_strike_work_failure".clone()
+        if !row_id.is_empty() && jhas(jget(mut_state.clone(), "rows"), row_id.clone()) {
+            let rowv = jget(jget(mut_state.clone(), "rows"), row_id.clone())
+            let ev = row_event(rowv, event_id, "work_failure", "work", writer_id.clone())
+            if jbool(ev.clone(), "ok") {
+                mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), row_id.clone(), jget(ev.clone(), "row")))
+            } else {
+                for p in jstrs(ev.clone(), "problems") {
+                    mut_problems.push(p.clone())
+                }
+            }
+        }
+    }
+    let strike_n = jnum(jget(mut_state.clone(), "strikes"), actor.clone())
+    let is_blocked = actor_blocked(mut_state.clone(), actor.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs(mut_problems)),
+        ("state", mut_state),
+        ("outcome", vstr(mut_outcome)),
+        ("strikes", vu(strike_n)),
+        ("blocked", vb(is_blocked)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Pause / resume / reconfigure / stop
+// ---------------------------------------------------------------------------
+
+pub fn valid_pause_cause(cause: str) -> bool {
+    cause == "provider_unavailable" || cause == "launcher_failure_local" || cause == "delegator_timeout" || cause == "active_unclosed" || cause == "unsupported_launcher"
+}
+
+pub fn pause_run(state: std.json.Value, cause: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    if !valid_pause_cause(cause.clone()) {
+        probs.push("unknown pause_cause: ${cause}")
+    }
+    if jbool(state.clone(), "stopped") {
+        probs.push("run is stopped")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let mut_state = state.clone()
+    let agents = jget(mut_state.clone(), "agents")
+    let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+    let mut_unclosed = false
+    for i in 0..keys.len() {
+        let lid = keys[i].clone()
+        let a = jget(agents.clone(), lid.clone())
+        let st = jstr(a.clone(), "state")
+        if st == "active" || st == "closing" {
+            let na = jset_many(a.clone(), [
+                ("state", vstr("suspended")),
+                ("active_unclosed", vb(true)),
+            ])
+            mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), na))
+            mut_unclosed = true
+        } else if st == "suspended" || st == "stale" {
+            if !jbool(a.clone(), "closed_confirmed") {
+                mut_unclosed = true
+            }
+        }
+    }
+    let mut_pause = jget(mut_state.clone(), "pause")
+    mut_pause = jset_many(mut_pause, [
+        ("paused", vb(true)),
+        ("pause_cause", vstr(cause.clone())),
+        ("active_unclosed", vb(mut_unclosed)),
+    ])
+    mut_pause = jpush(mut_pause, "history", vobj([
+        ("action", vstr("pause")),
+        ("cause", vstr(cause.clone())),
+        ("active_unclosed", vb(mut_unclosed)),
+    ]))
+    let mut_state = jset(mut_state, "pause", mut_pause)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("pause_cause", vstr(cause)),
+        ("active_unclosed", vb(mut_unclosed)),
+    ])
+}
+
+pub fn provider_down(state: std.json.Value, reason: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    if jbool(state.clone(), "stopped") {
+        probs.push("run is stopped".clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let prov0 = jget(state.clone(), "provider")
+    let mut_prov = if std.json.Value.is_object(prov0.clone()) { prov0 } else { vobj([("unavailable", vb(false)), ("terminal", vb(false)), ("health_attempts", vu(0)), ("last_health_ms", vu(0)), ("reason", vstr(""))]) }
+    let reason_txt = if reason.trim().is_empty() { "provider down".clone() } else { reason.clone() }
+    let mut_prov = jset_many(mut_prov, [
+        ("unavailable", vb(true)),
+        ("reason", vstr(reason_txt.clone())),
+    ])
+    let mut_state = jset(state.clone(), "provider", mut_prov)
+    let p = pause_run(mut_state.clone(), "provider_unavailable")
+    if jbool(p.clone(), "ok") {
+        mut_state = jget(p.clone(), "state")
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state.clone()),
+        ("provider", jget(mut_state.clone(), "provider")),
+        ("pause_cause", vstr("provider_unavailable".clone())),
+        ("unavailable", vb(true)),
+    ])
+}
+
+pub fn provider_health(state: std.json.Value, healthy: bool, now_ms: u64) -> std.json.Value {
+    let prov0 = jget(state.clone(), "provider")
+    let mut_prov = if std.json.Value.is_object(prov0.clone()) { prov0 } else { vobj([("unavailable", vb(false)), ("terminal", vb(false)), ("health_attempts", vu(0)), ("last_health_ms", vu(0)), ("reason", vstr(""))]) }
+    let mut_state = state.clone()
+    let mut_pause = jget(state.clone(), "pause")
+    let mut_auto_resumed = false
+    let mut_terminal = jbool(mut_prov.clone(), "terminal")
+    if healthy {
+        let was_terminal = jbool(mut_prov.clone(), "terminal")
+        mut_prov = jset_many(mut_prov, [
+            ("unavailable", vb(false)),
+            ("health_attempts", vu(0)),
+            ("last_health_ms", vu(now_ms)),
+            ("reason", vstr("")),
+        ])
+        let pause_now = jbool(mut_pause.clone(), "paused")
+        let cause = jstr(mut_pause.clone(), "pause_cause")
+        let unclosed = jbool(mut_pause.clone(), "active_unclosed") || active_leases(state.clone()).len() > 0
+        if pause_now && cause == "provider_unavailable" && !unclosed && !was_terminal {
+            mut_pause = jset_many(mut_pause.clone(), [
+                ("paused", vb(false)),
+                ("pause_cause", vstr("")),
+                ("active_unclosed", vb(false)),
+            ])
+            mut_pause = jpush(mut_pause, "history", vobj([
+                ("action", vstr("provider_health_resume")),
+                ("cause", vstr("provider_unavailable")),
+                ("at_ms", vu(now_ms)),
+                ("auto", vb(true)),
+            ]))
+            mut_state = jset(mut_state, "pause", mut_pause)
+            mut_auto_resumed = true
+        }
+    } else {
+        let attempts = jnum(mut_prov.clone(), "health_attempts") + 1
+        if attempts >= 3 {
+            mut_terminal = true
+        }
+        let prev_reason = jstr(mut_prov.clone(), "reason")
+        let reason_txt = if prev_reason.trim().is_empty() { "provider health check failed".clone() } else { prev_reason.clone() }
+        mut_prov = jset_many(mut_prov, [
+            ("unavailable", vb(true)),
+            ("terminal", vb(mut_terminal)),
+            ("health_attempts", vu(attempts)),
+            ("last_health_ms", vu(now_ms)),
+            ("reason", vstr(reason_txt)),
+        ])
+        mut_state = jset(mut_state, "provider", mut_prov.clone())
+        let p = pause_run(mut_state.clone(), "provider_unavailable")
+        if jbool(p.clone(), "ok") {
+            mut_state = jget(p.clone(), "state")
+        }
+    }
+    mut_state = jset(mut_state, "provider", mut_prov.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("provider", mut_prov.clone()),
+        ("unavailable", vb(jbool(mut_prov.clone(), "unavailable"))),
+        ("terminal", vb(jbool(mut_prov.clone(), "terminal"))),
+        ("terminal_pause", vb(jbool(mut_prov.clone(), "terminal"))),
+        ("health_attempts", vu(jnum(mut_prov.clone(), "health_attempts"))),
+        ("last_health_ms", vu(jnum(mut_prov.clone(), "last_health_ms"))),
+        ("auto_resumed", vb(mut_auto_resumed)),
+    ])
+}
+
+pub fn pause_resume(state: std.json.Value, action: str, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    let pause = jget(state.clone(), "pause")
+    if !jbool(pause.clone(), "paused") && action != "stop" {
+        probs.push("run is not paused")
+    }
+    let cause = jstr(pause.clone(), "pause_cause")
+    if action != "stop" && action != "resume_provider" && action != "reconfigure" {
+        probs.push("action must be resume_provider, reconfigure or stop")
+    }
+    if jbool(state.clone(), "stopped") {
+        probs.push("run already stopped")
+    }
+    let unclosed = jbool(pause.clone(), "active_unclosed") || active_leases(state.clone()).len() > 0
+    if action != "stop" && unclosed {
+        probs.push("active_unclosed blocks resume/reconfigure until host confirms leases closed/revoked")
+    }
+    if action == "resume_provider" && cause != "provider_unavailable" && cause != "launcher_failure_local" {
+        probs.push("resume_provider not allowed for pause_cause ${cause}")
+    }
+    if action == "resume_provider" {
+        let prov = jget(state.clone(), "provider")
+        if jbool(prov.clone(), "unavailable") {
+            probs.push("resume_provider requires provider health confirmed (provider.unavailable=false); run provider health --healthy true")
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let basis = pause_decision_basis(state.clone(), action.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "pause", action.clone(), basis, pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jget(dec.clone(), "state")
+    let mut_pause = jget(mut_state.clone(), "pause")
+    if action == "stop" {
+        let agents = jget(mut_state.clone(), "agents")
+        let keys = bones_first.contract.object_keys(agents.clone()) ?? []
+        let mut_left: u64 = 0
+        for i in 0..keys.len() {
+            let lid = keys[i].clone()
+            let a = jget(agents.clone(), lid.clone())
+            if lease_active(a.clone()) {
+                let na = jset_many(a.clone(), [
+                    ("state", vstr("closing")),
+                    ("closed_confirmed", vb(false)),
+                    ("active_unclosed", vb(true)),
+                    ("shutdown_requested", vb(true)),
+                    ("stop_requested", vb(true)),
+                ])
+                mut_state = jset(mut_state, "agents", jset(jget(mut_state.clone(), "agents"), lid.clone(), na))
+                mut_left += 1
+            }
+        }
+        let mut_p = jset_many(mut_pause, [
+            ("paused", vb(false)),
+            ("active_unclosed", vb(mut_left > 0)),
+            ("stop_requested", vb(true)),
+        ])
+        mut_p = jpush(mut_p, "history", vobj([("action", vstr("stop")), ("cause", vstr(cause)), ("active_unclosed_left", vu(mut_left)), ("decision_quote", vstr(jstr(dec.clone(), "quote")))]))
+        mut_state = jset(mut_state, "pause", mut_p)
+        mut_state = jset(mut_state, "stopped", vb(true))
+        return vobj([
+            ("ok", vb(true)),
+            ("problems", vstrs([])),
+            ("state", mut_state),
+            ("action", vstr("stop")),
+            ("stopped", vb(true)),
+            ("active_unclosed", vb(mut_left > 0)),
+        ])
+    }
+    let mut_p = jset_many(mut_pause.clone(), [
+        ("paused", vb(false)),
+        ("active_unclosed", vb(false)),
+    ])
+    if action == "resume_provider" {
+        mut_p = jset(mut_p, "pause_cause", vstr(""))
+        let prov0 = jget(mut_state.clone(), "provider")
+        let mut_prov = jset_many(prov0, [
+            ("unavailable", vb(false)),
+            ("terminal", vb(false)),
+        ])
+        mut_state = jset(mut_state, "provider", mut_prov)
+    }
+    mut_p = jpush(mut_p, "history", vobj([
+        ("action", vstr(action.clone())),
+        ("cause", vstr(cause.clone())),
+        ("counters_reset", vb(false)),
+        ("reserve_restored", vb(false)),
+        ("decision_quote", vstr(jstr(dec.clone(), "quote"))),
+    ]))
+    mut_state = jset(mut_state, "pause", mut_p)
+    if action == "reconfigure" {
+        let prov0 = jget(mut_state.clone(), "provider")
+        let mut_prov = jset_many(prov0, [
+            ("unavailable", vb(false)),
+            ("terminal", vb(false)),
+            ("health_attempts", vu(0)),
+            ("reason", vstr("")),
+        ])
+        mut_state = jset(mut_state, "provider", mut_prov)
+        mut_state = jset(mut_state, "generation", vu(jnum(mut_state.clone(), "generation") + 1))
+        mut_state = jset(mut_state, "phase", vu(jnum(mut_state.clone(), "phase") + 1))
+        mut_state = jset(mut_state, "new_phase_required", vb(true))
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("action", vstr(action.clone())),
+        ("counters_reset", vb(false)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Accepted exceptions, unreviewed acceptance, gate
+// ---------------------------------------------------------------------------
+
+pub fn validate_exception(ex: std.json.Value) -> Vec<str> {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(ex.clone()) {
+        probs.push("accepted_exception must be an object")
+        return probs
+    }
+    if jstr(ex.clone(), "criterion_id").trim().is_empty() {
+        probs.push("accepted_exception needs criterion_id")
+    }
+    if jnum(ex.clone(), "proof_version") == 0 {
+        probs.push("accepted_exception needs proof_version >= 1")
+    }
+    if jstr(ex.clone(), "basis_hash").trim().is_empty() {
+        probs.push("accepted_exception needs basis_hash")
+    }
+    if jstr(ex.clone(), "quote").trim().is_empty() && jstr(jget(ex.clone(), "accepted_by_user"), "quote").trim().is_empty() {
+        probs.push("accepted_exception needs user quote")
+    }
+    let sig = jget(ex.clone(), "failure_signature")
+    let kind = jstr(ex.clone(), "kind")
+    if !std.json.Value.is_object(sig.clone()) {
+        probs.push("accepted_exception needs failure_signature object")
+        return probs
+    }
+    if kind == "judge" {
+        if jstr(sig.clone(), "known_gap").trim().is_empty() {
+            probs.push("judge accepted_exception needs known_gap description")
+        }
+        if jstr(sig.clone(), "verifier_ref").trim().is_empty() && jstr(sig.clone(), "verifier_quote").trim().is_empty() && jstr(sig.clone(), "n6_ref").trim().is_empty() {
+            probs.push("judge accepted_exception needs fresh verifier/N6 confirmation refs")
+        }
+        if !jbool(sig.clone(), "fresh") {
+            probs.push("judge accepted_exception needs fresh verifier/N6 evaluation")
+        }
+    } else {
+        if jstr(sig.clone(), "command").trim().is_empty() {
+            probs.push("check failure_signature needs normalized command")
+        }
+        if !std.json.Value.is_number(jget(sig.clone(), "exit_code")) {
+            probs.push("check failure_signature needs exit_code")
+        }
+        if jstr(sig.clone(), "output_hash").trim().is_empty() {
+            probs.push("check failure_signature needs output_hash")
+        }
+        if jstr(sig.clone(), "code_hash").trim().is_empty() {
+            probs.push("check failure_signature needs code_hash/scope hash")
+        }
+        if !std.json.Value.is_array(jget(sig.clone(), "failing_cases")) {
+            probs.push("check failure_signature needs failing_cases list")
+        }
+        if !std.json.Value.is_array(jget(sig.clone(), "assertion_ids")) {
+            probs.push("check failure_signature needs assertion_ids list")
+        }
+    }
+    probs
+}
+
+priv fn same_str_lists(a: Vec<str>, b: Vec<str>) -> bool {
+    let sa = sort_dedupe(a)
+    let sb = sort_dedupe(b)
+    if sa.len() != sb.len() {
+        return false
+    }
+    for i in 0..sa.len() {
+        if sa[i] != sb[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn register_exception(state: std.json.Value, ex: std.json.Value) -> std.json.Value {
+    let probs = validate_exception(ex.clone())
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let ex_list = jarr(state.clone(), "accepted_exceptions")
+    ex_list.push(ex.clone())
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", jset(state, "accepted_exceptions", vlist(move ex_list)))])
+}
+
+pub fn exception_matches(ex: std.json.Value, failure: std.json.Value, current_basis: str) -> bool {
+    if validate_exception(ex.clone()).len() > 0 {
+        return false
+    }
+    if jstr(ex.clone(), "criterion_id") != jstr(failure.clone(), "criterion_id") {
+        return false
+    }
+    if jnum(ex.clone(), "proof_version") != jnum(failure.clone(), "proof_version") {
+        return false
+    }
+    if current_basis.is_empty() || jstr(ex.clone(), "basis_hash") != current_basis {
+        return false
+    }
+    let sig = jget(ex.clone(), "failure_signature")
+    if jstr(ex.clone(), "kind") == "judge" {
+        if !jbool(sig.clone(), "fresh") {
+            return false
+        }
+        let kind_f = jstr(failure.clone(), "kind")
+        if kind_f == "judge" && jstr(failure.clone(), "known_gap") == jstr(sig.clone(), "known_gap")
+            && (!jstr(sig.clone(), "verifier_ref").is_empty() || !jstr(sig.clone(), "n6_ref").is_empty() || !jstr(sig.clone(), "verifier_quote").is_empty()) {
+            return true
+        }
+        return false
+    }
+    jstr(sig.clone(), "command") == jstr(failure.clone(), "command")
+        && bones_first.contract.as_int(jget(sig.clone(), "exit_code")) == bones_first.contract.as_int(jget(failure.clone(), "exit_code"))
+        && jstr(sig.clone(), "output_hash") == jstr(failure.clone(), "output_hash")
+        && jstr(sig.clone(), "code_hash") == jstr(failure.clone(), "code_hash")
+        && same_str_lists(jstrs(sig.clone(), "failing_cases"), jstrs(failure.clone(), "failing_cases"))
+        && same_str_lists(jstrs(sig.clone(), "assertion_ids"), jstrs(failure.clone(), "assertion_ids"))
+}
+
+pub fn classify_final_failures(state: std.json.Value, failures: Vec<std.json.Value>, current_basis: str) -> std.json.Value {
+    let exceptions: Vec<std.json.Value> = []
+    let substantive: Vec<std.json.Value> = []
+    let all_ex = jarr(state.clone(), "accepted_exceptions")
+    // include accepted_exception embedded in accepted_unproven rows
+    let rows = jget(state.clone(), "rows")
+    if std.json.Value.is_object(rows.clone()) {
+        let keys = bones_first.contract.object_keys(rows.clone()) ?? []
+        for i in 0..keys.len() {
+            let r = jget(rows.clone(), keys[i].clone())
+            if jstr(r.clone(), "state") == "accepted_unproven" && !jget(r.clone(), "accepted_exception").is_null() {
+                let ex = jget(r.clone(), "accepted_exception")
+                let ex2 = if jstr(ex.clone(), "basis_hash").is_empty() { jset(ex, "basis_hash", vstr(jstr(r.clone(), "basis_hash"))) } else { ex.clone() }
+                all_ex.push(ex2)
+            }
+        }
+    }
+    for f in failures {
+        let mut_mat = false
+        for ex in all_ex.clone() {
+            if exception_matches(ex.clone(), f.clone(), current_basis.clone()) {
+                mut_mat = true
+            }
+        }
+        if mut_mat {
+            exceptions.push(f.clone())
+        } else {
+            substantive.push(f.clone())
+        }
+    }
+    vobj([
+        ("exceptions", vlist(exceptions)),
+        ("substantive", vlist(substantive)),
+    ])
+}
+
+pub fn finish_check(state: std.json.Value) -> std.json.Value {
+    let probs: Vec<str> = []
+    let rows = jget(state.clone(), "rows")
+    let keys = bones_first.contract.object_keys(rows.clone()) ?? []
+    if keys.len() == 0 {
+        probs.push("finish requires at least one closed/accepted row")
+    }
+    for i in 0..keys.len() {
+        let rid = keys[i].clone()
+        let r = jget(rows.clone(), rid.clone())
+        let st = jstr(r.clone(), "state")
+        if st == "replaced" {
+            continue
+        }
+        if st == "open" {
+            probs.push("row ${rid} still open")
+        } else if st == "forced_fail" {
+            probs.push("row ${rid} forced_fail requires user decision")
+        } else if st == "accepted_unproven" {
+            let ex = jget(r.clone(), "accepted_exception")
+            let vp = validate_exception(ex);
+            if vp.len() > 0 {
+                probs.push("row ${rid} accepted_unproven lacks valid accepted_exception")
+            }
+        } else if st != "closed" {
+            probs.push("row ${rid} has unknown state ${st}")
+        }
+    }
+    if jstr(jget(state.clone(), "foundation"), "status") == "awaiting_user" || jstr(jget(state.clone(), "foundation"), "status") == "pending" {
+        probs.push("foundation proposal pending; user decision required before finish")
+    }
+    let ks = jget(state.clone(), "ks")
+    let kkeys = bones_first.contract.object_keys(ks.clone()) ?? []
+    for i in 0..kkeys.len() {
+        let kid = kkeys[i].clone()
+        let kr = jget(rows.clone(), kid.clone())
+        let st = jstr(kr.clone(), "state")
+        if st == "replaced" {
+            continue
+        }
+        if st == "open" || st == "forced_fail" {
+            probs.push("K ${kid} must be closed or accepted before finish")
+        } else if st == "accepted_unproven" && validate_exception(jget(kr.clone(), "accepted_exception")).len() > 0 {
+            probs.push("accepted K ${kid} lacks valid accepted_exception")
+        }
+    }
+    let tc = jget(state.clone(), "task_copies")
+    let tkeys = bones_first.contract.object_keys(tc.clone()) ?? []
+    for i in 0..tkeys.len() {
+        let cpath = tkeys[i].clone()
+        let crec = jget(tc.clone(), cpath.clone())
+        let cst = jstr(crec.clone(), "status")
+        if cst == "active" {
+            probs.push("task copy not merged: ${cpath}")
+        } else if cst == "merged" {
+            if !jbool(crec.clone(), "cleaned") {
+                probs.push("task copy not cleaned: ${cpath}")
+            }
+        } else if cst == "cleaned" {
+            if !jbool(crec.clone(), "merged") {
+                probs.push("task copy not merged: ${cpath}")
+            }
+        }
+    }
+    vobj([
+        ("ok", vb(probs.len() == 0)),
+        ("problems", vstrs(probs)),
+        ("state", state.clone()),
+    ])
+}
+
+priv fn hash_list_strings(xs: Vec<str>) -> std.json.Value {
+    vstrs(xs)
+}
+
+pub fn unreviewed_basis_hash(state: std.json.Value, status: str) -> str {
+    let excs: Vec<str> = []
+    for ex in jarr(state.clone(), "accepted_exceptions") {
+        excs.push(bones_first.io.digest(ex))
+    }
+    let rows = jget(state.clone(), "rows")
+    if std.json.Value.is_object(rows.clone()) {
+        let keys = bones_first.contract.object_keys(rows.clone()) ?? []
+        for i in 0..keys.len() {
+            let r = jget(rows.clone(), keys[i].clone())
+            if jstr(r.clone(), "state") == "accepted_unproven" && !jget(r.clone(), "accepted_exception").is_null() {
+                excs.push(bones_first.io.digest(jget(r.clone(), "accepted_exception")))
+            }
+        }
+    }
+    excs.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    let obj = vobj([
+        ("status", vstr(status.clone())),
+        ("scope_hash", vstr(jstr(state.clone(), "scope_hash"))),
+        ("contract_hash", vstr(contract_scope_fingerprint(jget(state.clone(), "contract")))),
+        ("proofs", vlist(jarr(jget(state.clone(), "contract"), "proofs"))),
+        ("exceptions", hash_list_strings(excs)),
+        ("reviews", vlist(jarr(state.clone(), "alone_reviews"))),
+        ("gate_formal_counter", vu(jnum(state.clone(), "gate_formal_counter"))),
+    ])
+    bones_first.io.digest(obj)
+}
+
+pub fn unreviewed_decide(state: std.json.Value, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    let gate_status_v = jstr(jget(state.clone(), "gate"), "status")
+    if gate_status_v != "finished_unreviewed" && gate_status_v != "finished_unreviewed_with_user_exceptions" {
+        probs.push("unreviewed acceptance applies only to finished_unreviewed* gate status")
+    }
+    let decision = jstr(token.clone(), "decision")
+    if decision != "accept" && decision != "reject" {
+        probs.push("decision must be accept or reject")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let basis = unreviewed_basis_hash(state.clone(), gate_status_v.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "unreviewed", decision.clone(), basis.clone(), pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jget(dec.clone(), "state")
+    let mut_acc = jget(mut_state.clone(), "unreviewed_acceptance")
+    let status_new = if decision == "accept" { "accepted" } else { "rejected" };
+    let idempotent = jstr(mut_acc.clone(), "status") == status_new && jstr(mut_acc.clone(), "accepted_basis_hash") == basis
+    let nacc = jset_many(mut_acc.clone(), [
+        ("status", vstr(status_new.clone())),
+        ("basis_hash", vstr(basis.clone())),
+        ("accepted_basis_hash", vstr(basis.clone())),
+        ("quote", vstr(jstr(dec.clone(), "quote"))),
+        ("decision", vstr(decision.clone())),
+        ("nonce", vstr(jstr(dec.clone(), "nonce"))),
+    ])
+    mut_state = jset(mut_state, "unreviewed_acceptance", nacc)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("status", vstr(status_new)),
+        ("basis_hash", vstr(basis)),
+        ("idempotent", vb(idempotent)),
+    ])
+}
+
+
+pub fn gate_formal_event(state: std.json.Value, kind: str) -> std.json.Value {
+    if kind != "gate_failure_formal" && kind != "gate_infra_failure" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["kind must be gate_failure_formal or gate_infra_failure"])), ("state", state.clone())])
+    }
+    let n = jnum(state.clone(), "gate_formal_counter") + 1
+    let mut_state = jset(state.clone(), "gate_formal_counter", vu(n))
+    let labels = jarr(state.clone(), "gate_formal_labels")
+    labels.push(vstr(kind.clone()))
+    mut_state = jset(mut_state, "gate_formal_labels", vlist(move labels))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("count", vu(n)),
+        ("label", vstr(kind)),
+        ("limit_reached", vb(n >= 3)),
+        ("limit", vstr(if n >= 3 { "gate_formal_limit" } else { "" })),
+    ])
+}
+
+pub fn retry_gate(state: std.json.Value, token: std.json.Value, pubkey_hex: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    if jnum(state.clone(), "gate_formal_counter") < 3 {
+        probs.push("gate_formal_counter has not reached 3")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let basis = gate_retry_decision_basis(state.clone())
+    let dec = consume_user_decision(state.clone(), token.clone(), "retry_gate", "retry_gate", basis, pubkey_hex)
+    if !jbool(dec.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(dec.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jget(dec.clone(), "state")
+    mut_state = jset(mut_state, "gate_formal_counter", vu(0))
+    mut_state = jset(mut_state, "gate_retry_count", vu(jnum(mut_state.clone(), "gate_retry_count") + 1))
+    mut_state = jpush(mut_state, "gate_retry_quotes", vstr(jstr(dec.clone(), "quote")))
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state), ("counter", vu(0))])
+}

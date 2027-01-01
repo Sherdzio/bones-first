@@ -1,6 +1,8 @@
 #!/bin/sh
-# Refuse to push while a bones-first task is open. Copy to .git/hooks/pre-push and set BONES.
-BONES="${BONES:-$HOME/.agents/skills/bones-first/scripts/bones.py}"
-[ -f .bones/log.jsonl ] || exit 0
-PY=$(command -v python3 || command -v python) || { echo "bones-first: Python is missing" >&2; exit 1; }
-exec "$PY" "$BONES" gate
+DIR="${BONES_DIR:-$HOME/.agents/skills/bones-first/blood}"
+BONES="${BONES:-$DIR/bones}"
+if [ ! -x "$BONES" ] && [ -x "$DIR/bones.exe" ]; then BONES="$DIR/bones.exe"; fi
+[ -f .bones/v20/state.json ] || exit 0
+[ -x "$BONES" ] || { echo "bones-first: Blood v20 binary is missing: $BONES" >&2; exit 1; }
+echo "bones-first: gate --rerun requires fresh host state attestation .bones/v20/state.attest.json (host attest in trusted terminal/launcher); state/audit self-hash is not same-account tamper-proof" >&2
+exec "$BONES" gate run --rerun

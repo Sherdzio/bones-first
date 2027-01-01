@@ -1,29 +1,11 @@
-# The order: big picture first
+# Order: from the whole to details (v20)
 
-One question decides the order: **if this turns out wrong, what else is thrown away?** Whatever ruins the most comes first. Difficulty, fun and visibility do not matter.
+Big picture first: start with the outcome/effect and its protected contract, then rows/layers/cards, then details. Ask: *if this turns out wrong, what above it is thrown away?* Put what invalidates the most first.
 
-| Task | 1 Frame | 2 Skeleton | 3 Parts | 4 Details | 5 Polish |
-|---|---|---|---|---|---|
-| New feature in a program | inputs, outputs, where state lives | one simple case runs from start to end | every required case | bad input, limits, failures | messages, docs, speed |
-| Report or article | who reads it, what they must decide | sections with one sentence each | each section makes its point | numbers, sources, exceptions | wording, layout |
-| Research question | what exactly is asked, what would answer it | list of sources, first rough answer | findings per sub-question | counter-evidence, weak spots | short answer on top |
-| Data analysis | decision, metric, which rows count | raw data to a rough result | all segments | outliers, gaps, rounding | charts, labels |
-| Event or trip | purpose, people, date, limits | rough schedule for all days | bookings per day | transfers, allergies, plan B | gifts, playlists |
-| Moving a system | what must never stop, how to go back | one unimportant case moved and moved back | all cases | permissions, time zones, leftovers | clean-up, handbook |
-| Course or training | what people can do afterwards | all lessons in one line each | lesson contents | exercises, solutions | slides, examples |
+In v20:
 
-## Signs that the order is wrong
-
-- You are improving something that may be deleted tomorrow.
-- A late layer contains a decision ("choose the format", "agree on the audience"). Decisions belong in layer 1.
-- Layer 2 is one finished part instead of the whole in rough form.
-- Nobody could say after layer 1 whether the direction is right.
-
-## How the script enforces it
-
-- Layers need scales that go from 1 to 5 and start with 1.
-- `touch` tells which files belong to a layer. Touching the files of a later layer is refused.
-- Every check runs all lower layers again.
-- A lower layer that breaks opens again, together with everything above it.
-
-If all layers work on the same file, `touch` cannot tell them apart. Then give the early layers a `check` that measures the result, so later work cannot damage it unnoticed.
+1. `goal`, `effect`, `rules`, scopes and acceptance criteria/proofs are protected by `contract lock`; a change to them goes through `foundation propose` (gate A real refs/evidence/coupling), fresh necessity critic (gate B revalidation), signed user token resolve, fresh coupling report and impact critic invalidation.
+2. Plan/card/order changes go through `bones recut --file RECUT.json` with fresh active unused critic lease, real evidence_refs; from must be state open and have no active lease/copy on from row (closed/replaced rejected; active lease/copy blocks recut with `active lease/copy on from row blocks recut; host confirm/merge/cleanup first`); old from row becomes state=replaced/replaced_by new (new inherits history/counters/swing; replaced ignored by finish/gate); structural recut (>1 row/card/task, shares, multiple modules, structural_risk:true) requires valid coupling_report for current scope. Derived criteria through contract amend or K extend must be equivalent decompositions with fresh plan_critic lease (actor/lease only; K extension purpose k_extension required for new_criteria/new_proofs/new_tasks/recut; K recut from open/non-replaced and no active lease/copy on from row, new absent, old replaced/new inherited). Parallel work uses F8 task copy/merge: lease.row_id binding + open row, active copies block finish/gate (`task copy not merged: PATH`), merged copies must be cleaned before gate (`task copy not cleaned: PATH`; cleanup marks cleaned=true only for full copy path or parent directory on `/` boundary, never partial subdir; cleanup canonicalizes `.`/`//` aliases (`T1/./W1`, `//T1/W1` → `T1/W1`), rejects `..`/absolute/drive/empty, and checks canonical full path or `/` boundary so T10/T1 prefixes never collide), transactional backup/rollback with rollback_problems/restored only on success, contract neighbor_checks, conflict reopens non-open row with reopen/merge_conflict (open row preserves round with merge_conflict_warning; CLI force commit only state_changed/row_reopened); active read_only lease blocks copy/merge.
+3. Each row has 12-event loop/swing; failures reclassified via row reclassify replay. Dispute replay marks old criterion+proof_version failure events superseded and replays rows (dispute_replays), new proof failures count normally. Pass resets active round; third return opens forced round; forced fail escalates user; active alarm records alarm_seq/created_ms and blocks row pass/merge/gate without valid N5 for current scope with checkpoint.alarm_seq >= alarm.alarm_seq (pre-alarm checkpoint stale). Claims/read_fully coverage validated by claims submit/cover (file_hash per entry; stale coverage fails already on cover and gate until resubmit with new hash).
+4. A fresh critic reads the plan before lock and checks that criteria can all be met at once, proofs actually measure the effect, and no false independence hides coupling; `coupling` triggers run where structurally relevant.
+5. Final release gate reruns real tests, validates fresh host state attestation for current state/audit/scope/tree basis (missing/stale/foreign signature gate_failed; gate --rerun needs fresh attestation after first gate commit), provider available/not paused, task copies merged and cleaned (`task copy not merged: PATH` for active, `task copy not cleaned: PATH` for merged without cleaned=true), coupling/N6/verifier per reviewed/unreviewed mode (alone lease/report frozen review_snapshot root+copies(all active task_copies + unregistered parent.copy with base_manifest)+expected_final_manifest+contract_hash/plan_hash with files_hash=digest(snapshot) recomputed at submit; submit recomputes current root and all snapshot copy manifests and rejects any edit; gate does not read mutable copy dirs: computes expected_final_manifest from snapshot, requires current root == expected, current contract/plan match and every snapshot copy merged+cleaned, read_only/mode checks; parent active and not paused at submit; only alone_review reports with valid snapshot rebind from old scope to final all-copy merged tree, gate records bound_scope_hash/accepted_scope_hash; normal reports require current scope), registry/exceptions; only finished (exit 0) PASS; exceptions/unreviewed explicitly NOT PASS. N6 always required including unreviewed via read-only same-session alone_review; gate --rerun compares tree/scope/results so adding required report unchanged tree valid; trust anchor ~/.bones-first/trust.json outside repo checked on load (self-hash/chain is self-consistency: same-account rehash passes load but stale attestation blocks gate; full protection needs OS isolation).

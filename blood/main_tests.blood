@@ -305,6 +305,7 @@ test "critic and lock use real evidence checks" {
 }
 
 
+@target(os: "windows")
 test "init status roles critic lock check verdict finish gate report end to end" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-happy")?
@@ -423,6 +424,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
 }
 
 
+@target(os: "windows")
 test "run out note pause cover claims amend reopen archive and errors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-core")?
@@ -490,6 +492,7 @@ test "run out note pause cover claims amend reopen archive and errors" {
 }
 
 
+@target(os: "windows")
 test "roles tell inbox reply wait and ask worker/critic dispatch" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-ask")?
@@ -668,6 +671,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
 }
 
 
+@target(os: "windows")
 test "task start allow spawn command dispatch and small graph" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-tasks")?

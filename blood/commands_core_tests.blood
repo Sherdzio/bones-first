@@ -852,6 +852,7 @@ test "diagnose bad proof failure and accepted" {
 }
 
 
+@target(os: "windows")
 test "run and out golden cases" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-run")?

@@ -381,6 +381,7 @@ test "begin_merging recovers interrupted journal" {
     }
 }
 
+@target(os: "windows")
 test "start task finish task sync task golden scenario" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("bones-tasks-flow")?

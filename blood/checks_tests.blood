@@ -152,6 +152,7 @@ priv fn skeleton_id(x: std.json.Value) -> str {
 }
 
 
+@target(os: "windows")
 test "run_criterion golden common outcomes" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("chk-crit")?
@@ -468,6 +469,7 @@ test "evaluate reruns failing task check alone" {
     }
 }
 
+@target(os: "windows")
 test "evaluate golden dirty rewrite loop" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-b")?

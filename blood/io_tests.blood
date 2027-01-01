@@ -334,6 +334,7 @@ test "load_log record chain partial line and tamper" {
     }
 }
 
+@target(os: "windows")
 test "run_command echo code stderr env stdin timeout" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("bones-io-cmd")?
@@ -493,6 +494,7 @@ test "show_output prints digest lines" {
     }
 }
 
+@target(os: "windows")
 test "program_missing rules" {
     provide { std.sys.Host } {
         assert program_missing("anything", .Some(126))

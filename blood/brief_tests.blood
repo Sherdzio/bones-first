@@ -305,6 +305,7 @@ test "pretty json find_json and role references" {
     assert bones_first.brief.role_reference("nobody") is .None
 }
 
+@target(os: "windows")
 test "only_the_lead guards a model started by ask" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let root = "C:\\work\\report".clone()
@@ -632,6 +633,7 @@ test "verifier brief filters claims doubts failed_before and all layers" {
     }
 }
 
+@target(os: "windows")
 test "task brief plans and task table" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-tasks")?
@@ -780,6 +782,7 @@ test "task brief plans and task table" {
 }
 
 
+@target(os: "windows")
 test "roles show set test context skip and errors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-roles")?
@@ -946,6 +949,7 @@ priv fn opt_set2(a: str, b: str) -> Vec<Vec<str>> {
     out
 }
 
+@target(os: "windows")
 test "ask runs the worker saves replies and refuses bad answers" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-ask")?

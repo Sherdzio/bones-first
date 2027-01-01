@@ -1,0 +1,483 @@
+namespace bones_first.v20impl
+
+// Evaluator leases, decision bases, real certificates and proof execution.
+
+pub fn row_decision_basis(rowv: std.json.Value) -> str {
+    bones_first.io.digest(rowv)
+}
+
+pub fn row_accept_decision_basis(rowv: std.json.Value, exception: std.json.Value) -> str {
+    bones_first.io.digest(vobj([("row", rowv.clone()), ("exception", exception.clone())]))
+}
+
+pub fn assignment_decision_basis(state: std.json.Value, aid: str) -> str {
+    let assign = jget(jget(state.clone(), "assignments"), aid.clone())
+    bones_first.io.digest(vobj([
+        ("assignment", assign),
+        ("actor_blocked", vstr("registry-strikes")),
+        ("strikes", jget(state.clone(), "strikes")),
+    ]))
+}
+
+pub fn pause_decision_basis(state: std.json.Value, action: str) -> str {
+    bones_first.io.digest(vobj([
+        ("action", vstr(action.clone())),
+        ("pause", jget(state.clone(), "pause")),
+        ("generation", vu(jnum(state.clone(), "generation"))),
+        ("phase", vu(jnum(state.clone(), "phase"))),
+        ("stopped", vb(jbool(state.clone(), "stopped"))),
+        ("active_leases", vu(active_leases(state.clone()).len())),
+    ]))
+}
+
+pub fn gate_retry_decision_basis(state: std.json.Value) -> str {
+    bones_first.io.digest(vobj([
+        ("gate_formal_counter", vu(jnum(state.clone(), "gate_formal_counter"))),
+        ("gate_formal_labels", vstrs(jstrs(state.clone(), "gate_formal_labels"))),
+        ("gate", jget(state.clone(), "gate")),
+    ]))
+}
+
+pub fn foundation_decision_basis(state: std.json.Value) -> str {
+    let f = jget(state.clone(), "foundation")
+    let crit = jget(f.clone(), "critic")
+    bones_first.io.digest(vobj([
+        ("foundation_id", vstr(jstr(f.clone(), "foundation_id"))),
+        ("diff_fingerprint", vstr(jstr(f.clone(), "diff_fingerprint"))),
+        ("evidence_hash", vstr(jstr(f.clone(), "evidence_hash"))),
+        ("proposal_scope_hash", vstr(jstr(f.clone(), "scope_hash"))),
+        ("current_scope_hash", vstr(jstr(state.clone(), "scope_hash"))),
+        ("critic_hash", vstr(bones_first.io.digest(crit))),
+        ("contract_hash", vstr(contract_scope_fingerprint(jget(state.clone(), "contract")))),
+    ]))
+}
+
+pub fn host_lease_basis(state: std.json.Value, lease_id: str) -> str {
+    let lease = jget(jget(state.clone(), "agents"), lease_id.clone())
+    bones_first.io.digest(vobj([
+        ("lease_id", vstr(lease_id.clone())),
+        ("lease", lease),
+        ("generation", vu(jnum(state.clone(), "generation"))),
+        ("phase", vu(jnum(state.clone(), "phase"))),
+        ("stopped", vb(jbool(state.clone(), "stopped"))),
+    ]))
+}
+
+// ---------------------------------------------------------------------------
+// Evaluator lease registry checks (no fresh:true JSON trust)
+// ---------------------------------------------------------------------------
+
+pub fn lease_check_evaluator(state: std.json.Value, role: str, actor: str, lease_id: str, purpose: str) -> Vec<str> {
+    let probs: Vec<str> = []
+    if actor.trim().is_empty() {
+        probs.push("evaluator actor_id required")
+    }
+    if lease_id.trim().is_empty() {
+        probs.push("evaluator lease_id required")
+    }
+    if probs.len() > 0 {
+        return probs
+    }
+    let agents = jget(state.clone(), "agents")
+    let lease = jget(agents.clone(), lease_id.clone())
+    if lease.is_null() || !std.json.Value.is_object(lease.clone()) {
+        probs.push("evaluator lease not found in registry: ${lease_id}")
+        return probs
+    }
+    let st = jstr(lease.clone(), "state")
+    if st != "active" {
+        probs.push("evaluator lease ${lease_id} is not active (state ${st})")
+    }
+    let lrole = jstr(lease.clone(), "role")
+    if lrole != role {
+        probs.push("lease role mismatch: expected ${role}, got ${lrole}")
+    }
+    let lactor = jstr(lease.clone(), "actor_id")
+    if lactor != actor {
+        probs.push("lease actor mismatch: expected ${actor}, got ${lactor}")
+    }
+    if actor_blocked(state.clone(), actor.clone()) {
+        probs.push("evaluator actor is blocked")
+    }
+    let used = jstrs(lease.clone(), "used_for")
+    for u in used {
+        if u == purpose {
+            probs.push("evaluator lease ${lease_id} already used for ${purpose}")
+        }
+    }
+    if jbool(lease.clone(), "read_only") || jbool(lease.clone(), "alone_review") {
+        let allowed_purpose = std.text.starts_with(purpose.clone(), "n6:") || std.text.starts_with(purpose.clone(), "verifier:") || std.text.starts_with(purpose.clone(), "coupling:")
+        if !allowed_purpose {
+            probs.push("read_only/alone_review lease ${lease_id} may only be used for report submissions (n6:, verifier:, coupling:); rejected for ${purpose}")
+        }
+    }
+    probs
+}
+
+pub fn lease_mark_used(state: std.json.Value, lease_id: str, purpose: str) -> std.json.Value {
+    let agents = jget(state.clone(), "agents")
+    let lease = jget(agents.clone(), lease_id.clone())
+    if lease.is_null() || !std.json.Value.is_object(lease.clone()) {
+        return state.clone()
+    }
+    let mut_used = jstrs(lease.clone(), "used_for")
+    mut_used.push(purpose.clone())
+    let nl = jset_many(lease, [("used_for", vstrs(mut_used)), ("valid_report", vb(true))])
+    jset(state.clone(), "agents", jset(agents, lease_id.clone(), nl))
+}
+
+pub fn manifest_author(state: std.json.Value, manifest: std.json.Value) -> str {
+    let a = jstr(manifest.clone(), "author_id")
+    if !a.is_empty() {
+        return a
+    }
+    let _ = state
+    "".clone()
+}
+
+// ---------------------------------------------------------------------------
+// Row operations carrying verifiable evidence details
+// ---------------------------------------------------------------------------
+
+pub fn make_detail_op(opname: str, accepted: bool, detail: std.json.Value) -> HistOp {
+    HistOp {
+        op: opname.clone(),
+        event_id: "".clone(),
+        etype: "".clone(),
+        cause: "".clone(),
+        writer: "".clone(),
+        accepted: accepted,
+        quote: "".clone(),
+        basis_hash: "".clone(),
+        exception: .Null,
+        detail: detail.clone(),
+    }
+}
+
+pub fn row_analysis_with_detail(rowv: std.json.Value, accepted: bool, detail: std.json.Value) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let why = analysis_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["analysis rejected: ${why}"])), ("reason", vstr(why)), ("row", rowv.clone())])
+    }
+    r.history.push(make_detail_op("analysis", accepted, detail))
+    let next = replay_row(r)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("limit", vstr(next.limit.clone())),
+        ("forced_fail", vb(next.state == "forced_fail")),
+    ])
+}
+
+pub fn row_controller_with_detail(rowv: std.json.Value, accepted: bool, detail: std.json.Value) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    let why = controller_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["controller rejected: ${why}"])), ("reason", vstr(why)), ("row", rowv.clone())])
+    }
+    r.history.push(make_detail_op("controller", accepted, detail))
+    let next = replay_row(r)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("row", row_to_json(next.clone())),
+        ("limit", vstr(next.limit.clone())),
+    ])
+}
+
+pub fn row_append_check_detail(rowv: std.json.Value, detail: std.json.Value) -> std.json.Value {
+    let r = row_from_json(rowv.clone())
+    r.history.push(make_detail_op("check", false, detail))
+    let next = replay_row(r)
+    row_to_json(next)
+}
+
+// ---------------------------------------------------------------------------
+// Real analysis and direction-controller certificates
+// ---------------------------------------------------------------------------
+
+pub fn prior_analysis_fingerprints(rowv: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in jarr(rowv.clone(), "history") {
+        if jstr(h.clone(), "op") == "analysis" {
+            let fp = jstr(jget(h.clone(), "detail"), "proof_fingerprint")
+            if !fp.is_empty() {
+                out.push(fp)
+            }
+        }
+    }
+    out
+}
+
+pub fn validate_analysis_certificate(state: std.json.Value, rowv: std.json.Value, cert: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(cert.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["analysis certificate must be a JSON object"])), ("detail", vnull())])
+    }
+    let cid = jstr(cert.clone(), "criterion_id")
+    if cid.trim().is_empty() {
+        probs.push("analysis certificate needs criterion_id")
+    }
+    let fp = jstr(cert.clone(), "proof_fingerprint")
+    if fp.trim().is_empty() {
+        probs.push("analysis certificate needs proof_fingerprint")
+    } else if prior_analysis_fingerprints(rowv.clone()).contains(fp.clone()) {
+        probs.push("proof_fingerprint was already used in an earlier analysis")
+    }
+    let repro_cmd = jstr(cert.clone(), "repro_command")
+    let exp_cmd = jstr(cert.clone(), "experiment_command")
+    let out_hash = jstr(cert.clone(), "output_hash")
+    if repro_cmd.trim().is_empty() {
+        probs.push("analysis certificate needs repro_command")
+    }
+    if exp_cmd.trim().is_empty() {
+        probs.push("analysis certificate needs experiment_command")
+    }
+    if out_hash.trim().is_empty() {
+        probs.push("analysis certificate needs output_hash of experiment output")
+    }
+    let repro_exit_i = bones_first.contract.as_int(jget(cert.clone(), "repro_exit"))
+    let repro_exit: i64 = repro_exit_i ?? 0
+    if repro_exit == 0 || repro_exit_i is .None {
+        probs.push("analysis certificate needs nonzero integer repro_exit")
+    }
+    let refs = jarr(cert.clone(), "refs")
+    let rp = refs_problems(root.clone(), refs.clone())
+    for p in rp {
+        probs.push(p.clone())
+    }
+    let witness = jarr(cert.clone(), "witness_files")
+    if witness.len() > 0 {
+        let wp = check_hash_artifacts(root.clone(), witness.clone())
+        for p in wp {
+            probs.push(p.clone())
+        }
+    }
+    let critic = jget(cert.clone(), "critic")
+    let c_actor = jstr(critic.clone(), "actor_id")
+    let c_lease = jstr(critic.clone(), "lease_id")
+    let lp = lease_check_evaluator(state.clone(), "critic", c_actor.clone(), c_lease.clone(), "analysis:${jstr(rowv.clone(), "id")}")
+    for p in lp {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("detail", vnull())])
+    }
+    // reproduction must reproduce the symptom with the declared nonzero exit
+    let r1 = run_shell_checked(root.clone(), repro_cmd.clone(), timeout_s)
+    if !jbool(r1.clone(), "ok") {
+        for p in jstrs(r1.clone(), "problems") {
+            probs.push("repro: ${p}")
+        }
+    } else {
+        match bones_first.contract.as_int(jget(r1.clone(), "exit_code")) {
+            .Some(code) => if code != repro_exit {
+                probs.push("repro exit mismatch: expected ${repro_exit}, got ${code}")
+            },
+            .None => probs.push("repro command did not return an exit code"),
+        }
+    }
+    // experiment must succeed and its actual output hash must match the certificate
+    let r2 = run_shell_checked(root.clone(), exp_cmd.clone(), timeout_s)
+    let mut_actual_hash = "".clone()
+    if !jbool(r2.clone(), "ok") {
+        for p in jstrs(r2.clone(), "problems") {
+            probs.push("experiment: ${p}")
+        }
+    } else {
+        if !jbool(r2.clone(), "exit_ok") {
+            probs.push("experiment command did not exit 0")
+        }
+        mut_actual_hash = jstr(r2.clone(), "output_hash")
+        if mut_actual_hash != out_hash {
+            probs.push("experiment output_hash mismatch: certificate claims ${out_hash}, actual ${mut_actual_hash}")
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("detail", vnull())])
+    }
+    let detail = vobj([
+        ("proof_fingerprint", vstr(fp.clone())),
+        ("criterion_id", vstr(cid.clone())),
+        ("repro_command", vstr(repro_cmd.clone())),
+        ("repro_exit", std.json.Value.from_i64(repro_exit)),
+        ("experiment_command", vstr(exp_cmd.clone())),
+        ("experiment_exit_code", vu(0)),
+        ("output_hash", vstr(mut_actual_hash.clone())),
+        ("refs", vlist(refs.clone())),
+        ("witness_files", vlist(witness.clone())),
+        ("critic", critic.clone()),
+        ("critic_lease_id", vstr(c_lease.clone())),
+    ])
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("detail", detail)])
+}
+
+pub fn row_analysis_cert(state: std.json.Value, rid: str, cert: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let rows = jget(state.clone(), "rows")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row not found: ${rid}"])), ("state", state.clone())])
+    }
+    let r = row_from_json(rowv.clone())
+    let why = analysis_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["analysis rejected: ${why}"])), ("state", state.clone())])
+    }
+    let val = validate_analysis_certificate(state.clone(), rowv.clone(), cert.clone(), root.clone(), timeout_s)
+    let mut_state = state.clone()
+    let mut_row = rowv.clone()
+    if !jbool(val.clone(), "ok") {
+        let rej = row_analysis(rowv.clone(), false)
+        if jbool(rej.clone(), "ok") {
+            mut_row = jget(rej.clone(), "row")
+            mut_state = jset(mut_state, "rows", jset(rows, rid.clone(), mut_row.clone()))
+        } else {
+            let _ = rej
+        }
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", jget(val.clone(), "problems")),
+            ("accepted", vb(false)),
+            ("row", mut_row),
+            ("state", mut_state),
+        ])
+    }
+    let detail = jget(val.clone(), "detail")
+    let acc = row_analysis_with_detail(rowv.clone(), true, detail.clone())
+    if !jbool(acc.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(acc.clone(), "problems")), ("state", state.clone())])
+    }
+    mut_row = jget(acc.clone(), "row")
+    mut_state = jset(mut_state, "rows", jset(rows, rid.clone(), mut_row.clone()))
+    let lease_id = jstr(jget(detail.clone(), "critic"), "lease_id")
+    mut_state = lease_mark_used(mut_state, lease_id, "analysis:${rid}")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("accepted", vb(true)),
+        ("row", mut_row),
+        ("state", mut_state),
+        ("proof_fingerprint", vstr(jstr(detail.clone(), "proof_fingerprint"))),
+    ])
+}
+
+pub fn prior_controller_fingerprints(rowv: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in jarr(rowv.clone(), "history") {
+        if jstr(h.clone(), "op") == "controller" {
+            let fp = jstr(jget(h.clone(), "detail"), "report_fingerprint")
+            if !fp.is_empty() {
+                out.push(fp)
+            }
+        }
+    }
+    out
+}
+
+pub fn validate_controller_certificate(state: std.json.Value, rowv: std.json.Value, cert: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(cert.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["controller certificate must be a JSON object"])), ("detail", vnull())])
+    }
+    let direction = jstr(cert.clone(), "direction")
+    if direction != "wider" && direction != "deeper" {
+        probs.push("controller certificate needs direction wider|deeper")
+    }
+    for key in ["gaps", "areas", "questions", "excluded_alternatives", "refs"] {
+        if !std.json.Value.is_array(jget(cert.clone(), key)) {
+            probs.push("controller certificate needs ${key} list")
+        }
+    }
+    let gaps = jarr(cert.clone(), "gaps")
+    let areas = jarr(cert.clone(), "areas")
+    if gaps.len() == 0 && areas.len() == 0 {
+        probs.push("controller certificate needs gaps or areas")
+    }
+    let rep = jget(cert.clone(), "report_coverage")
+    if !std.json.Value.is_object(rep.clone()) {
+        probs.push("controller certificate needs report_coverage object")
+    }
+    let fp = jstr(cert.clone(), "report_fingerprint")
+    if fp.trim().is_empty() {
+        probs.push("controller certificate needs report_fingerprint")
+    } else if prior_controller_fingerprints(rowv.clone()).contains(fp.clone()) {
+        probs.push("controller report_fingerprint already used")
+    }
+    let refs = jarr(cert.clone(), "refs")
+    let rp = refs_problems(root.clone(), refs.clone())
+    for p in rp {
+        probs.push(p.clone())
+    }
+    let critic = jget(cert.clone(), "critic")
+    let c_actor = jstr(critic.clone(), "actor_id")
+    let c_lease = jstr(critic.clone(), "lease_id")
+    let lp = lease_check_evaluator(state.clone(), "critic", c_actor.clone(), c_lease.clone(), "controller:${jstr(rowv.clone(), "id")}")
+    for p in lp {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("detail", vnull())])
+    }
+    let detail = vobj([
+        ("report_fingerprint", vstr(fp.clone())),
+        ("direction", vstr(direction.clone())),
+        ("gaps", vlist(gaps.clone())),
+        ("areas", vlist(areas.clone())),
+        ("questions", vlist(jarr(cert.clone(), "questions"))),
+        ("excluded_alternatives", vlist(jarr(cert.clone(), "excluded_alternatives"))),
+        ("report_coverage", rep.clone()),
+        ("refs", vlist(refs.clone())),
+        ("critic", critic.clone()),
+        ("critic_lease_id", vstr(c_lease.clone())),
+    ])
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("detail", detail)])
+}
+
+pub fn row_controller_cert(state: std.json.Value, rid: str, cert: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let rows = jget(state.clone(), "rows")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row not found: ${rid}"])), ("state", state.clone())])
+    }
+    let r = row_from_json(rowv.clone())
+    let why = controller_allowed(r.clone())
+    if why != "" {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["controller rejected: ${why}"])), ("state", state.clone())])
+    }
+    let val = validate_controller_certificate(state.clone(), rowv.clone(), cert.clone(), root.clone())
+    let mut_state = state.clone()
+    let mut_row = rowv.clone()
+    if !jbool(val.clone(), "ok") {
+        let rej = row_controller(rowv.clone(), false)
+        if jbool(rej.clone(), "ok") {
+            mut_row = jget(rej.clone(), "row")
+            mut_state = jset(mut_state, "rows", jset(rows, rid.clone(), mut_row.clone()))
+        }
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", jget(val.clone(), "problems")),
+            ("accepted", vb(false)),
+            ("row", mut_row),
+            ("state", mut_state),
+        ])
+    }
+    let detail = jget(val.clone(), "detail")
+    let acc = row_controller_with_detail(rowv.clone(), true, detail.clone())
+    if !jbool(acc.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(acc.clone(), "problems")), ("state", state.clone())])
+    }
+    mut_row = jget(acc.clone(), "row")
+    mut_state = jset(mut_state, "rows", jset(rows, rid.clone(), mut_row.clone()))
+    let lease_id = jstr(jget(detail.clone(), "critic"), "lease_id")
+    mut_state = lease_mark_used(mut_state, lease_id, "controller:${rid}")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("accepted", vb(true)),
+        ("row", mut_row),
+        ("state", mut_state),
+        ("direction", vstr(jstr(detail.clone(), "direction"))),
+    ])
+}

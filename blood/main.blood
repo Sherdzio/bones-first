@@ -1,4 +1,4 @@
-namespace bones_first
+﻿namespace bones_first
 
 
 priv fn write_stdout_raw(text: str) -> bool needs { std.sys.Stdio } {
@@ -687,14 +687,11 @@ pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     dispatch(root_arg, root, parsed.invocation)
 }
 
+// Legacy implementation kept only for legacy Blood unit tests; the shipped
+// binary entry is bones_first.v20.main (and calling bones_first.main also
+// delegates to the v20 CLI so there is one product CLI).
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let args = std.os.args()
-        let code = run(args)
-        if code < 0 || code > 255 {
-            1
-        } else {
-            code.to_u8()
-        }
+        bones_first.v20impl.cli_main()
     }
 }

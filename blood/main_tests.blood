@@ -1,4 +1,4 @@
-namespace bones_first.main_tests
+﻿namespace bones_first.main_tests
 
 priv const STANDARD_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"sharpened":{"understood":"an internal report page that always shows the greeting clearly","professional":["valid markup","clear wording"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the greeting","proposals":[]},"why_no_split":"one page and its guide, one agent does both","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cmd /c exit 0"},{"id":"J1","text":"the guide reads clearly","judge":"Does the guide read clearly?","watch":["docs/guide.md"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"C2","text":"the second command passes","check":"cmd /c exit 0"}]}]}"#
 
@@ -239,10 +239,19 @@ test "help version parse errors and rootless behavior" {
 
         let fresh = join_path(tmp.clone(), "fresh")
         let req = "Make a small widget that always works correctly"
-        let (ic, io, ie) = run_cli(["--root".clone(), fresh.clone(), "init".clone(), "--size".clone(), "small".clone(), "--request".clone(), req.clone()])?
+        let roles_file = join_path(tmp.clone(), "roles.json")
+        let roles_obj = std.json.object()
+        for pair in [("critic", "Carl"), ("worker", "Wendy"), ("verifier", "Vera")] {
+            let o = std.json.object()
+            o.push("name", .Str(pair.1.clone()))
+            roles_obj.push(pair.0.clone(), o.finish())
+        }
+        bones_first.io.write_json(roles_file.clone(), roles_obj.finish())?
+        std.sys.Env.Test.set("BONES_ROLES", roles_file.clone())
+        let (ic, io, ie) = run_cli(["--root".clone(), fresh.clone(), "init".clone(), "--request".clone(), req.clone()])?
         assert ic == 0 && ie == ""
         let cpath = bones_first.io.P(fresh.clone(), ["contract.json".clone()])
-        let want_init = "Created ${cpath}\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones status\n"
+        let want_init = "Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones roles --set ROLE NAME [COMMAND]\nCreated ${cpath}\nThe request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones status\n"
         assert io == want_init
         assert std.sys.Fs.exists(cpath.clone())?
 
@@ -319,7 +328,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
         std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
 
         let req = "Please build the report page and keep the guide accurate for every case we listed"
-        let (ic, init_out, init_err) = run_cli(["--root".clone(), root.clone(), "init".clone(), "--request".clone(), req.clone(), "--kind".clone(), "general".clone(), "--size".clone(), "standard".clone(), "--worker".clone(), "Wendy".clone()])?
+        let (ic, init_out, init_err) = run_cli(["--root".clone(), root.clone(), "init".clone(), "--request".clone(), req.clone(), "--kind".clone(), "general".clone(), "--worker".clone(), "Wendy".clone()])?
         assert ic == 0 && init_err == ""
         let cpath = bones_first.io.P(root.clone(), ["contract.json".clone()])
         let want_init = "Roles: critic = Carl, worker = Wendy, verifier = Vera. Tell the user; to change one: bones roles --set ROLE NAME [COMMAND]\nCreated ${cpath}\nThe request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.\nReplace every TODO. Drop layers you do not need, keep the order from big picture to detail.\nNEXT: fill in .bones/contract.json, then bones status\n"

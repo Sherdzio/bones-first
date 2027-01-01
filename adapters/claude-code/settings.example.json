@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "S=\"$HOME/.claude/skills/bones-first/blood/bones\"; [ -x \"$S\" ] || S=\"$HOME/.claude/skills/bones-first/blood/bones.exe\"; [ -x \"$S\" ] || exit 0; \"$S\" hook-stop",
+            "command": "S=\"$HOME/.claude/skills/bones-first/blood/bones\"; [ -x \"$S\" ] || S=\"$HOME/.claude/skills/bones-first/blood/bones.exe\"; [ -x \"$S\" ] || exit 0; [ -f .bones/v20/state.json ] || exit 0; \"$S\" status",
             "timeout": 30
           }
         ]

@@ -1,0 +1,1806 @@
+namespace bones_first.v20impl
+
+// Real N1/foundation evidence gates, real dispute execution, real row checks,
+// release reports (coupling/N6/verifier/impact) and protected cleanup.
+
+pub fn active_proof_for(contract: std.json.Value, cid: str) -> Option<std.json.Value> {
+    let proofs = jarr(contract.clone(), "proofs")
+    let mut_found: Option<std.json.Value> = .None
+    let mut_best: u64 = 0
+    for p in proofs {
+        if jstr(p.clone(), "criterion_id") == cid && jstr(p.clone(), "status") != "superseded_bad_proof" {
+            let v = jnum(p.clone(), "proof_version")
+            if mut_found is .None || v > mut_best {
+                mut_best = v
+                mut_found = .Some(p.clone())
+            }
+        }
+    }
+    mut_found
+}
+
+pub fn evidence_commands_problems(root: str, cmds: Vec<std.json.Value>, timeout_s: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let probs: Vec<str> = []
+    for c in cmds {
+        let cmd = jstr(c.clone(), "command")
+        let exp = bones_first.contract.as_int(jget(c.clone(), "expected_exit")) ?? 0
+        let want_hash = jstr(c.clone(), "output_hash")
+        let run = run_shell_checked(root.clone(), cmd.clone(), timeout_s)
+        if !jbool(run.clone(), "ok") {
+            for p in jstrs(run.clone(), "problems") {
+                probs.push("evidence command '${cmd}': ${p}")
+            }
+            continue
+        }
+        match bones_first.contract.as_int(jget(run.clone(), "exit_code")) {
+            .Some(code) => {
+                let ok = if exp == 0 { code == 0 } else { code != 0 };
+                if !ok {
+                    probs.push("evidence command '${cmd}' exit ${code} does not match expected ${exp}")
+                }
+                if !want_hash.is_empty() && jstr(run.clone(), "output_hash") != want_hash {
+                    probs.push("evidence command '${cmd}' output_hash mismatch")
+                }
+            },
+            .None => probs.push("evidence command '${cmd}' returned no exit code"),
+        }
+    }
+    probs
+}
+
+pub fn check_coupling_report_real(root: str, report: std.json.Value, scope_hash: str) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    let base = validate_coupling_report(report.clone(), scope_hash.clone())
+    for p in base {
+        probs.push(p.clone())
+    }
+    let refs = jarr(report.clone(), "evidence_refs")
+    if refs.len() == 0 {
+        probs.push("coupling report needs evidence_refs (file:line/range/symbol or hash refs)")
+    } else {
+        let rp = refs_problems(root.clone(), refs)
+        for p in rp {
+            probs.push(p.clone())
+        }
+    }
+    probs
+}
+
+pub fn proposal_packet_problems(root: str, packet: std.json.Value, scope_hash: str, timeout_s: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let probs: Vec<str> = []
+    let refs = jarr(packet.clone(), "evidence_refs")
+    if refs.len() == 0 {
+        probs.push("foundation packet needs evidence_refs (real file:line/hash references)")
+    } else {
+        let rp = refs_problems(root.clone(), refs)
+        for p in rp {
+            probs.push(p.clone())
+        }
+    }
+    let arts = jarr(packet.clone(), "evidence_artifacts")
+    if arts.len() > 0 {
+        let ap = check_hash_artifacts(root.clone(), arts)
+        for p in ap {
+            probs.push(p.clone())
+        }
+    }
+    let cmds = jarr(packet.clone(), "evidence_commands")
+    let cp = evidence_commands_problems(root.clone(), cmds, timeout_s)
+    for p in cp {
+        probs.push(p.clone())
+    }
+    let rep = jget(packet.clone(), "coupling_report")
+    if rep.is_null() || !std.json.Value.is_object(rep.clone()) {
+        probs.push("foundation packet needs coupling_report object")
+    } else {
+        let rp = check_coupling_report_real(root.clone(), rep, scope_hash.clone())
+        for p in rp {
+            probs.push(p.clone())
+        }
+    }
+    let ev = jget(packet.clone(), "evidence")
+    let eh_given = jstr(packet.clone(), "evidence_hash")
+    if !eh_given.is_empty() && !ev.is_null() {
+        let computed = bones_first.io.digest(ev.clone())
+        if computed != eh_given {
+            probs.push("foundation packet evidence_hash does not match evidence")
+        }
+    }
+    if jarr(packet.clone(), "alternatives").len() == 0 {
+        probs.push("foundation packet needs alternatives tried within the fixed goal")
+    }
+    probs
+}
+
+pub fn foundation_propose_real(state: std.json.Value, packet: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs = proposal_packet_problems(root.clone(), packet.clone(), scope.clone(), timeout_s)
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone()), ("gate", vstr("A"))])
+    }
+    let r = foundation_propose(st0.clone(), packet.clone())
+    if !jbool(r.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(r.clone(), "problems")), ("state", state.clone()), ("gate", vstr("A"))])
+    }
+    let ns = jget(r.clone(), "state")
+    let f = jget(ns.clone(), "foundation")
+    let nf = jset_many(f.clone(), [
+        ("evidence_refs", vlist(jarr(packet.clone(), "evidence_refs"))),
+        ("evidence_commands", vlist(jarr(packet.clone(), "evidence_commands"))),
+        ("evidence_artifacts", vlist(jarr(packet.clone(), "evidence_artifacts"))),
+        ("coupling_report_hash", vstr(bones_first.io.digest(jget(packet.clone(), "coupling_report")))),
+        ("gates", vobj([("a", vb(true)), ("b", vb(false))])),
+        ("gate_a_checked", vb(true)),
+    ])
+    let next = jset(ns.clone(), "foundation", nf)
+    let next_scope = jstr(next.clone(), "scope_hash")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next),
+        ("foundation_id", vstr(jstr(r.clone(), "foundation_id"))),
+        ("evidence_hash", vstr(jstr(r.clone(), "evidence_hash"))),
+        ("diff_fingerprint", vstr(jstr(r.clone(), "diff_fingerprint"))),
+        ("scope_hash", vstr(next_scope)),
+    ])
+}
+
+pub fn foundation_critic_real(state: std.json.Value, review: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let probs: Vec<str> = []
+    let f = jget(st0.clone(), "foundation")
+    if jstr(f.clone(), "status") != "pending" {
+        probs.push("foundation proposal is not pending")
+    }
+    let refs = jarr(review.clone(), "evidence_refs")
+    if refs.len() == 0 {
+        probs.push("necessity critic review needs evidence_refs")
+    } else {
+        for p in refs_problems(root.clone(), refs) {
+            probs.push(p.clone())
+        }
+    }
+    let cmds = jarr(review.clone(), "evidence_commands")
+    for p in evidence_commands_problems(root.clone(), cmds, timeout_s) {
+        probs.push(p.clone())
+    }
+    let actor = jstr(review.clone(), "actor_id")
+    let lease = jstr(review.clone(), "lease_id")
+    for p in lease_check_evaluator(st0.clone(), "critic", actor.clone(), lease.clone(), "foundation_critic") {
+        probs.push(p.clone())
+    }
+    // gate B: the proposal package must still match the current real tree/scope
+    if jstr(st0.clone(), "scope_hash") != jstr(f.clone(), "scope_hash") {
+        probs.push("gate B failed: proposal scope_hash is stale against current tree")
+    }
+    let arts = jarr(f.clone(), "evidence_artifacts")
+    for p in check_hash_artifacts(root.clone(), arts) {
+        probs.push(p.clone())
+    }
+    let prefs = jarr(f.clone(), "evidence_refs")
+    for p in refs_problems(root.clone(), prefs) {
+        probs.push(p.clone())
+    }
+    let old_cmds = jarr(f.clone(), "evidence_commands")
+    for p in evidence_commands_problems(root.clone(), old_cmds, timeout_s) {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone()), ("gate", vstr("B"))])
+    }
+    let r = foundation_critic(st0.clone(), review.clone())
+    if !jbool(r.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(r.clone(), "problems")), ("state", state.clone()), ("gate", vstr("B"))])
+    }
+    let ns = jget(r.clone(), "state")
+    let f2 = jget(ns.clone(), "foundation")
+    let gates = jget(f2.clone(), "gates")
+    let ng = if std.json.Value.is_object(gates.clone()) {
+        jset(gates, "b", vb(true))
+    } else {
+        vobj([("a", vb(true)), ("b", vb(true))])
+    }
+    let nf = jset_many(f2.clone(), [
+        ("gates", ng),
+        ("gate_b_checked", vb(true)),
+        ("critic_review_hash", vstr(bones_first.io.digest(review.clone()))),
+    ])
+    let next = jset(ns.clone(), "foundation", nf)
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next),
+        ("decision", vstr(jstr(r.clone(), "decision"))),
+        ("necessary", vb(jbool(r.clone(), "necessary"))),
+    ])
+}
+
+pub fn foundation_resolve_real(state: std.json.Value, token: std.json.Value, pubkey_hex: str, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let f = jget(st0.clone(), "foundation")
+    let status = jstr(f.clone(), "status")
+    if status == "pending" || status == "awaiting_user" {
+        let probs: Vec<str> = []
+        if !jbool(jget(f.clone(), "gates"), "b") {
+            probs.push("gate B has not passed for this foundation proposal")
+        }
+        let arts = jarr(f.clone(), "evidence_artifacts")
+        for p in check_hash_artifacts(root.clone(), arts) {
+            probs.push(p.clone())
+        }
+        let refs = jarr(f.clone(), "evidence_refs")
+        for p in refs_problems(root.clone(), refs) {
+            probs.push(p.clone())
+        }
+        let cmds = jarr(f.clone(), "evidence_commands")
+        for p in evidence_commands_problems(root.clone(), cmds, timeout_s) {
+            probs.push(p.clone())
+        }
+        let rep = jget(f.clone(), "coupling_report")
+        if std.json.Value.is_object(rep.clone()) {
+            for p in check_coupling_report_real(root.clone(), rep, jstr(f.clone(), "scope_hash")) {
+                probs.push(p.clone())
+            }
+        }
+        if probs.len() > 0 {
+            return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+        }
+    }
+    let r = foundation_resolve(st0.clone(), token.clone(), pubkey_hex)
+    if !jbool(r.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(r.clone(), "problems")), ("state", jget(r.clone(), "state")), ("reason", vstr(jstr(r.clone(), "reason")))])
+    }
+    if jstr(r.clone(), "status") != "approved" {
+        return vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", jget(r.clone(), "state")), ("status", vstr(jstr(r.clone(), "status"))), ("idempotent", vb(jbool(r.clone(), "idempotent")))])
+    }
+    let ns = jget(r.clone(), "state")
+    let old_scope = jstr(f.clone(), "scope_hash")
+    let refreshed = refresh_scope_tree(root.clone(), ns.clone())
+    let new_scope = jstr(refreshed.clone(), "scope_hash")
+    let pf0 = jget(refreshed.clone(), "post_foundation")
+    let pf = jset_many(pf0.clone(), [
+        ("old_scope_hash", vstr(old_scope.clone())),
+        ("new_scope_hash", vstr(new_scope.clone())),
+        ("scope_hash", vstr(new_scope.clone())),
+        ("coupling_required", vb(true)),
+        ("coupling_done", vb(false)),
+        ("impact_critics_required", vb(true)),
+        ("impact_done", vb(false)),
+        ("deterministic_invalidations", vstrs(jrow_ids(refreshed.clone()))),
+    ])
+    let next = jset(refreshed.clone(), "post_foundation", pf)
+    let nf = jget(jget(next.clone(), "foundation"), "foundation")
+    let next2 = jset(next.clone(), "foundation", jset(nf, "new_scope_hash", vstr(new_scope.clone())))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", next2),
+        ("status", vstr("approved")),
+        ("new_scope_hash", vstr(new_scope.clone())),
+        ("scope_hash", vstr(new_scope)),
+        ("lock_hash", vstr(jstr(r.clone(), "lock_hash"))),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Real row check/pass (never trusts a boolean)
+// ---------------------------------------------------------------------------
+
+pub fn row_check_real(state: std.json.Value, rid: str, cid: str, writer: str, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let rows = jget(st0.clone(), "rows")
+    let rowv = jget(rows.clone(), rid.clone())
+    if rowv.is_null() || !std.json.Value.is_object(rowv.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["row not found: ${rid}"])), ("state", st0.clone())])
+    }
+    let current_scope = jstr(st0.clone(), "scope_hash")
+    let alarm_active = jbool(st0.clone(), "alarm_required") || jbool(st0.clone(), "coupling_alarm") || jbool(jget(st0.clone(), "coupling_alarm_record"), "active")
+    let contract = jget(st0.clone(), "contract")
+    let proof_opt = active_proof_for(contract.clone(), cid.clone())
+    match proof_opt {
+        .None => return vobj([("ok", vb(false)), ("problems", vstrs(["no active proof for criterion ${cid}"])), ("state", st0.clone())]),
+        .Some(proof) => {
+            if jstr(proof.clone(), "kind") != "check" {
+                return vobj([("ok", vb(false)), ("problems", vstrs(["criterion ${cid} proof is not check (judge requires verifier report)"])), ("state", st0.clone())])
+            }
+            let cmd = jstr(proof.clone(), "command")
+            let run = run_shell_checked(root.clone(), cmd.clone(), timeout_s)
+            if !jbool(run.clone(), "ok") {
+                return vobj([("ok", vb(false)), ("problems", jget(run.clone(), "problems")), ("state", st0.clone())])
+            }
+            let exit_code = bones_first.contract.as_int(jget(run.clone(), "exit_code")) ?? 1
+            let pass = exit_code == 0
+            let scope_h = jstr(st0.clone(), "scope_hash")
+            let detail = vobj([
+                ("criterion_id", vstr(cid.clone())),
+                ("proof_version", vu(jnum(proof.clone(), "proof_version"))),
+                ("kind", vstr("check")),
+                ("command", vstr(cmd.clone())),
+                ("normalized_command", vstr(cmd.trim().replace("\\", "/"))),
+                ("exit_code", std.json.Value.from_i64(exit_code)),
+                ("output_hash", vstr(jstr(run.clone(), "output_hash"))),
+                ("code_hash", vstr(scope_h.clone())),
+                ("pass", vb(pass)),
+            ])
+            let mut_row = row_append_check_detail(rowv.clone(), detail.clone())
+            if pass {
+                if alarm_active && !valid_n5_for_scope(st0.clone(), current_scope.clone()) {
+                    return vobj([
+                        ("ok", vb(false)),
+                        ("problems", vstrs(["active coupling alarm requires a valid N5 checkpoint for current scope before row pass"])),
+                        ("pass", vb(false)),
+                        ("row", rowv),
+                        ("state", st0),
+                        ("criterion_id", vstr(cid)),
+                    ])
+                }
+                let r = row_pass(mut_row.clone())
+                if !jbool(r.clone(), "ok") {
+                    return vobj([("ok", vb(false)), ("problems", jget(r.clone(), "problems")), ("state", st0.clone())])
+                }
+                let mut_next = jset(st0.clone(), "rows", jset(rows, rid.clone(), jget(r.clone(), "row")))
+                mut_next = mark_writer_delivered(mut_next, rid.clone(), writer.clone())
+                let next = mut_next
+                return vobj([
+                    ("ok", vb(true)),
+                    ("problems", vstrs([])),
+                    ("pass", vb(true)),
+                    ("row", jget(r.clone(), "row")),
+                    ("state", next),
+                    ("criterion_id", vstr(cid)),
+                    ("exit_code", vu(0)),
+                    ("output_hash", vstr(jstr(detail.clone(), "output_hash"))),
+                ])
+            }
+            let w = if writer.is_empty() { "check:${cid}" } else { writer.clone() }
+            let ev_detail = vobj([
+                ("criterion_id", vstr(cid.clone())),
+                ("proof_version", vu(jnum(proof.clone(), "proof_version"))),
+            ])
+            let ev = row_event_with_detail(mut_row.clone(), "check-fail:${rid}:${cid}", "work_failure", "work", w, ev_detail)
+            let mut_state = st0.clone()
+            let mut_probs: Vec<str> = []
+            if jbool(ev.clone(), "ok") {
+                mut_state = jset(mut_state, "rows", jset(rows, rid.clone(), jget(ev.clone(), "row")))
+            } else {
+                for p in jstrs(ev.clone(), "problems") {
+                    mut_probs.push(p.clone())
+                }
+            }
+            vobj([
+                ("ok", vb(false)),
+                ("problems", vstrs(mut_probs)),
+                ("pass", vb(false)),
+                ("row", jget(jget(mut_state.clone(), "rows"), rid.clone())),
+                ("state", mut_state),
+                ("criterion_id", vstr(cid)),
+                ("exit_code", std.json.Value.from_i64(exit_code)),
+                ("output_hash", vstr(jstr(detail.clone(), "output_hash"))),
+            ])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real dispute: runs old and new proof on frozen control cases
+// ---------------------------------------------------------------------------
+
+pub fn run_dispute_real(contract: std.json.Value, oldp: std.json.Value, newp: std.json.Value, cases: Vec<std.json.Value>, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let old_tpl = jstr(oldp.clone(), "case_command")
+    let old_cmd = if old_tpl.is_empty() { jstr(oldp.clone(), "command") } else { old_tpl }
+    let new_tpl = jstr(newp.clone(), "case_command")
+    let new_cmd = if new_tpl.is_empty() { jstr(newp.clone(), "command") } else { new_tpl }
+    let mut_cases: Vec<std.json.Value> = []
+    let mut_probs: Vec<str> = []
+    let mut_has_good = false
+    let mut_has_bad = false
+    for c in cases {
+        let inp = case_input(c.clone())
+        let exp = case_expected_exit(c.clone())
+        if exp == 0 {
+            mut_has_good = true
+        } else {
+            mut_has_bad = true
+        }
+        let old_run = run_shell_checked(root.clone(), substitute_case(old_cmd.clone(), inp.clone()), timeout_s)
+        let new_run = run_shell_checked(root.clone(), substitute_case(new_cmd.clone(), inp.clone()), timeout_s)
+        let old_code = bones_first.contract.as_int(jget(old_run.clone(), "exit_code"))
+        let new_code = bones_first.contract.as_int(jget(new_run.clone(), "exit_code"))
+        let old_match = match old_code { .Some(c) => exit_matches_expected(.Some(c.to_i32()), exp.to_i32()), .None => false }
+        let new_match = match new_code { .Some(c) => exit_matches_expected(.Some(c.to_i32()), exp.to_i32()), .None => false }
+        if !new_match {
+            mut_probs.push("new proof fails expected result on case '${inp}' (expect exit ${exp})")
+        }
+        if old_match && !new_match {
+            mut_probs.push("new proof is weaker than old on case '${inp}'")
+        }
+        let rec = vobj([
+            ("input", vstr(inp.clone())),
+            ("expect_exit", std.json.Value.from_i64(exp)),
+            ("old_exit", match old_code { .Some(c) => std.json.Value.from_i64(c), .None => vnull() }),
+            ("new_exit", match new_code { .Some(c) => std.json.Value.from_i64(c), .None => vnull() }),
+            ("old_matches_expect", vb(old_match)),
+            ("new_matches_expect", vb(new_match)),
+            ("old_output_hash", vstr(jstr(old_run.clone(), "output_hash"))),
+            ("new_output_hash", vstr(jstr(new_run.clone(), "output_hash"))),
+        ])
+        mut_cases.push(rec)
+    }
+    if !mut_has_good || !mut_has_bad {
+        mut_probs.push("control_cases must contain both good and bad cases")
+    }
+    vobj([
+        ("ok", vb(mut_probs.len() == 0)),
+        ("problems", vstrs(mut_probs)),
+        ("runs", vlist(move mut_cases)),
+    ])
+}
+
+pub fn dispute_apply_real(state: std.json.Value, req: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let contract = jget(state.clone(), "contract")
+    let cid = jstr(req.clone(), "criterion_id")
+    let old_ver = jnum(req.clone(), "old_proof_version")
+    let newp = jget(req.clone(), "new_proof")
+    let critic = jget(req.clone(), "critic")
+    let mut_probs: Vec<str> = []
+    let mut_oldp = vnull()
+    match active_proof_for(contract.clone(), cid.clone()) {
+        .Some(p) => {
+            if jnum(p.clone(), "proof_version") != old_ver {
+                mut_probs.push("old_proof_version does not match the active proof")
+            }
+            mut_oldp = p
+        },
+        .None => mut_probs.push("no active proof for criterion ${cid}"),
+    }
+    let c_actor = jstr(critic.clone(), "actor_id")
+    let c_lease = jstr(critic.clone(), "lease_id")
+    for p in lease_check_evaluator(state.clone(), "critic", c_actor.clone(), c_lease.clone(), "dispute:${cid}:${old_ver}") {
+        mut_probs.push(p.clone())
+    }
+    let author = jstr(req.clone(), "author_id")
+    // author must be a registered writer actor/writer on a row
+    let mut_author_ok = false
+    let rows = jget(state.clone(), "rows")
+    let rkeys = bones_first.contract.object_keys(rows.clone()) ?? []
+    for i in 0..rkeys.len() {
+        let r = jget(rows.clone(), rkeys[i].clone())
+        let mut_is_writer = jstr(r.clone(), "writer_id") == author || jstrs(r.clone(), "writers").contains(author.clone()) || jstr(r.clone(), "id") == author
+        if !mut_is_writer && !author.is_empty() {
+            for h in jarr(r.clone(), "history") {
+                if jstr(h.clone(), "writer") == author && jstr(h.clone(), "op") == "event" {
+                    mut_is_writer = true
+                }
+            }
+            if jhas(jget(r.clone(), "writer_events"), author.clone()) {
+                mut_is_writer = true
+            }
+        }
+        if mut_is_writer {
+            mut_author_ok = true
+        }
+    }
+    if author.is_empty() || !mut_author_ok {
+        mut_probs.push("dispute author must be a registered writer on an owned row")
+    }
+    if !jbool(req.clone(), "writer_registered") {
+        mut_probs.push("dispute author proof must be registered writer")
+    }
+    let old_cases = jarr(mut_oldp.clone(), "control_cases")
+    let new_cases = jarr(newp.clone(), "control_cases")
+    if new_cases.len() == 0 {
+        mut_probs.push("new proof needs frozen control_cases")
+    }
+    let mut_old_inputs: Vec<str> = []
+    for c in old_cases.clone() {
+        mut_old_inputs.push(case_input(c))
+    }
+    let mut_new_inputs: Vec<str> = []
+    for c in new_cases.clone() {
+        mut_new_inputs.push(case_input(c))
+    }
+    for inp in mut_old_inputs {
+        if !mut_new_inputs.contains(inp.clone()) {
+            mut_probs.push("control_cases must be superset of old cases; missing: ${inp}")
+        }
+    }
+    if jstr(critic.clone(), "actor_id") == author {
+        mut_probs.push("proof author cannot be the sole dispute critic")
+    }
+    if !jbool(critic.clone(), "confirm_equivalent") {
+        mut_probs.push("critic must confirm_equivalent=true")
+    }
+    let crit_hash = jstr(critic.clone(), "control_cases_hash")
+    let mut_case_keys: Vec<std.json.Value> = []
+    for c in new_cases.clone() {
+        mut_case_keys.push(vstr(case_input(c)))
+    }
+    if crit_hash.is_empty() || crit_hash != bones_first.io.digest(vlist(mut_case_keys)) {
+        mut_probs.push("critic control_cases_hash does not match frozen cases")
+    }
+    if mut_probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(mut_probs)), ("state", state.clone())])
+    }
+    let runs = run_dispute_real(contract.clone(), mut_oldp.clone(), newp.clone(), new_cases.clone(), root.clone(), timeout_s)
+    if !jbool(runs.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(runs.clone(), "problems")), ("runs", jget(runs.clone(), "runs")), ("state", state.clone())])
+    }
+    // pure schema/superset/swap validation (no pre-baked run_results trusted)
+    let mut_req = jdel(req.clone(), "run_results")
+    mut_req = jset(mut_req, "critic", jset(jset(critic.clone(), "fresh", vb(true)), "confirm_equivalent", vb(true)))
+    let pr = dispute_apply(contract.clone(), mut_req)
+    if !jbool(pr.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(pr.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jset(state.clone(), "contract", jget(pr.clone(), "contract"))
+    mut_state = jset(mut_state, "lock_hash", vstr(jstr(pr.clone(), "lock_hash")))
+    mut_state = lease_mark_used(mut_state, c_lease, "dispute:${cid}:${old_ver}")
+    // Dispute replay: mark old-criterion/old-proof-version failure events as superseded (history preserved) and replay rows without them.
+    let rows_before = jget(mut_state.clone(), "rows")
+    let mut_rows = rows_before.clone()
+    let rkeys = bones_first.contract.object_keys(rows_before.clone()) ?? []
+    let mut_replayed: u64 = 0
+    let mut_superseded: u64 = 0
+    for i in 0..rkeys.len() {
+        let rk = rkeys[i].clone()
+        let rowv = jget(rows_before.clone(), rk.clone())
+        if !std.json.Value.is_object(rowv.clone()) {
+            continue
+        }
+        let hist0 = jarr(rowv.clone(), "history")
+        let mut_hist: Vec<std.json.Value> = []
+        let mut_row_sup: u64 = 0
+        for h in hist0 {
+            let det = jget(h.clone(), "detail")
+            if jstr(h.clone(), "op") == "event" && jstr(det.clone(), "criterion_id") == cid && jnum(det.clone(), "proof_version") == old_ver {
+                let nd = jset(det, "superseded", vb(true))
+                mut_hist.push(jset(h, "detail", nd))
+                mut_row_sup += 1
+                mut_superseded += 1
+            } else {
+                mut_hist.push(h.clone())
+            }
+        }
+        let with_hist = jset(rowv.clone(), "history", vlist(mut_hist))
+        if jstr(rowv.clone(), "state") == "replaced" {
+            mut_rows = jset(mut_rows, rk.clone(), jset(with_hist, "state", vstr("replaced")))
+            mut_replayed += 1
+        } else if mut_row_sup > 0 {
+            let rr = replay_row(row_from_json(with_hist.clone()))
+            mut_rows = jset(mut_rows, rk.clone(), row_to_json(rr))
+            mut_replayed += 1
+        }
+    }
+    mut_state = jset(mut_state, "rows", mut_rows)
+    let refreshed = refresh_scope_tree(root.clone(), mut_state)
+    let replay_rec = vobj([
+        ("criterion_id", vstr(cid.clone())),
+        ("old_proof_version", vu(old_ver)),
+        ("new_proof_version", vu(jnum(pr.clone(), "new_proof_version"))),
+        ("superseded_events", vu(mut_superseded)),
+        ("rows_replayed", vu(mut_replayed)),
+        ("scope_hash", vstr(jstr(refreshed.clone(), "scope_hash"))),
+    ])
+    refreshed = jpush(refreshed, "dispute_replays", replay_rec.clone())
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", refreshed.clone()),
+        ("contract", jget(pr.clone(), "contract")),
+        ("lock_hash", vstr(jstr(pr.clone(), "lock_hash"))),
+        ("new_proof_version", vu(jnum(pr.clone(), "new_proof_version"))),
+        ("runs", jget(runs.clone(), "runs")),
+        ("scope_hash", vstr(jstr(refreshed.clone(), "scope_hash"))),
+        ("superseded_events", vu(mut_superseded)),
+        ("replayed_rows", vu(mut_replayed)),
+        ("replay", replay_rec),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Release reports: coupling, verifier verdicts, N6, impact critics
+// ---------------------------------------------------------------------------
+
+pub fn alone_root_manifest(root: str) -> std.json.Value needs { std.sys.Fs } {
+    let entries = real_scope_entries(root.clone())
+    vlist(canonical_scope_entries(entries))
+}
+
+pub fn alone_copy_manifest(copy_arg: str, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let cp = copy_arg.trim().replace("\\", "/")
+    if cp.is_empty() {
+        return vlist([])
+    }
+    let full = std.path.join_in(std.path.host_flavor(), root.clone(), cp.clone())
+    let out: Vec<std.json.Value> = []
+    let man = bones_first.io.manifest(full.clone(), [])
+    for pair in man {
+        let p = pair.0.replace("\\", "/")
+        if is_excluded_path(p.clone()) {
+            continue
+        }
+        out.push(vobj([("path", vstr(p)), ("hash", vstr(pair.1.clone()))]))
+    }
+    vlist(canonical_scope_entries(out))
+}
+
+pub fn alone_manifest_get(manifest: std.json.Value, path: str) -> Option<str> {
+    for e in bones_first.contract.list_items(manifest.clone()) ?? [] {
+        if jstr(e.clone(), "path") == path {
+            return .Some(jstr(e.clone(), "hash"))
+        }
+    }
+    .None
+}
+
+priv fn alone_pairs_set(pairs: Vec<(str, str)>, path: str, hash: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let mut_found = false
+    for pair in pairs {
+        if pair.0 == path {
+            out.push((path.clone(), hash.clone()))
+            mut_found = true
+        } else {
+            out.push((pair.0.clone(), pair.1.clone()))
+        }
+    }
+    if !mut_found {
+        out.push((path.clone(), hash.clone()))
+    }
+    out
+}
+
+priv fn alone_pairs_remove(pairs: Vec<(str, str)>, path: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for pair in pairs {
+        if pair.0 != path {
+            out.push((pair.0.clone(), pair.1.clone()))
+        }
+    }
+    out
+}
+
+pub fn alone_snapshot_current(state: std.json.Value, copy_arg: str, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let root_man = alone_root_manifest(root.clone())
+    let copies: Vec<std.json.Value> = []
+    let tc = jget(state.clone(), "task_copies")
+    let tkeys = bones_first.contract.object_keys(tc.clone()) ?? []
+    for k in tkeys {
+        let rec = jget(tc.clone(), k.clone())
+        if jstr(rec.clone(), "status") == "active" {
+            let kp = k.trim().replace("\\", "/")
+            copies.push(vobj([
+                ("path", vstr(kp.clone())),
+                ("manifest", alone_copy_manifest(kp.clone(), root.clone())),
+                ("base_manifest", vlist(canonical_scope_entries(jarr(rec.clone(), "base_manifest")))),
+            ]))
+        }
+    }
+    let cp = copy_arg.trim().replace("\\", "/")
+    if !cp.is_empty() && !jhas(tc.clone(), cp.clone()) {
+        copies.push(vobj([
+            ("path", vstr(cp.clone())),
+            ("manifest", alone_copy_manifest(cp.clone(), root.clone())),
+            ("base_manifest", root_man.clone()),
+        ]))
+    }
+    let base_snap = vobj([
+        ("root_manifest", root_man.clone()),
+        ("copies", vlist(copies.clone())),
+    ])
+    let expected = alone_expected_final_manifest(base_snap)
+    vobj([
+        ("root_manifest", root_man),
+        ("copies", vlist(copies)),
+        ("expected_final_manifest", expected),
+        ("contract_hash", vstr(contract_scope_fingerprint(jget(state.clone(), "contract")))),
+        ("plan_hash", vstr(bones_first.io.digest(jget(state.clone(), "plan")))),
+    ])
+}
+
+pub fn alone_snapshot_refresh(state: std.json.Value, stored_snapshot: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let root_man = alone_root_manifest(root.clone())
+    let copies: Vec<std.json.Value> = []
+    for c in jarr(stored_snapshot.clone(), "copies") {
+        let path = jstr(c.clone(), "path").trim().replace("\\", "/")
+        copies.push(vobj([
+            ("path", vstr(path.clone())),
+            ("manifest", alone_copy_manifest(path.clone(), root.clone())),
+            ("base_manifest", vlist(canonical_scope_entries(jarr(c.clone(), "base_manifest")))),
+        ]))
+    }
+    let base_snap = vobj([
+        ("root_manifest", root_man.clone()),
+        ("copies", vlist(copies.clone())),
+    ])
+    let expected = alone_expected_final_manifest(base_snap)
+    vobj([
+        ("root_manifest", root_man),
+        ("copies", vlist(copies)),
+        ("expected_final_manifest", expected),
+        ("contract_hash", vstr(contract_scope_fingerprint(jget(state.clone(), "contract")))),
+        ("plan_hash", vstr(bones_first.io.digest(jget(state.clone(), "plan")))),
+    ])
+}
+
+pub fn alone_snapshot_hash(snapshot: std.json.Value) -> str {
+    bones_first.io.digest(snapshot)
+}
+
+pub fn alone_files_hash(state: std.json.Value, copy_arg: str, root: str) -> str needs { std.sys.Fs } {
+    alone_snapshot_hash(alone_snapshot_current(state.clone(), copy_arg, root.clone()))
+}
+
+pub fn alone_snapshot_conflicts(snapshot: std.json.Value) -> Vec<str> {
+    let conflicts: Vec<str> = []
+    let seen: Vec<(str, str, str)> = []
+    for c in jarr(snapshot.clone(), "copies") {
+        let base = vlist(jarr(c.clone(), "base_manifest"))
+        let man = jarr(c.clone(), "manifest")
+        let man_val = vlist(man.clone())
+        let local: Vec<(str, str, str)> = []
+        for ce in man.clone() {
+            let p = jstr(ce.clone(), "path")
+            let h = jstr(ce.clone(), "hash")
+            let mut_changed = true
+            match alone_manifest_get(base.clone(), p.clone()) {
+                .Some(bh) => if bh == h { mut_changed = false },
+                .None => {},
+            }
+            if mut_changed {
+                local.push((p, "write".clone(), h))
+            }
+        }
+        for be in jarr(c.clone(), "base_manifest") {
+            let p = jstr(be.clone(), "path")
+            if alone_manifest_get(man_val.clone(), p.clone()) is .None {
+                local.push((p, "delete".clone(), "".clone()))
+            }
+        }
+        for e in local.clone() {
+            for prev in seen.clone() {
+                if prev.0 == e.0 && (prev.1 != e.1 || prev.2 != e.2) {
+                    let msg = "alone-review snapshot conflict on ${e.0}: multiple active copies modify the same path differently".clone()
+                    if !conflicts.contains(msg.clone()) {
+                        conflicts.push(msg.clone())
+                    }
+                }
+            }
+        }
+        for e in local {
+            seen.push(e.clone())
+        }
+    }
+    conflicts
+}
+
+pub fn alone_expected_final_manifest(snapshot: std.json.Value) -> std.json.Value {
+    let mut_out: Vec<(str, str)> = []
+    for e in jarr(snapshot.clone(), "root_manifest") {
+        mut_out.push((jstr(e.clone(), "path"), jstr(e.clone(), "hash")))
+    }
+    for c in jarr(snapshot.clone(), "copies") {
+        let base_val = vlist(jarr(c.clone(), "base_manifest"))
+        let man = jarr(c.clone(), "manifest")
+        let man_val = vlist(man.clone())
+        for ce in man.clone() {
+            let p = jstr(ce.clone(), "path")
+            let h = jstr(ce.clone(), "hash")
+            let mut_changed = true
+            match alone_manifest_get(base_val.clone(), p.clone()) {
+                .Some(bh) => if bh == h { mut_changed = false },
+                .None => {},
+            }
+            if mut_changed {
+                mut_out = alone_pairs_set(mut_out, p, h)
+            }
+        }
+        for be in jarr(c.clone(), "base_manifest") {
+            let p = jstr(be.clone(), "path")
+            if alone_manifest_get(man_val.clone(), p.clone()) is .None {
+                mut_out = alone_pairs_remove(mut_out, p)
+            }
+        }
+    }
+    let out: Vec<std.json.Value> = []
+    for pair in mut_out {
+        out.push(vobj([("path", vstr(pair.0.clone())), ("hash", vstr(pair.1.clone()))]))
+    }
+    vlist(canonical_scope_entries(out))
+}
+
+pub fn task_copy_merged_ok(rec: std.json.Value) -> bool {
+    if rec.is_null() || !std.json.Value.is_object(rec.clone()) {
+        return false
+    }
+    let st = jstr(rec.clone(), "status")
+    if st == "merged" {
+        return true
+    }
+    if st == "cleaned" {
+        return jbool(rec.clone(), "merged")
+    }
+    false
+}
+
+pub fn task_copy_cleaned_ok(rec: std.json.Value) -> bool {
+    if !task_copy_merged_ok(rec.clone()) {
+        return false
+    }
+    if jbool(rec.clone(), "cleaned") {
+        return true
+    }
+    jstr(rec.clone(), "status") == "cleaned"
+}
+
+pub fn alone_report_matches_final_scope(state: std.json.Value, root: str, rec: std.json.Value) -> bool needs { std.sys.Fs } {
+    if !jbool(rec.clone(), "alone_review") {
+        return false
+    }
+    let snap = jget(rec.clone(), "review_snapshot")
+    if snap.is_null() || !std.json.Value.is_object(snap.clone()) {
+        return false
+    }
+    let rf = jstr(rec.clone(), "files_hash")
+    if rf.is_empty() || rf != alone_snapshot_hash(snap.clone()) {
+        return false
+    }
+    if jstr(snap.clone(), "contract_hash") != contract_scope_fingerprint(jget(state.clone(), "contract")) {
+        return false
+    }
+    if jstr(snap.clone(), "plan_hash") != bones_first.io.digest(jget(state.clone(), "plan")) {
+        return false
+    }
+    for c in jarr(snap.clone(), "copies") {
+        let path = jstr(c.clone(), "path").trim().replace("\\", "/")
+        let tc = jget(jget(state.clone(), "task_copies"), path)
+        if !task_copy_cleaned_ok(tc.clone()) {
+            return false
+        }
+    }
+    let expected = alone_expected_final_manifest(snap.clone())
+    let expected_stored = vlist(canonical_scope_entries(jarr(snap.clone(), "expected_final_manifest")))
+    if bones_first.io.digest(expected_stored) != bones_first.io.digest(expected.clone()) {
+        return false
+    }
+    let cur_man = alone_root_manifest(root.clone())
+    bones_first.io.digest(expected) == bones_first.io.digest(cur_man)
+}
+
+pub fn report_scope_matches_gate(state: std.json.Value, root: str, current_scope: str, rec: std.json.Value, alone_req: bool) -> bool needs { std.sys.Fs } {
+    if jbool(rec.clone(), "alone_review") != alone_req {
+        return false
+    }
+    if jstr(rec.clone(), "scope_hash") == current_scope {
+        return true
+    }
+    if alone_req && !root.trim().is_empty() && alone_report_matches_final_scope(state, root, rec) {
+        return true
+    }
+    false
+}
+
+pub fn coupling_report_for_gate(state: std.json.Value, root: str, scope: str, alone_req: bool) -> std.json.Value needs { std.sys.Fs } {
+    let cr = jget(state.clone(), "coupling_reports")
+    let exact = jget(cr.clone(), scope.clone())
+    if !exact.is_null() && std.json.Value.is_object(exact.clone()) {
+        return exact
+    }
+    let keys = bones_first.contract.object_keys(cr.clone()) ?? []
+    let mut_found = vnull()
+    for k in keys {
+        let rec = jget(cr.clone(), k.clone())
+        if std.json.Value.is_object(rec.clone()) && report_scope_matches_gate(state.clone(), root.clone(), scope.clone(), rec.clone(), alone_req) {
+            mut_found = rec
+        }
+    }
+    mut_found
+}
+
+pub fn alone_report_problems(state: std.json.Value, lease_id: str, unreviewed: bool, report: std.json.Value, kind: str, root: str) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    let lease = jget(jget(state.clone(), "agents"), lease_id.clone())
+    let l_alone = jbool(lease.clone(), "alone_review") && jbool(lease.clone(), "unreviewed")
+    let rep_unrev = jbool(report.clone(), "unreviewed") || jbool(report.clone(), "alone")
+    if unreviewed {
+        if !jbool(lease.clone(), "alone_review") {
+            probs.push("${kind} in unreviewed mode requires lease alone_review=true")
+        }
+        if !jbool(lease.clone(), "read_only") {
+            probs.push("${kind} in unreviewed mode requires lease read_only=true")
+        }
+        if !jbool(lease.clone(), "unreviewed") {
+            probs.push("${kind} in unreviewed mode requires lease unreviewed=true")
+        }
+        if !l_alone {
+            probs.push("${kind} in unreviewed mode requires an active alone_review lease (read_only same-session reviewer)")
+        }
+        if !rep_unrev {
+            probs.push("${kind} report in unreviewed mode must declare unreviewed:true or alone:true")
+        }
+        let l_files = jstr(lease.clone(), "files_hash")
+        let l_snap = jget(lease.clone(), "review_snapshot")
+        if !std.json.Value.is_object(l_snap.clone()) {
+            probs.push("${kind} alone_review lease has no review_snapshot (files_hash cannot be verified)")
+        } else {
+            let snap_hash = alone_snapshot_hash(l_snap.clone())
+            if l_files.is_empty() || l_files != snap_hash {
+                probs.push("${kind} alone_review lease files_hash mismatch: reviewed ${l_files}, snapshot ${snap_hash}")
+            }
+        }
+        let cur_snap = if std.json.Value.is_object(l_snap.clone()) {
+            alone_snapshot_refresh(state.clone(), l_snap.clone(), root.clone())
+        } else {
+            alone_snapshot_current(state.clone(), jstr(lease.clone(), "copy"), root.clone())
+        }
+        let cur_files = alone_snapshot_hash(cur_snap.clone())
+        if l_files.is_empty() || l_files != cur_files {
+            probs.push("${kind} alone_review lease files_hash mismatch: reviewed ${l_files}, current files_hash ${cur_files}; resubmit after a new alone-review")
+        } else if std.json.Value.is_object(l_snap.clone()) && bones_first.io.digest(l_snap.clone()) != bones_first.io.digest(cur_snap.clone()) {
+            probs.push("${kind} alone_review review_snapshot does not match current root/copy files")
+        }
+        if jbool(jget(state.clone(), "pause"), "paused") {
+            let pcause = jstr(jget(state.clone(), "pause"), "pause_cause")
+            probs.push("${kind} alone_review submit blocked: run is paused (${pcause})")
+        }
+        let p_lease = jstr(lease.clone(), "parent_lease")
+        if p_lease.is_empty() {
+            probs.push("${kind} alone_review lease has no parent_lease")
+        } else {
+            let parent = jget(jget(state.clone(), "agents"), p_lease.clone())
+            if parent.is_null() || !std.json.Value.is_object(parent.clone()) {
+                probs.push("${kind} alone_review parent_lease not found: ${p_lease}")
+            } else {
+                let p_state = jstr(parent.clone(), "state")
+                if p_state != "active" || jbool(parent.clone(), "closed_confirmed") {
+                    probs.push("${kind} alone_review parent lease ${p_lease} state is ${p_state}; submit requires parent lease state active")
+                }
+            }
+        }
+    } else {
+        if l_alone || jbool(lease.clone(), "read_only") {
+            probs.push("${kind} cannot use an alone_review/read_only lease when state is not unreviewed")
+        }
+        if rep_unrev {
+            probs.push("${kind} report declares unreviewed/alone but state is not unreviewed")
+        }
+    }
+    probs
+}
+
+pub fn alone_report_gate_problems(state: std.json.Value, rec: std.json.Value, tree_hash: str, kind: str, unreviewed_req: bool, root: str) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    let is_alone = jbool(rec.clone(), "alone_review")
+    let lease_id = jstr(rec.clone(), "lease_id")
+    let lease = jget(jget(state.clone(), "agents"), lease_id.clone())
+    let lease_exists = !lease.is_null() && std.json.Value.is_object(lease.clone())
+    if is_alone != unreviewed_req {
+        probs.push("${kind} alone_review mode does not match state unreviewed mode".clone())
+    }
+    if is_alone {
+        let snap = jget(rec.clone(), "review_snapshot")
+        let snap_ok = std.json.Value.is_object(snap.clone())
+        let rf = jstr(rec.clone(), "files_hash")
+        if !snap_ok {
+            probs.push("${kind} alone_review report missing review_snapshot".clone())
+        } else {
+            let snap_hash = alone_snapshot_hash(snap.clone())
+            if rf.is_empty() || rf != snap_hash {
+                probs.push("${kind} alone_review report files_hash does not match review_snapshot".clone())
+            }
+        }
+        if !lease_exists {
+            probs.push("${kind} alone_review lease not found in registry: ${lease_id}".clone())
+        } else {
+            if !jbool(lease.clone(), "read_only") {
+                probs.push("${kind} alone_review lease is not read_only".clone())
+            }
+            if !jbool(lease.clone(), "alone_review") {
+                probs.push("${kind} lease is not marked alone_review".clone())
+            }
+            if !jbool(lease.clone(), "unreviewed") {
+                probs.push("${kind} alone_review lease is not marked unreviewed".clone())
+            }
+            let lf = jstr(lease.clone(), "files_hash")
+            let ls = jget(lease.clone(), "review_snapshot")
+            if !std.json.Value.is_object(ls.clone()) {
+                probs.push("${kind} alone_review lease has no review_snapshot (files_hash cannot be verified)".clone())
+            } else {
+                let lsh = alone_snapshot_hash(ls.clone())
+                if lf.is_empty() || lf != lsh {
+                    probs.push("${kind} alone_review lease files_hash does not match lease review_snapshot".clone())
+                }
+                if snap_ok && bones_first.io.digest(ls.clone()) != bones_first.io.digest(snap.clone()) {
+                    probs.push("${kind} alone_review report review_snapshot does not match lease review_snapshot".clone())
+                }
+            }
+            if lf.is_empty() || lf != rf {
+                probs.push("${kind} alone_review lease files_hash does not match report files_hash".clone())
+            }
+        }
+        if snap_ok {
+            let cur_contract = contract_scope_fingerprint(jget(state.clone(), "contract"))
+            let cur_plan = bones_first.io.digest(jget(state.clone(), "plan"))
+            if jstr(snap.clone(), "contract_hash") != cur_contract || jstr(snap.clone(), "plan_hash") != cur_plan {
+                probs.push("${kind} alone_review review_snapshot contract_hash/plan_hash does not match current contract/plan".clone())
+            }
+            let cur_man = alone_root_manifest(root.clone())
+            for c in jarr(snap.clone(), "copies") {
+                let copy_path = jstr(c.clone(), "path").trim().replace("\\", "/")
+                let tc = jget(jget(state.clone(), "task_copies"), copy_path.clone())
+                let tc_status = if std.json.Value.is_object(tc.clone()) { jstr(tc.clone(), "status") } else { "missing".clone() }
+                if !task_copy_merged_ok(tc.clone()) {
+                    probs.push("${kind} alone_review copy ${copy_path} is not merged (task_copies status=${tc_status})")
+                } else if !task_copy_cleaned_ok(tc.clone()) {
+                    probs.push("${kind} alone_review copy ${copy_path} is not cleaned (task_copies status=${tc_status}, cleaned=false)")
+                }
+            }
+            let expected = alone_expected_final_manifest(snap.clone())
+            let expected_stored = vlist(canonical_scope_entries(jarr(snap.clone(), "expected_final_manifest")))
+            if bones_first.io.digest(expected_stored) != bones_first.io.digest(expected.clone()) {
+                probs.push("${kind} alone_review snapshot expected_final_manifest mismatch".clone())
+            }
+            if bones_first.io.digest(expected.clone()) != bones_first.io.digest(cur_man) {
+                probs.push("${kind} alone_review final root manifest mismatch: current root does not match review_snapshot expected manifest".clone())
+            }
+        }
+    } else {
+        if !lease_exists {
+            probs.push("${kind} report lease not found in registry: ${lease_id}".clone())
+        } else if jbool(lease.clone(), "read_only") || jbool(lease.clone(), "alone_review") {
+            probs.push("${kind} uses read_only/alone_review lease outside alone mode".clone())
+        }
+        let rf = jstr(rec.clone(), "files_hash")
+        if rf.is_empty() || rf != tree_hash {
+            probs.push("${kind} report files_hash does not match current tree_hash".clone())
+        }
+    }
+    probs
+}
+
+pub fn alone_parent_active_at_submit(state: std.json.Value, lease_id: str) -> bool {
+    let lease = jget(jget(state.clone(), "agents"), lease_id.clone())
+    let p_lease = jstr(lease.clone(), "parent_lease")
+    if p_lease.is_empty() {
+        return false
+    }
+    let parent = jget(jget(state.clone(), "agents"), p_lease.clone())
+    if parent.is_null() || !std.json.Value.is_object(parent.clone()) {
+        return false
+    }
+    jstr(parent.clone(), "state") == "active" && !jbool(parent.clone(), "closed_confirmed") && !jbool(jget(state.clone(), "pause"), "paused")
+}
+
+pub fn coupling_required(state: std.json.Value) -> bool {
+    let ks = jget(state.clone(), "ks")
+    let kkeys = bones_first.contract.object_keys(ks.clone()) ?? []
+    if kkeys.len() > 0 {
+        return true
+    }
+    if !jget(state.clone(), "post_foundation").is_null() {
+        return true
+    }
+    if jbool(state.clone(), "release_coupling_required") {
+        return true
+    }
+    jstr(state.clone(), "coupling_required_reason").len() > 0
+}
+
+pub fn coupling_submit(state: std.json.Value, report: std.json.Value, actor: str, lease: str, root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs = check_coupling_report_real(root.clone(), report.clone(), scope.clone())
+    let lp = lease_check_evaluator(st0.clone(), "coupling", actor.clone(), lease.clone(), "coupling:${scope}")
+    let all_probs: Vec<str> = []
+    for p in probs {
+        all_probs.push(p.clone())
+    }
+    for p in lp {
+        all_probs.push(p.clone())
+    }
+    let unreviewed_mode = jbool(st0.clone(), "unreviewed")
+    for p in alone_report_problems(st0.clone(), lease.clone(), unreviewed_mode, report.clone(), "coupling".clone(), root.clone()) {
+        all_probs.push(p.clone())
+    }
+    if all_probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(all_probs)), ("state", state.clone())])
+    }
+    let rh = bones_first.io.digest(report.clone())
+    let lowner = jget(jget(st0.clone(), "agents"), lease.clone())
+    let mut_alone_c = jbool(lowner.clone(), "alone_review")
+    let cur_files_c = if mut_alone_c { jstr(lowner.clone(), "files_hash") } else { jstr(st0.clone(), "tree_hash") }
+    let snap_c = if mut_alone_c { jget(lowner.clone(), "review_snapshot") } else { vnull() }
+    let rec = vobj([
+        ("scope_hash", vstr(scope.clone())),
+        ("report_hash", vstr(rh.clone())),
+        ("actor_id", vstr(actor.clone())),
+        ("lease_id", vstr(lease.clone())),
+        ("report", report.clone()),
+        ("covered_scopes", vstrs(jstrs(report.clone(), "covered_scopes"))),
+        ("validated", vb(true)),
+        ("unreviewed", vb(unreviewed_mode)),
+        ("alone_review", vb(jbool(lowner.clone(), "alone_review"))),
+        ("files_hash", vstr(cur_files_c.clone())),
+        ("review_snapshot", snap_c.clone()),
+        ("parent_active_at_submit", vb(alone_parent_active_at_submit(st0.clone(), lease.clone()))),
+        ("submitted_ms", vu(std.sys.Clock.now())),
+    ])
+    let mut_state = jset(st0.clone(), "coupling_reports", jset_many(jget(st0.clone(), "coupling_reports"), [(scope.clone(), rec.clone())]))
+    mut_state = lease_mark_used(mut_state, lease.clone(), "coupling:${scope}")
+    let pf = jget(mut_state.clone(), "post_foundation")
+    if !pf.is_null() && jstr(pf.clone(), "scope_hash") == scope {
+        mut_state = jset(mut_state, "post_foundation", jset_many(pf, [("coupling_done", vb(true)), ("coupling_report_hash", vstr(rh.clone()))]))
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("scope_hash", vstr(scope)),
+        ("report_hash", vstr(rh)),
+        ("coupling_not_required", vb(false)),
+    ])
+}
+
+pub fn verifier_submit(state: std.json.Value, report: std.json.Value, actor: str, lease: str, root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs: Vec<str> = []
+    if jstr(report.clone(), "scope_hash") != scope {
+        probs.push("verifier report scope_hash is stale")
+    }
+    let verdicts = jarr(report.clone(), "verdicts")
+    if verdicts.len() == 0 {
+        probs.push("verifier report needs verdicts")
+    }
+    for v in verdicts.clone() {
+        if jstr(v.clone(), "criterion_id").is_empty() || jnum(v.clone(), "proof_version") == 0 || !std.json.Value.is_bool(jget(v.clone(), "pass")) {
+            probs.push("verifier verdict needs criterion_id, proof_version and boolean pass")
+        }
+        let refs = jarr(v.clone(), "evidence_refs")
+        if refs.len() == 0 {
+            probs.push("verifier verdict needs evidence_refs")
+        } else {
+            for p in refs_problems(root.clone(), refs) {
+                probs.push(p.clone())
+            }
+        }
+    }
+    for p in lease_check_evaluator(st0.clone(), "verifier", actor.clone(), lease.clone(), "verifier:${scope}") {
+        probs.push(p.clone())
+    }
+    let unreviewed_mode = jbool(st0.clone(), "unreviewed")
+    for p in alone_report_problems(st0.clone(), lease.clone(), unreviewed_mode, report.clone(), "verifier".clone(), root.clone()) {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let rh = bones_first.io.digest(report.clone())
+    let lowner = jget(jget(st0.clone(), "agents"), lease.clone())
+    let mut_alone_v = jbool(lowner.clone(), "alone_review")
+    let cur_files_v = if mut_alone_v { jstr(lowner.clone(), "files_hash") } else { jstr(st0.clone(), "tree_hash") }
+    let snap_v = if mut_alone_v { jget(lowner.clone(), "review_snapshot") } else { vnull() }
+    let rec = vobj([
+        ("scope_hash", vstr(scope.clone())),
+        ("report_hash", vstr(rh.clone())),
+        ("actor_id", vstr(actor.clone())),
+        ("lease_id", vstr(lease.clone())),
+        ("verdicts", vlist(verdicts.clone())),
+        ("unreviewed", vb(unreviewed_mode)),
+        ("alone_review", vb(jbool(lowner.clone(), "alone_review"))),
+        ("files_hash", vstr(cur_files_v.clone())),
+        ("review_snapshot", snap_v.clone()),
+        ("parent_active_at_submit", vb(alone_parent_active_at_submit(st0.clone(), lease.clone()))),
+        ("submitted_ms", vu(std.sys.Clock.now())),
+    ])
+    let mut_state = jpush(st0.clone(), "verifier_reports", rec)
+    mut_state = lease_mark_used(mut_state, lease.clone(), "verifier:${scope}")
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state), ("scope_hash", vstr(scope)), ("report_hash", vstr(rh))])
+}
+
+pub fn n6_submit(state: std.json.Value, report: std.json.Value, actor: str, lease: str, root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs: Vec<str> = []
+    if jstr(report.clone(), "scope_hash") != scope {
+        probs.push("N6 report scope_hash is stale")
+    }
+    let verdict = jstr(report.clone(), "verdict")
+    if verdict != "pass" && verdict != "fail" {
+        probs.push("N6 report needs verdict pass|fail")
+    }
+    let findings = jarr(report.clone(), "findings")
+    if verdict == "fail" && findings.len() == 0 {
+        probs.push("negative N6 needs concrete findings")
+    }
+    for f in findings.clone() {
+        let refs = jarr(f.clone(), "evidence_refs")
+        if refs.len() == 0 {
+            probs.push("N6 finding needs evidence_refs")
+        } else {
+            for p in refs_problems(root.clone(), refs) {
+                probs.push(p.clone())
+            }
+        }
+    }
+    let refs = jarr(report.clone(), "evidence_refs")
+    if refs.len() == 0 {
+        probs.push("N6 report needs evidence_refs")
+    } else {
+        for p in refs_problems(root.clone(), refs) {
+            probs.push(p.clone())
+        }
+    }
+    for p in lease_check_evaluator(st0.clone(), "review", actor.clone(), lease.clone(), "n6:${scope}") {
+        probs.push(p.clone())
+    }
+    let unreviewed_mode = jbool(st0.clone(), "unreviewed")
+    for p in alone_report_problems(st0.clone(), lease.clone(), unreviewed_mode, report.clone(), "n6".clone(), root.clone()) {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let rh = bones_first.io.digest(report.clone())
+    let lowner = jget(jget(st0.clone(), "agents"), lease.clone())
+    let mut_alone_n = jbool(lowner.clone(), "alone_review")
+    let cur_files_n = if mut_alone_n { jstr(lowner.clone(), "files_hash") } else { jstr(st0.clone(), "tree_hash") }
+    let snap_n = if mut_alone_n { jget(lowner.clone(), "review_snapshot") } else { vnull() }
+    let rec = vobj([
+        ("scope_hash", vstr(scope.clone())),
+        ("report_hash", vstr(rh.clone())),
+        ("verdict", vstr(verdict.clone())),
+        ("actor_id", vstr(actor.clone())),
+        ("lease_id", vstr(lease.clone())),
+        ("report", report.clone()),
+        ("unreviewed", vb(unreviewed_mode)),
+        ("alone_review", vb(jbool(lowner.clone(), "alone_review"))),
+        ("files_hash", vstr(cur_files_n.clone())),
+        ("review_snapshot", snap_n.clone()),
+        ("parent_active_at_submit", vb(alone_parent_active_at_submit(st0.clone(), lease.clone()))),
+        ("submitted_ms", vu(std.sys.Clock.now())),
+    ])
+    let mut_state = jpush(st0.clone(), "n6_reports", rec)
+    mut_state = lease_mark_used(mut_state, lease.clone(), "n6:${scope}")
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("state", mut_state), ("scope_hash", vstr(scope)), ("report_hash", vstr(rh))])
+}
+
+pub fn impact_submit(state: std.json.Value, report: std.json.Value, actor: str, lease: str, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs: Vec<str> = []
+    let pf = jget(st0.clone(), "post_foundation")
+    let pf_exists = !pf.is_null() && std.json.Value.is_object(pf.clone())
+    if !pf_exists {
+        probs.push("impact critic submission applies only after approved foundation change")
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    if !jbool(pf.clone(), "coupling_done") {
+        probs.push("fresh coupling report on new scope is required before impact critics")
+    }
+    let rep_scope = jstr(report.clone(), "scope_hash")
+    if rep_scope != scope {
+        probs.push("impact report scope_hash is stale")
+    }
+    let coupling_hash = jstr(report.clone(), "coupling_report_hash")
+    let stored_coupling = jget(jget(st0.clone(), "coupling_reports"), scope.clone())
+    if coupling_hash.is_empty() || coupling_hash != jstr(stored_coupling.clone(), "report_hash") {
+        probs.push("impact report must reference the fresh coupling_report_hash for the new scope")
+    }
+    let items = jarr(report.clone(), "items")
+    let actions = jstrs(report.clone(), "actions")
+    for a in actions.clone() {
+        if !valid_impact_action(a.clone()) {
+            probs.push("impact action invalid: ${a}")
+        }
+    }
+    if items.len() == 0 && actions.len() == 0 {
+        probs.push("impact report needs items/actions")
+    }
+    for it in items.clone() {
+        if !valid_impact_action(jstr(it.clone(), "action")) {
+            probs.push("impact item action invalid")
+        }
+        if jstr(it.clone(), "row").is_empty() || jstr(it.clone(), "criterion").is_empty() {
+            probs.push("impact item needs row and criterion")
+        }
+        let refs = jarr(it.clone(), "evidence_refs")
+        if refs.len() == 0 {
+            probs.push("impact item needs evidence_refs")
+        } else {
+            for p in refs_problems(root.clone(), refs) {
+                probs.push(p.clone())
+            }
+        }
+    }
+    let refs = jarr(report.clone(), "evidence_refs")
+    if refs.len() == 0 {
+        probs.push("impact report needs evidence_refs")
+    } else {
+        for p in refs_problems(root.clone(), refs) {
+            probs.push(p.clone())
+        }
+    }
+    for p in lease_check_evaluator(st0.clone(), "critic", actor.clone(), lease.clone(), "impact:${scope}") {
+        probs.push(p.clone())
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    // deterministic base invalidations + critic extensions (critic may only expand)
+    let mut_rows: Vec<str> = jstrs(pf.clone(), "deterministic_invalidations")
+    for it in items.clone() {
+        let row = jstr(it.clone(), "row")
+        if !row.is_empty() && !mut_rows.contains(row.clone()) {
+            mut_rows.push(row.clone())
+        }
+    }
+    let rows_map = jget(st0.clone(), "rows")
+    let mut_state = st0.clone()
+    let mut_reopened: Vec<str> = []
+    for rid in mut_rows.clone() {
+        if jhas(rows_map.clone(), rid.clone()) {
+            let rowv = jget(rows_map.clone(), rid.clone())
+            let r = row_from_json(rowv.clone())
+            r.history.push(make_detail_op("reopen", false, vobj([("reason", vstr("foundation_approved_invalidation")), ("impact_report_hash", vstr(bones_first.io.digest(report.clone())))])))
+            let next_row = row_to_json(replay_row(r))
+            mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), rid.clone(), next_row))
+            mut_reopened.push(rid.clone())
+        }
+    }
+    let npf = jset_many(pf.clone(), [
+        ("impact_done", vb(true)),
+        ("impact_report_hash", vstr(bones_first.io.digest(report.clone()))),
+        ("invalidated_rows", vstrs(mut_reopened.clone())),
+        ("impact_critic", vobj([("actor_id", vstr(actor.clone())), ("lease_id", vstr(lease.clone()))])),
+    ])
+    mut_state = jset(mut_state, "post_foundation", npf)
+    mut_state = lease_mark_used(mut_state, lease.clone(), "impact:${scope}")
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("invalidated_rows", vstrs(mut_reopened)),
+        ("scope_hash", vstr(scope)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Protected cleanup of temporary copies only
+// ---------------------------------------------------------------------------
+
+pub fn cleanup_path_canonical(raw: str) -> Option<str> {
+    let s = raw.trim().replace("\\", "/")
+    if s.starts_with("/") || std.text.contains(s.clone(), ":") {
+        return .None
+    }
+    let mut_out = ""
+    let mut_first = true
+    for seg in s.split("/") {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." || std.text.contains(seg.clone(), ":") {
+            return .None
+        }
+        if !mut_first {
+            mut_out.push("/")
+        }
+        mut_out.push(seg.clone())
+        mut_first = false
+    }
+    if mut_out.is_empty() {
+        return .None
+    }
+    .Some(mut_out)
+}
+
+pub fn cleanup_path_norm(raw: str) -> str {
+    match cleanup_path_canonical(raw.clone()) {
+        .Some(s) => s,
+        .None => "".clone(),
+    }
+}
+
+pub fn cleanup_path_boundary(a_arg: str, b_arg: str) -> bool {
+    let a = cleanup_path_norm(a_arg)
+    let b = cleanup_path_norm(b_arg)
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    if std.text.starts_with(a.clone(), "${b}/") {
+        return true
+    }
+    std.text.starts_with(b, "${a}/")
+}
+
+pub fn cleanup_cleans_copy(copy_arg: str, cleaned_arg: str) -> bool {
+    let c = cleanup_path_norm(copy_arg)
+    let q = cleanup_path_norm(cleaned_arg)
+    if c.is_empty() || q.is_empty() {
+        return false
+    }
+    c == q || std.text.starts_with(c, "${q}/")
+}
+
+pub fn cleanup_problems(state: std.json.Value, raw_paths: Vec<str>) -> Vec<str> {
+    let probs: Vec<str> = []
+    let leases = active_leases(state.clone())
+    let tc = jget(state.clone(), "task_copies")
+    for p in raw_paths.clone() {
+        let q = cleanup_path_norm(p.clone())
+        if q.is_empty() {
+            probs.push("cleanup refuses absolute/escaping/empty path: ${p}")
+            continue
+        }
+        if !std.text.starts_with(q.clone(), ".bones/work/") {
+            probs.push("cleanup refuses non-temporary path (only .bones/work/...): ${p}")
+        }
+        if q == ".bones/work" {
+            probs.push("cleanup refuses the whole .bones/work root: ${p}")
+        }
+        for l in leases.clone() {
+            let copy = jstr(l.clone(), "copy")
+            if !copy.trim().is_empty() && cleanup_path_boundary(copy.clone(), q.clone()) {
+                probs.push("cleanup blocked by active lease ${jstr(l.clone(), "lease_id")} on ${cleanup_path_norm(copy)}")
+            }
+        }
+        let tkeys = bones_first.contract.object_keys(tc.clone()) ?? []
+        for i in 0..tkeys.len() {
+            let k = tkeys[i].clone()
+            let rec = jget(tc.clone(), k.clone())
+            if jstr(rec.clone(), "status") == "active" && cleanup_path_boundary(k.clone(), q.clone()) {
+                probs.push("cleanup blocked by active task copy ${k} (merge first)")
+            }
+        }
+    }
+    probs
+}
+
+pub fn cleanup_temp(root: str, state: std.json.Value, raw_paths: Vec<str>) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } {
+    let probs = cleanup_problems(state.clone(), raw_paths.clone())
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let evidence_list: Vec<std.json.Value> = []
+    let mut_state = state.clone()
+    let now_ms = std.sys.Clock.now()
+    for p in raw_paths.clone() {
+        let q = cleanup_path_norm(p.clone())
+        let full = std.path.join_in(std.path.host_flavor(), root.clone(), q.clone())
+        let kind = match try std.sys.Fs.lstat(full.clone()) {
+            .Ok(st) => st.kind,
+            .Err(_) => return vobj([("ok", vb(false)), ("problems", vstrs(["cleanup path missing: ${q}"])), ("state", state.clone())]),
+        }
+        let files: Vec<std.json.Value> = []
+        if kind is .Dir {
+            let man = bones_first.io.manifest(full.clone(), [])
+            for pair in man {
+                let hp = if std.text.starts_with(q.clone(), ".bones/") { pair.0.clone() } else { "${q}/${pair.0}" }
+                files.push(vobj([("path", vstr(hp)), ("hash", vstr(pair.1)), ("storage_path", vstr(pair.0))]))
+            }
+        } else {
+            match try bones_first.io.file_hash(full.clone()) {
+                .Ok(h) => files.push(vobj([("path", vstr(q.clone())), ("hash", vstr(h)), ("storage_path", vstr(q.clone()))])),
+                .Err(_) => return vobj([("ok", vb(false)), ("problems", vstrs(["cannot hash cleanup file: ${q}"])), ("state", state.clone())]),
+            }
+        }
+        let rec = vobj([
+            ("path", vstr(q.clone())),
+            ("files", vlist(files.clone())),
+            ("evidence_copied_to_run_store", vb(true)),
+            ("removed", vb(true)),
+        ])
+        evidence_list.push(rec.clone())
+        mut_state = jpush(mut_state, "cleanup_evidence", rec.clone())
+        match try std.sys.Fs.remove_tree(full) {
+            .Ok(_) => {},
+            .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["cannot remove temp path ${q}: ${e.path}"])), ("state", state.clone())]),
+        }
+        // mark merged task copy registrations cleaned only when this path is the full copy path or its parent directory
+        let tc0 = jget(mut_state.clone(), "task_copies")
+        let tkeys = bones_first.contract.object_keys(tc0.clone()) ?? []
+        let mut_tc = tc0.clone()
+        for i in 0..tkeys.len() {
+            let key = tkeys[i].clone()
+            let rec_tc = jget(tc0.clone(), key.clone())
+            let st_tc = jstr(rec_tc.clone(), "status")
+            if (st_tc == "merged" || st_tc == "cleaned") && cleanup_cleans_copy(key.clone(), q.clone()) {
+                let mut_rec = jset_many(rec_tc.clone(), [
+                    ("cleaned", vb(true)),
+                    ("cleaned_ms", vu(now_ms)),
+                ])
+                if st_tc == "cleaned" {
+                    mut_rec = jset(mut_rec, "merged", vb(true))
+                }
+                mut_tc = jset(mut_tc, key.clone(), mut_rec)
+            }
+        }
+        mut_state = jset(mut_state, "task_copies", mut_tc)
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("cleaned", vlist(evidence_list)),
+        ("protected", vstrs([".bones/log".clone(), ".bones/v20".clone(), "user files".clone()])),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// K overlap extension with real coupling report, scope, diff/recut/new work validation
+// ---------------------------------------------------------------------------
+
+pub fn overlap_apply_real(state: std.json.Value, kid: str, finding: std.json.Value, requires_work: bool, report: std.json.Value, evidence_hash: str, writer: str, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let probs: Vec<str> = []
+    let mut_plan_lease = "".clone()
+    if !std.json.Value.is_object(report.clone()) {
+        probs.push("K extension requires canonical coupling report object")
+    } else {
+        for p in check_coupling_report_real(root.clone(), report.clone(), scope.clone()) {
+            probs.push(p.clone())
+        }
+        let recut_probe = jget(report.clone(), "recut")
+        let has_new_ext = jarr(report.clone(), "new_criteria").len() > 0
+            || jarr(report.clone(), "new_proofs").len() > 0
+            || jarr(report.clone(), "new_tasks").len() > 0
+            || (!recut_probe.is_null() && std.json.Value.is_object(recut_probe.clone()) && (!jstr(recut_probe.clone(), "from").trim().is_empty() || !jstr(recut_probe.clone(), "new").trim().is_empty()))
+        if has_new_ext {
+            let pc = jget(report.clone(), "plan_critic")
+            let actor = jstr(pc.clone(), "actor_id")
+            let lease = jstr(pc.clone(), "lease_id")
+            if actor.trim().is_empty() || lease.trim().is_empty() {
+                probs.push("work extension (new_criteria/new_proofs/new_tasks/recut) requires plan_critic:{actor_id,lease_id} (active unused critic lease)")
+            } else {
+                mut_plan_lease = lease.clone()
+                for p in lease_check_evaluator(st0.clone(), "critic", actor.clone(), lease.clone(), "k_extension") {
+                    probs.push(p.clone())
+                }
+            }
+        }
+        let sigs = report_work_signals(report.clone())
+        if !requires_work {
+            if !jstr(report.clone(), "diff").is_empty() {
+                probs.push("requires_work=false invalid: diff present")
+            }
+            for s in sigs {
+                probs.push("requires_work=false invalid: ${s}")
+            }
+        } else {
+            if sigs.len() == 0 {
+                probs.push("requires_work=true requires concrete required_changes/diff/recut/new Tn/proof/revalidation in the report")
+            }
+        }
+        // validate new_tasks schema
+        for t in jarr(report.clone(), "new_tasks") {
+            let tid = jstr(t.clone(), "id")
+            if tid.trim().is_empty() {
+                probs.push("new_tasks entry needs id")
+            } else if jhas(jget(st0.clone(), "rows"), tid.clone()) {
+                probs.push("new_tasks id already exists: ${tid}")
+            }
+        }
+        // validate recut/from/new against current rows
+        let recut = jget(report.clone(), "recut")
+        if !recut.is_null() {
+            if !std.json.Value.is_object(recut.clone()) {
+                probs.push("recut must be an object with from and new id")
+            } else {
+                let rfrom = jstr(recut.clone(), "from")
+                let rnew = jstr(recut.clone(), "new")
+                if rfrom.is_empty() || rnew.is_empty() {
+                    probs.push("recut needs from and new")
+                }
+                if rnew.len() > 0 && jhas(jget(st0.clone(), "rows"), rnew.clone()) {
+                    probs.push("recut new card id already exists")
+                }
+                if !rfrom.is_empty() && !jhas(jget(st0.clone(), "rows"), rfrom.clone()) {
+                    probs.push("recut from row/card does not exist: ${rfrom}")
+                } else if !rfrom.is_empty() {
+                    let frow = jget(jget(st0.clone(), "rows"), rfrom.clone())
+                    let fstate = jstr(frow.clone(), "state")
+                    if fstate != "open" {
+                        probs.push("recut from row/card must be open: ${rfrom} (state=${fstate})")
+                    } else if active_lease_or_copy_on_row(st0.clone(), rfrom.clone()) {
+                        probs.push("active lease/copy on from row blocks recut; host confirm/merge/cleanup first")
+                    }
+                }
+                if !rfrom.is_empty() && rfrom == rnew {
+                    probs.push("recut new card id must differ from from: ${rnew}")
+                }
+            }
+        }
+        let contract0 = jget(st0.clone(), "contract")
+        let existing_cids: Vec<str> = []
+        for cr in jarr(contract0.clone(), "criteria") {
+            existing_cids.push(jstr(cr.clone(), "criterion_id"))
+        }
+        let new_criteria = jarr(report.clone(), "new_criteria")
+        let mut_all_cids: Vec<str> = existing_cids.clone()
+        let mut_new_cids: Vec<str> = []
+        if new_criteria.len() > 0 {
+            let approved = jstr(contract0.clone(), "effect_hash")
+            let canon = canonical_effect_hash(contract0.clone())
+            for nc in new_criteria.clone() {
+                if !std.json.Value.is_object(nc.clone()) {
+                    probs.push("new_criteria entry must be an object")
+                    continue
+                }
+                let cid = jstr(nc.clone(), "criterion_id")
+                if cid.trim().is_empty() {
+                    probs.push("new_criteria entry needs criterion_id")
+                } else {
+                    let mut_dup = existing_cids.contains(cid.clone()) || mut_new_cids.contains(cid.clone())
+                    if mut_dup {
+                        probs.push("new_criteria criterion_id already exists: ${cid}")
+                    }
+                }
+                let parent = jstr(nc.clone(), "parent_criterion_id")
+                if parent.trim().is_empty() {
+                    probs.push("new_criteria requires parent_criterion_id (derivative decomposition only)")
+                } else if !existing_cids.contains(parent.clone()) {
+                    probs.push("new_criteria parent_criterion_id not found in approved criteria: ${parent}")
+                }
+                let eh = jstr(nc.clone(), "effect_hash")
+                let eff_match = eh == canon || (!approved.is_empty() && eh == approved)
+                if !eff_match {
+                    probs.push("new_criteria effect_hash must equal approved effect_hash")
+                }
+                if !jbool(nc.clone(), "equivalently_decomposes") {
+                    probs.push("new_criteria must have equivalently_decomposes=true")
+                }
+                if jstr(nc.clone(), "effect").trim().is_empty() && jstr(nc.clone(), "text").trim().is_empty() {
+                    probs.push("new_criteria needs effect/text")
+                }
+                if !cid.trim().is_empty() {
+                    mut_all_cids.push(cid.clone())
+                    mut_new_cids.push(cid.clone())
+                }
+            }
+        }
+        // validate new_proofs, criterion existence/duplicates, and actually execute check control cases
+        let existing_proof_keys: std.Set<str> = std.Set.new()
+        for pr in jarr(contract0.clone(), "proofs") {
+            let key = "${jstr(pr.clone(), "criterion_id")}:${jnum(pr.clone(), "proof_version")}"
+            let _ = existing_proof_keys.insert(key)
+        }
+        for np in jarr(report.clone(), "new_proofs") {
+            if !std.json.Value.is_object(np.clone()) {
+                probs.push("new_proofs entry must be an object")
+                continue
+            }
+            let pk = jstr(np.clone(), "kind")
+            let cid = jstr(np.clone(), "criterion_id")
+            let pv = jnum(np.clone(), "proof_version")
+            if pk != "check" && pk != "judge" {
+                probs.push("new_proofs entry needs kind check|judge")
+            }
+            if cid.trim().is_empty() {
+                probs.push("new_proofs entry needs criterion_id")
+            } else if !mut_all_cids.contains(cid.clone()) {
+                probs.push("new_proofs criterion_id not in contract/new_criteria: ${cid}")
+            }
+            if pv < 1 {
+                probs.push("new_proofs entry needs proof_version >= 1")
+            } else if cid.trim().len() > 0 {
+                let key = "${cid}:${pv}"
+                if existing_proof_keys.contains_str(key.clone()) {
+                    probs.push("new_proofs duplicate criterion_id/proof_version: ${key}")
+                } else {
+                    let _ = existing_proof_keys.insert(key)
+                }
+            }
+            if pk == "check" {
+                let cmd = jstr(np.clone(), "command")
+                let tpl = jstr(np.clone(), "case_command")
+                let cases = jarr(np.clone(), "control_cases")
+                if cmd.trim().is_empty() {
+                    probs.push("new_proofs check needs non-empty command")
+                }
+                if tpl.trim().is_empty() {
+                    probs.push("new_proofs check needs non-empty case_command")
+                }
+                if cases.len() == 0 {
+                    probs.push("new_proofs check needs control_cases")
+                } else {
+                    let mut_has_good = false
+                    let mut_has_bad = false
+                    for c in cases.clone() {
+                        let exp = case_expected_exit(c.clone())
+                        if exp == 0 {
+                            mut_has_good = true
+                        } else {
+                            mut_has_bad = true
+                        }
+                    }
+                    if !mut_has_good || !mut_has_bad {
+                        probs.push("new_proofs control_cases need at least one good expect_exit=0 and one bad nonzero case")
+                    }
+                }
+                if !tpl.trim().is_empty() && cases.len() > 0 {
+                    let cl = run_case_list(root.clone(), tpl.clone(), cases, timeout_s)
+                    if !jbool(cl.clone(), "all_match_expect") {
+                        probs.push("new_proofs control_cases do not match expected results")
+                    }
+                }
+            } else if pk == "judge" {
+                if jstr(np.clone(), "question").trim().is_empty() {
+                    probs.push("new_proofs judge needs question")
+                }
+                if jarr(np.clone(), "watch").len() == 0 {
+                    probs.push("new_proofs judge needs watch")
+                }
+            }
+        }
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs)), ("state", state.clone())])
+    }
+    let r = overlap_apply(st0.clone(), kid.clone(), finding.clone(), requires_work, report.clone(), evidence_hash.clone(), writer.clone())
+    if !jbool(r.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(r.clone(), "problems")), ("state", state.clone())])
+    }
+    let mut_state = jget(r.clone(), "state")
+    // register new Tn / recut rows and new criteria/proofs in the contract
+    for t in jarr(report.clone(), "new_tasks") {
+        let tid = jstr(t.clone(), "id")
+        let kind = if jstr(t.clone(), "kind").is_empty() { "T".clone() } else { jstr(t.clone(), "kind") }
+        let row = blank_row(tid.clone(), kind.clone())
+        mut_state = jset(mut_state, "rows", jset(jget(mut_state.clone(), "rows"), tid.clone(), row_to_json(row)))
+    }
+    let recut = jget(report.clone(), "recut")
+    if std.json.Value.is_object(recut.clone()) {
+        let from_id = jstr(recut.clone(), "from")
+        let new_id = jstr(recut.clone(), "new")
+        let from_row = jget(jget(mut_state.clone(), "rows"), from_id.clone())
+        if !from_row.is_null() && !new_id.is_empty() {
+            let mut_rows = jget(mut_state.clone(), "rows")
+            let old_marked = jset_many(from_row.clone(), [
+                ("state", vstr("replaced")),
+                ("replaced_by", vstr(new_id.clone())),
+            ])
+            mut_rows = jset(mut_rows, from_id.clone(), old_marked)
+            let mut_nr = row_copy_for_recut(from_row, new_id.clone(), "recut_inherit_history_counters_swing".clone(), from_id.clone())
+            mut_nr = jset(mut_nr, "replaced_from", vstr(from_id.clone()))
+            mut_state = jset(mut_state, "rows", jset(mut_rows, new_id.clone(), mut_nr))
+        }
+    }
+    let ncs = jarr(report.clone(), "new_criteria")
+    let nps = jarr(report.clone(), "new_proofs")
+    if ncs.len() > 0 || nps.len() > 0 {
+        let contract = jget(mut_state.clone(), "contract")
+        let mut_contract = contract.clone()
+        if ncs.len() > 0 {
+            let mut_crits = jarr(contract.clone(), "criteria")
+            for nc in ncs.clone() {
+                mut_crits.push(jset(nc.clone(), "effect_hash", vstr(jstr(nc.clone(), "effect_hash"))))
+            }
+            mut_contract = jset(mut_contract, "criteria", vlist(move mut_crits))
+        }
+        if nps.len() > 0 {
+            let mut_proofs = jarr(mut_contract.clone(), "proofs")
+            for np in nps.clone() {
+                let mut_p = jset(np.clone(), "status", vstr("active"))
+                mut_proofs.push(mut_p)
+            }
+            mut_contract = jset(mut_contract, "proofs", vlist(move mut_proofs))
+        }
+        let lh = bones_first.io.digest(mut_contract.clone())
+        mut_state = jset(mut_state, "contract", mut_contract)
+        mut_state = jset(mut_state, "lock_hash", vstr(lh))
+    }
+    if !mut_plan_lease.is_empty() {
+        mut_state = lease_mark_used(mut_state, mut_plan_lease.clone(), "k_extension")
+    }
+    let final_state = refresh_scope_tree(root.clone(), mut_state)
+    let mut_out = r.clone()
+    mut_out = jset(mut_out, "state", final_state.clone())
+    mut_out = jset(mut_out, "scope_hash", vstr(jstr(final_state.clone(), "scope_hash")))
+    mut_out
+}

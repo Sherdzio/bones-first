@@ -1,5 +1,5 @@
 Package {
     name: "bones_first"
-    version: "2.2.1"
-    entry: "bones_first.main"
+    version: "20.0.0"
+    entry: "bones_first.v20.main"
 }

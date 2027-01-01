@@ -1413,6 +1413,21 @@ priv fn env_pairs(env: [(str, Option<str>)]) -> Vec<(str, Option<str>)> {
     out
 }
 
+pub fn run_command_result(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let spec = JobSpec {
+        id: "cmd".clone(),
+        cmd: cmd.clone(),
+        root: root.clone(),
+        timeout_s: timeout_s,
+        text_in: text_in.clone(),
+        env: env_pairs(env),
+        uses: [],
+    }
+    let job = start_job(spec)?
+    let res = wait_job(move job)
+    (res.code, res.timed_out, res.out)
+}
+
 pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
     let spec = JobSpec {
         id: "cmd".clone(),

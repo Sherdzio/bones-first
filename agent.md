@@ -1,671 +1,305 @@
-# agent.md: build, test and improve `bones-first`
+# agent.md: build, test and improve `bones-first` v20
 
-You are the agent who takes this project over. This file is written for you, whatever model you are. It holds everything the agent before you knew: what the user wants, how the thing works, how it was tested, what came out, what is missing. You were not there, so where a decision has a reason, the reason is written down.
+You are the agent who takes this project over. This file is written for you, whatever model you are. It holds what the agent before you knew: what the user wants, how the v20 Blood implementation works, how it is tested, what is proven and what is still missing. Where a decision has a reason, the reason is written down.
 
-State: 27 December 2026, version 2.2.1. Repository: https://github.com/Sherdzio/bones-first (MIT). Current implementation: Blood 0.0.25 package in `blood/`; the Python reference in `scripts/`, `tests/` and `bench/` remains as oracle until removal.
+State: December 2026, v20 Blood implementation, package version `20.0.0`. Repository: https://github.com/Sherdzio/bones-first (MIT).
 
 **Three rules for the whole job**
 
-1. **The only measure is effectiveness**: does an agent with this skill deliver a better, proven result than the same agent without it? Leave **cost** (money, tokens, number of agents, running time as an expense) and **security** out of your plans, analyses, reviews and reports, and tell every critic to do the same. Only if the user brings one of them up himself does it count, and then only for that question. Speed counts as a quality of the process (waiting that helps nobody is a fault), not as an expense.
-2. **Think for yourself.** This file is one agent's view. He made many mistakes, and critics found most of them, not he. Something important is probably missing here that nobody has noticed. Part 10 is your order to look for it. If you disagree with something here, test it and follow the result. **You have probably loaded this whole file at once. Still write your own analysis (part 10) before you weigh my list of open points (part 11)**, and look for what is not on it.
-3. **Nothing counts as done without proof you have seen yourself.** That includes every claim in this file.
+1. **The only measure is effectiveness**: does an agent with this skill deliver a better, proven result than the same agent without it? Leave cost (money, tokens, number of agents, running time as an expense) and security out of plans, analyses, reviews and reports unless the user brings one up. Speed is a quality of the process, not an expense.
+2. **Think for yourself.** This file is one agent's view; code and observed results win over claims here. Write your own analysis before weighing the open points below.
+3. **Nothing counts as done without proof you have seen yourself** — a real command, file or test output. That includes every claim in this file.
 
 ## Contents
 
-1. Goal · 2. Where we stand · 3. Work order, step by step · 4. How it works · 5. Specification · 6. What must always hold · 7. Traps · 8. Tests so far and their results · 9. The missing proof: benchmark · 10. Think for yourself · 11. Open points · 12. Done means · 13. Report
+0. Current v20 state · 1. Goal · 2. Where we stand · 3. Work order · 4. How v20 works · 5. Files, schemas and state · 6. What must always hold · 7. Traps · 8. Legacy history (v2.2.1 / Python) · 9. Open points and limits · 10. Done means and report
 
 ---
 
+## 0. Current v20 state
+
+- **One CLI and one binary:** package entry in `blood/package.blood` is `bones_first.v20.main`; the only `pub fn main` in namespace `bones_first.v20` is in `blood/v20_entry.blood` and calls `bones_first.v20impl.cli_main()`. `blood/main.blood` `main()` also delegates to v20; its old `run()` path exists only for legacy Blood tests.
+  - Build: `cd blood && blood build bones_first.v20.main -o bones` (POSIX) or `-o bones.exe` (Windows).
+  - `bones help` lists all commands; `bones version` prints `{"version":"20.0.0","ok":true}`.
+  - Full mode only: there is no `--size`/`--size small`; the CLI rejects size flags.
+- **Blood source files:**
+  - `v20.blood` — core engine: JSON helpers, roles/prompt validation, contract/N1 lock+amend (plan fields rejected to recut; no plan_critic_id required), dispute/replay, row 12-event loop, pass/swing/forced_fail, retry/accept, no_delivery, replaced rows ignored by finish, reclassification, K/case_key, agents/leases, auto close events with signed cause/evidence, `mark_writer_delivered`, stable AUTO-<actor> assignment reuse/limit rejection, immutable assignment add / blocked actor new id, false_reference empty assignment counter resolution, assignment/strike, provider state with first-false pause/terminal marker, pause/resume_provider terminal clearing, worker open-row requirement, `unreviewed_mark`/`alone_review_start_root` (public rootless start removed; snapshot root_manifest+copies all active task_copies with base_manifest/manifest+expected_final_manifest+contract/plan files_hash, conflict rejection), exceptions, gate formal counter, state construction with alarm_seq/provider.terminal.
+  - `v20_real.blood` — `run_command`/`run_command_result`, real refs/hash artifacts, Ed25519 user/host token channel (`user keygen/sign`, `host keygen/attest/sign-close`, `decision basis`), env-only seed, trust anchor `~/.bones-first/trust.json` read/write/compare, extended token payload with host_close cause/evidence, `keygen_channel` writes pub and updates trust (refuses role key overwrite), `load_verified_state` verifies state_hash/audit chain/tip and state pins == trust (self-consistency only, documented limit), `state_attestation_basis`/attestation verification, `scope_hash`, transactional audit/state commit/rollback.
+  - `v20_runner.blood` — decision bases, evaluator lease registry (`lease_check_evaluator` rejects read_only/alone leases outside report submission purposes n6:/verifier:/coupling:; `lease_mark_used` sets valid_report), analysis/controller certificates.
+  - `v20_gate.blood` — real N1 gates foundation/dispute, `row_check_real`/`row_pass` (alarm/N5 blocks pass; pass records criterion/proof detail and marks delivered), coupling/verifier/N6 submits with alone_report_problems (read_only/alone/unreviewed flags, frozen review_snapshot root_manifest + copies (every active task_copies at start with base_manifest+manifest; also unregistered parent.copy with base=root_manifest) + expected_final_manifest + contract_hash/plan_hash, recomputed and matched at submit; parent state active + not paused, saved snapshot/files_hash fields), alone_root_manifest/alone_copy_manifest/alone_snapshot_current/alone_snapshot_refresh/alone_snapshot_hash/alone_snapshot_conflicts/alone_expected_final_manifest helpers, alone_report_matches_final_scope/report_scope_matches_gate/coupling_report_for_gate rebind old-scope alone reports after all snapshot copies merged+cleaned (current root manifest == snapshot expected_final_manifest, contract/plan, every snapshot copy task_copy_cleaned_ok), gate report checks derive expected_final_manifest from report.review_snapshot and require every snapshot copy merged/cleaned without reading mutable copy dirs, K overlap plan critic lease (`k_extension`) for all work extensions, K recut validation (from exists/open non-replaced incl. closed rejected and active lease/copy on from row rejected, new absent, old replaced/replaced_by, new replaced_from), `register_new_k(root,...)` real refs/artifacts validation, `cleanup_path_canonical` (replace backslash, split /, drop empty and . segments, reject .. / absolute / drive / empty, join with single /; `.bones/work/T1/./W1` and `//T1/W1` alias canonical `.bones/work/T1/W1`), `cleanup_path_norm`/`cleanup_path_boundary`/`cleanup_cleans_copy` canonical full-path or `/` separator-boundary matching, `cleanup_temp` removes `root + canonical path` and marks merged copies cleaned=true preserving status merged only for full copy path or parent dir (`copy_path starts_with removed+"/"`), never partial subdir.
+  - `v20_release.blood` — real final criterion/proof runs, judge verdicts per mode, failure-signature exceptions, `finish_run_real` (replaced rows ignored, active task copies rejected, merged-not-cleaned rejected), `gate_run_real` (statuses 0/2/3/4/1, fresh host attestation required, provider unavailable/pause blockers, active/uncleaned task copies rejected, N6/coupling/verifier exact scope or alone rebind via report snapshot + current root/contract/plan + merged copy, bound_scope_hash/accepted_scope_hash in gate result/report, alarm N5 checkpoint with alarm_seq ordering, rerun scope/tree/results snapshot).
+  - `v20_task.blood` — F8 `task_copy` (requires open row) /`task_merge` (lease.row_id binding, transactional backup/rollback with rollback_problems + restored only on success, contract `neighbor_checks` via `run_shell_checked`, conflict reopens non-open row with reopen/merge_conflict while already-open row preserves round counters/history with merge_conflict_warning, state_changed/row_reopened), N5 alarm/checkpoint with `alarm_seq`/`created_ms` and scope_hash ordering (blocks merge/gate/pass until post-alarm checkpoint), claims/cover with coverage `file_hash` and stale rejection, `recut_apply` (from must exist and state open; closed/accepted_unproven/replaced rejected; active lease/copy on from row rejected with host confirm/merge/cleanup first; old state replaced/replaced_by, lineage, structural_risk requiring coupling_report), launcher `agent_launch` (min turn/operation timeout, paused/provider unavailable reject, reserve after 3 primary failures with reserve_used always set on attempt, ok:false on failure, unsupported pause), `provider_down`/`provider_health` (first false pause, third terminal, true auto-resumes nonterminal empty registry only).
+  - `v20_cli.blood` — every CLI command/help (needs `std.sys.Tty` for keygen/sign; Clock for alarm/N5), including `host attest` (threat-model help), `provider down/health`, `agent start --row`, `host sign-close --cause/--evidence-file`, `task merge` force-commit only when state_changed/row_reopened; `v20_entry.blood` — package entry, `v20_tests.blood` — 31 unit tests, `v20_real_tests.blood` — 42 real/E2E tests (including trust/attestation/same-account rehash limitation, auto events/AUTO stable, launcher reserve/provider CLI, alone_review parent/snapshot merge+cleanup, modified-copy report rebind for N6/coupling/verifier, multi-copy snapshot all active task_copies + conflict rejection + per-copy merge/cleanup gate/accept/rerun, cleanup canonical `.`/`//` aliases with active lease/copy guards and gate pass, cleanup path boundary matching and partial-subdir not cleaned, copy-edit negatives, K recut including closed/replaced/active lease, recut CLI closed/replaced, recut/dispute replay, N5 ordering, stale coverage, transactional merge/neighbors/rollback failure, active/uncleaned task copy gate blocker, built binary E2E gate/unreviewed/foundation/decision/launch/task-merge/recut).
+  - Legacy modules (`contract.blood`, etc. + their `*_tests.blood`) remain for 454 legacy Blood tests; legacy `cli.blood` parser/help has `--size` removed.
+- **Tests:** `blood check` clean; `blood test` runs **527 Blood tests** = 454 legacy + 73 v20 (31 unit + 42 real/E2E). E2E needs target binary built in `blood/` first (`rt_exe` looks for `bones.exe` Windows / `bones` POSIX).
+- **CI:** `.github/workflows/test.yml`: `blood check`, build `bones_first.v20.main -o bones`, smoke (`version`, `help`), `blood test -k "E2E"`, full `blood test`.
+- **Python:** legacy Python (`scripts/`, `tests/`, `bench/`) and the `reference-python` CI job were removed after critic acceptance; Blood is the only shipped implementation.
+- **Docs/adapters:** `SKILL.md`, `README.md`, `references/*.md` (authoritative `references/v20-structure-blood.md`), `adapters/*`, CI describe the single v20 CLI including new commands/behaviours.
+
+### Explicit v20 limits (not hidden)
+
+- Launcher is real for one session command (`roles[role].command`, `agent launch`: up to 3 attempts with delay, timeout min positive turn/operation, reserve command fallback after 3 primary failures with reserve_used set whenever reserve is attempted regardless of outcome, paused/provider-unavailable reject, attempts logged, ok:false/exit2 force-committed failure pause `launcher_failure_local`, unsupported pause `unsupported_launcher`), plus explicit provider state commands (`provider down`/`provider health`; first false health sets unavailable+pause immediately, third false sets terminal=true; true auto-resumes only nonterminal empty-registry pause; terminal pause needs user resume_provider token with unavailable=false and clears terminal/unavailable/paused). It is not a long-lived multi-process/provider supervisor or daemon.
+- User/host seed is **env-only**: `BONES_USER_SEED`/`BONES_HOST_SEED` in the separate trusted interactive terminal, never repo/home/seed file/agent env. Keygen/sign require TTY+confirmation; keygen writes only `.bones/v20/*.pub`, registers/updates trust anchor `~/.bones-first/trust.json` (protect with OS permissions; agent must not edit), refuses overwriting role key; init requires pub files equal trust and pins trust keys; load rejects state/audit pins != trust; sign checks env seed pub == pinned/trust. `host attest` TTY+CONFIRM state attest+host seed signs current state/audit/scope/tree basis; gate requires fresh attestation, rerun needs new one after commit. Threat model: state_hash+audit chain detect corruption/foreign-key swaps only; same-OS-account rewrite of state fields + recomputed state_hash/audit with same pinned keys passes load (documented limitation), stale/invalid attestation blocks gate, but full protection against same-account malicious rewriting/rewind needs OS isolation/permissions/separate user/service; binary does not enforce that.
+- `judge` criteria require fresh verifier reports; foundation/analysis/direction/coupling/impact/N6/N5/verifier reports are checked structurally, real refs/hashes/commands and active registry leases; binary has no AI judge for semantic quality.
+- Alone/unreviewed never skips N6/coupling/verifier: requires same-session read-only `alone_review` lease with alone_review/read_only/unreviewed flags, frozen `review_snapshot` root_manifest + copies (all active task_copies at start with base_manifest+manifest, plus unregistered parent.copy base=root_manifest) + expected_final_manifest + contract_hash/plan_hash and `files_hash=digest(review_snapshot)` recomputed at submit (conflicts rejected), parent lease state active and run not paused at submit (saved review_snapshot/files_hash/parent_active_at_submit/submitted_ms persists across cleanup); read_only lease only report submissions, blocks task copy/merge; active/uncleaned task copies block finish/gate; gate derives expected_final_manifest from report.review_snapshot (not mutable copy dirs), requires stored expected == computed + current root manifest + contract/plan match + every snapshot copy merged/cleaned; old-scope alone reports can rebind to final scope (bound_scope_hash/accepted_scope_hash in gate result), normal fresh reports need exact scope; gate stays exit 3/4 NOT PASS pending/accepted token.
+- `dispute` real old/new execution on `control_cases`; row_check failure events detail criterion_id/proof_version, `dispute_apply_real` marks matching old events superseded, replays rows skipping them, keeps history and records dispute_replays; new failures on new proof count normally.
+- Legacy Python was removed after critic acceptance; a v20 effectiveness benchmark vs single agent is not recorded yet.
+
 ## 1. Goal
 
-### What the user wants
+A universal skill, usable by any agent, model and provider, for any kind of multi-step work (code, reports, research, planning, operations). The user writes only a request, often rough; models turn it into a professional contract with observable effects and proofs.
 
-A universal skill, usable by any agent, model and provider, for any kind of work (code, reports, research, planning, operations). The user writes only a vision, often roughly. **Everything else is the job of the models**: understanding it, making it deeper, planning, cutting it into parts, starting agents, checking, repairing.
+User requirements in the order given:
 
-His requirements, in the order he gave them:
+- Rigorous verification: nothing is "done" without proof.
+- Biggest context first, details later; if the whole is wrong, polishing a part was wasted.
+- Universal, not tied to one example.
+- Work split among sub-agents when it makes sense; structure follows from the work. In v20 full mode is always on; the plan determines rows/agents, not a size flag.
+- Failures: bounded repair loop (12 events, thresholds 3/6/9/12) with certified analysis and direction controllers; only the user can change the protected goal, accept unproven work, retry limits or stop.
+- Independent fresh critic for plans and results; critics leave out cost and security unless the user asks.
+- Any model split across roles; user configures providers once in `roles.json`.
+- Long outputs stay out of the conversation; evidence is hashes/refs/commands.
+- MIT licence, public repo, no personal setup baked in.
+- Objective checks: script-run commands or fresh evaluators, never a model that judges a model.
 
-- Rigorous verification of rules, processes, procedures and code. Nothing is "done" without proof.
-- Biggest context first, details later. If the whole is wrong, polishing a part was wasted.
-- Universal: one example he gave (a silhouette before the details of a 3D figure) was an example, not the subject.
-- The rough request has to be turned into a professional one: what does he really want, what would an expert add? Deeper, not bigger.
-- Work is split among sub-agents **automatically**, whenever it makes sense. He does not want to ask for it, and he does not want a fixed list of job titles; the structure has to follow from the work.
-- When something fails: 3 attempts, then worker and critic **together** look for the cause in a wider context, then 3 repairs. That search happens up to three times. Only then is the user asked.
-- An independent critic for plans and results. Critics leave out cost and security unless he asks.
-- Any split of models: one model for everything, or a strong one that thinks and a cheaper one that writes, also from different providers. The agent asks once who plays which role.
-- Long output stays out of the conversation (the idea of Cloudflare's Code Mode: search and execute).
-- MIT licence, public repository, no hint of anybody's personal setup in it.
-- Tests have to be objective: checks by scripts or by people who had nothing to do with the work, **not** a model that judges a model.
-
-### What it is for, in one sentence
-
-Models know what good work looks like and still skip steps, polish too early, run in circles and say "done" without evidence, more so the longer the conversation gets. A script does not forget and cannot be talked round, so the script decides what comes next and the model does the work.
+In one sentence: models know what good work looks like and still skip steps, polish too early, run in circles and say "done" without evidence; a script does not forget and cannot be talked round, so the script enforces state, proofs and signed decisions while the model does the work.
 
 ## 2. Where we stand
 
 | Part | State |
 |---|---|
-| Blood package, references, adapters | Native Blood port in `blood/` with 454 Blood tests (`blood check`, `blood test`; CI builds and tests it on Linux). The Python reference in `scripts/`, `tests/` and `bench/` remains the oracle until removal; full conformance of the port has not yet been shown |
-| Reviews | Two critics on 2.0, four rounds on 2.1. Then four critics and a newcomer worked through this file, the benchmark kit and the last changes of the script; what they found is repaired in 2.2.0. After those repairs **no further critic** has looked, and the last one still found a blocking fault. A random walker, with which the third one found his, is now part of the tests |
-| Behaviour with real models | Tried with Claude models only. A full run succeeded on a code search. Three large runs were stopped by the user before they were finished |
-| **Proof that it helps** | **Missing.** Not one comparison shows yet that one agent with this skill beats the same agent without it. This is the most important open point |
-| Benchmark kit | `bench/bench.py`: 24 real issues, graded by scripts. Built once completely, self test passed (untouched code solves 0 of 24, the authors' code 24 of 24). A structure without a model (`bench/fake_model.py`) runs from the request to the gate. **Never run with real models** |
+| Blood package, docs, adapters, CI | v20 Blood implementation in `blood/`, **527 Blood tests** (`blood check`, build target binary, `blood test`). Entry `bones_first.v20.main`, version `20.0.0`. Docs/adapters target v20 one CLI `bones`. Legacy Python removed after critic acceptance |
+| Reviews | Historical rounds on 2.x plus full v20 Blood audit rounds; final critic verdict: plan v20 realized in Blood, with documented same-OS-account trust limitation |
+| Behaviour with real models | Only legacy 2.x runs; no real-model v20 end-to-end benchmark recorded |
+| **Proof that it helps** | **Missing.** No comparison yet shows one agent with this skill beats the same agent without it |
+| Benchmark kit | Legacy Python benchmark removed; no v20 benchmark kit is built yet |
 
 ## 3. Work order
 
-Do the steps in this order. Each has a command, the expected result, and what to do otherwise. Keep a file `RESULTS.md` outside the repository and write the real output of every step into it as you go.
+Do steps in order; record real outputs in a file `RESULTS.md` outside the repo.
 
-Words used here: `BLOOD` = Blood 0.0.25+ with its native toolchain on `PATH`; `REPO` = the folder of the clone; `BENCH` = a folder **outside** `REPO` for the legacy benchmark. `PY` = Python 3.9+ for the legacy reference oracle in `scripts/`, `tests/` and `bench/`, kept until removal; it is not the current implementation.
+Words: `BLOOD` = Blood 0.0.25+ with native toolchain on `PATH`; `REPO` = clone folder.
 
 ### Step 1: get it and see that it works
 
 ```bash
 git clone https://github.com/Sherdzio/bones-first REPO
 cd REPO/blood
-blood build bones_first.main -o bones
 blood check
+blood build bones_first.v20.main -o bones          # Windows: -o bones.exe
+test -x bones && ./bones version
+blood test -k "E2E"
 blood test
 ```
 
-On Windows build with `-o bones.exe` instead of `-o bones`. The native package is in `blood/`; `blood check` checks it and `blood test` runs the 454 Blood tests. The original Python reference oracle, kept until removal, is separate:
+Expected: `ok: check`; built target; `blood test` = 527 passed, 0 failed. Local test cache is not an execution proof: use `BLOOD_NO_VERDICT_CACHE=1 blood test` when source changed. If native test fails run `blood test -k "NAME"`; repair code, not test, unless you prove test wrong.
 
-```bash
-cd REPO
-PY -m unittest discover -s tests
-PY tests/walker.py seeds=0-60
-```
-
-- A native test fails: run it alone with `blood test -k "NAME"`. If it passes alone, it is a timing problem of a slow machine: note it. If it fails alone, that is your first real finding: repair the native gatekeeper, not the test, unless you can show that the test is wrong.
-- Cannot clone: ask the user for the folder. If there is really none, you can rebuild it from parts 4 to 7, but not word for word: the prompts in `references/` and many small rules are only in the repository. The behaviours in parts 6 and 7 are then your test plan.
+Legacy Python was removed; no Python step exists.
 
 ### Step 2: read
 
-`SKILL.md`, then every file in `references/`, then the Blood modules in `blood/` from top to bottom together with part 5 of this file (`blood/main.blood`, `contract.blood`, `state.blood`, `io.blood`, `checks.blood`, `evidence.blood`, `brief.blood`, `commands_core.blood`, `commands_tasks.blood`, `tasks.blood`, `taskgraph.blood`, `textmerge.blood`, `cli.blood`, and their `*_tests.blood`). The legacy Python reference in `scripts/` can be consulted while it remains as oracle. Write down every place where this file, the references and the code say different things. The code is what really happens; which of the three is *right* is for you to judge.
+Read `SKILL.md`, then all `references/*.md` (authoritative `references/v20-structure-blood.md` plus contract/split/order/request/models/structure/tokens/role-prompts), then v20 Blood modules in order: `blood/v20.blood`, `v20_real.blood`, `v20_runner.blood`, `v20_gate.blood`, `v20_release.blood`, `v20_cli.blood`, `v20_entry.blood`, then tests `v20_tests.blood`, `v20_real_tests.blood`. Legacy Blood modules remain compatibility tests. Note every mismatch between docs and code; code is what happens.
 
-### Step 3: find out what your own tools can do
+### Step 3: know your harness and v20 integration points
 
-The skill needs two abilities, and harnesses differ:
+v20 is one CLI; it has a real single-session launcher (`agent launch`) for configured role command, but sessions/tests can also be driven by the harness.
 
-| Question | How to find out | Use |
-|---|---|---|
-| Can you start a fresh sub-agent, several at once, in the background? | Start two that each write the time into a file | The lead starts critic, workers and verifier itself |
-| Can a sub-agent start sub-agents? | Let one try | Needed for `own_lead`; without it, use commands |
-| Is there a command that starts a model without a conversation (print, exec, headless mode), reads the prompt from **standard input**, works in the current folder without asking, and ends? | `echo "Write the word ok into the file ok.txt" \| COMMAND` in an empty folder. The file must exist afterwards | `bones roles --set worker NAME "COMMAND"`, `bones spawn`, and the legacy benchmark driver |
+- Config `roles.json`: required `lead`, `delegator`, `worker`, `critic`, `coupling`, `verifier`, `review` (+ optional `reserve`, `diagnose`); string or object with `model`/`command`/`agent`; role object may have `reserve:{command,model}`. Role manifest may carry `assignment_id`, `row_id`/`row`, `prompt_file`, `turn_timeout_ms`, `operation_timeout_ms`; manifest/lease `close_cause`/`infra_evidence` are ignored for close events (signed host token cause/evidence is authoritative).
+- Every prompt manifest validated by `prompt-check`/`agent start`: `version`, `actor_id`, `sources`, `checklist`, `text`/`prompt_file` ≥300 chars with required sections (identity, goal, context, accuracy/analysis, truth+NO PASS, unexpected dependencies, format, `provider_modes`, prohibitions; `coupling` additionally `structural_components`, `requires_work`, `scope_hash`).
+- `agent start [--assignment AID] [--row R]`: worker requires non-empty OPEN existing row from manifest or `--row` (closed/replaced rejected); evaluators always get assignment_id: explicit validated, or stable `AUTO-<actor>` reused with counters/status preserved (non-active eval_limit/delegation_limit rejects start with retry_assignment/reconfigure), created only if missing; `assignment add` rejects existing ids (immutable) and new ids for actor with limited assignment; `false_reference` explicit assignment requires it to exist and match actor (else ok:false no strike/counter), empty prefers actor active lease assignment, then last lease assignment, then active/last assignment/AUTO. Start/launch reject paused runs and provider unavailable. Lease stores row_id/assignment_id and flags. Host-confirmed close of evaluator lease with assignment/no valid report auto-creates eval_no_delivery using signed token cause; worker with row_id/no delivered/charged auto-creates no_delivery using signed cause; infra writer:null/no charge/swing only when cause=infra and project-relative evidence file exists with matching signed hash, else work charge; idempotent.
+- Keys interactive TTY only: keygen (`user keygen`/`host keygen`) before init, confirmation prompt, refuses overwrite, writes only `.bones/v20/*.pub`, registers/updates trust anchor `~/.bones-first/trust.json` (outside repo; protect OS permissions; never agent-edited), prints `seed_hex` once; store seed only in env `BONES_USER_SEED`/`BONES_HOST_SEED` in trusted terminal. `init` reads trust and requires existing pub equal trust, pins trust keys in state; `load_verified_state` rejects missing/changed/different trust or state whose pinned keys differ from trust; state/audit self-hash+chain are not authenticity against same-account rewrites (documented: same pinned keys + recomputed state_hash/audit passes load; fresh host attestation at gate rejects stale basis; full protection needs OS isolation/permissions/separate user/service, CLI does not enforce it). `user sign`/`host sign-close` require TTY+confirmation+env seed pub == pinned/trust key. `host attest` requires TTY+`CONFIRM state attest`+host seed env, signs state_attest basis; gate requires fresh attestation; gate rerun needs new one after commit. No BONES_TTY bypass.
+- Alone mode: `unreviewed --mode alone --lease Lw` requires active worker lease; `alone-review` creates same-session read-only reviewer lease with new id, frozen `review_snapshot:{root_manifest, copies:[{path,manifest,base_manifest}], expected_final_manifest, contract_hash, plan_hash}` and `files_hash=digest(review_snapshot)`, parent_lease=Lw; copies include all active task_copies at start plus unregistered parent.copy with base=root_manifest; conflicting different edits to same path reject alone-review. Submits recompute current root manifest and manifests of all snapshot copies and require match with lease snapshot/hash + parent lease state `active` (not closing/revoke_pending/suspended/closed) and run not paused, saving review_snapshot/files_hash in state; edit after creation (repo or any snapshot copy) or parent close/revoke/finish-without-token/pause before submit rejects; active read_only blocks copy/merge; report-only lease rejected for other evaluator actions; gate derives expected_final_manifest from report.review_snapshot (not mutable copy dirs), requires stored expected == computed + current root match + every snapshot copy merged/cleaned; N6/coupling/verifier NOT skipped.
 
-Also find out:
+### Step 4: one real run through v20
 
-- **How long may one shell command run**, and can it run in the background? `ask`, `spawn` and the benchmark take as long as the models work: minutes to hours. If your shell stops them earlier, the review is lost. Then start them in the background and look at the output later.
-- **Is the command signed in?** A command that exists can still refuse to work. Only the file `ok.txt` proves it.
-- **Can you start it with read-only tools?** Use that for critic and verifier. New files they leave behind are only named; if they change an existing one, their answer is refused.
+Use the skill on a real task (e.g. three commands sharing one file format, check + judge). Keep every file real.
 
-If the command takes its prompt as an argument instead, write a wrapper of three lines that reads standard input and passes it on. The choice is kept in `~/.bones-first/roles.json`; the variable `BONES_ROLES` names another file.
+0. Separate trusted interactive terminal before init: `bones user keygen` (`CONFIRM user keygen`; writes `.bones/v20/user.pub`, registers trust, prints `seed_hex` once) and `bones host keygen` (`CONFIRM host keygen`; writes `host.pub`, registers trust, prints seed once). Copy seeds only into env in that terminal. Trust anchor `~/.bones-first/trust.json` is outside repo; protect with OS permissions.
+1. `bones init --roles roles.json --contract contract.json` (with `--contract`, init locks immediately; `bones contract lock --file contract.json` relocks explicitly).
+2. `bones row add`; parallel F8: `agent start --role worker ... [--row R]` (existing row required), `task copy --row R --lease Lw [--dest ...]` (lease.row_id must match), edit copy, host-close lease (signed cause/evidence), `task merge --row R --copy DEST` (transactional backup/rollback, runs contract neighbor_checks, conflict reopens row); `row check`/`row pass` run real proof (exit 0 marks matching worker lease delivered; active alarm without valid N5 blocks pass); `judge` needs fresh verifier.
+3. `claims submit --file claims.json` + `cover` (coverage stores file_hash; stale coverage fails with resubmit message; gate re-validates and fails gate_failed/read_fully_status invalid); `recut --file recut.json` (old row replaced/replaced_by new; structural risk requires valid coupling_report); `coupling validate/submit`, `k register` (distinctness lease + real refs/artifacts hashes), `k extend` (plan_critic lease required for new_criteria/new_proofs/new_tasks/recut, purpose k_extension; real control cases), `alarm` + `n5 checkpoint` (N5 required for pass/merge/gate while alarm active).
+4. Fresh reviewer lease + `review submit --kind n6 ...`; unreviewed mode uses `alone-review` same-session read-only reviewer lease and report flag, with files_hash/parent checks and report-only lease restriction.
+5. Host interactive terminal: `decision basis --kind host_close --lease L`, `host sign-close --lease L --quote ... --nonce hc1 [--cause work|unknown|infra [--evidence-file PATH]]` (type CONFIRM host_close confirmed); project `agent confirm --lease L --token ...`. Automatic close events use signed cause/evidence, not manifest/lease fields; infra requires real existing file with matching hash, else writer charge.
+6. `finish --timeout 30`; host terminal `host attest` (TTY + CONFIRM state attest + BONES_HOST_SEED) before each gate after state changes; `gate run --timeout 30`; after first gate commit re-attest, then CI `gate run --rerun --timeout 30` (compares scope/tree/results; rerun needs fresh attestation).
 
-```bash
-bones roles --set critic   NAME "COMMAND"
-bones roles --set worker   NAME "COMMAND"
-bones roles --set verifier NAME "COMMAND"
-bones roles --skip "cost" "security"
-bones roles --test
-```
+Expected: gate JSON `status:"finished"`, `exit:0`, `pass:true`; `.bones/v20/state.json` has state_hash; `audit verify` ok. Any other status (2/3/4/1) NOT PASS. Note every friction point.
 
-| What you have | What you do |
-|---|---|
-| A command | As above. `ask` and `spawn` do the rest; the benchmark runs by itself |
-| Only sub-agents | `roles --set ROLE NAME` without a command. You start them with the prompts the script prints. Benchmark: `bench.py start` |
-| Neither | Set names only (`roles --set critic NAME`, the same for worker and verifier), otherwise `init` refuses. You can do steps 1, 2, 5 (your own analysis and repairs) and the legacy benchmark `make` and `selftest`. In step 4 use `bones alone --why "..."`: you review yourself, and the expected end is `STATE: finished, NOT independently reviewed` with a shut gate. Tests A and B, critic rounds and the matching lines of part 12 stay open. Tell the user at once: a command that starts a model is the one thing this job needs from him |
+For foundation flow: `foundation propose` → critic lease + `foundation critic` → `decision basis --kind foundation` → trusted interactive `user sign --topic foundation --decision approve ...` → `foundation resolve --token ...` (missing/bad/stale exit 2); after approve fresh `coupling submit` then `impact submit`.
 
-Which model plays which role is the user's choice. If he has not said, ask once. For the benchmark it is settled: the **same** model with the same settings in every role and in both arms.
+### Step 5: measure
 
-### Step 4: one small real run, watched closely
+The effectiveness question is unchanged: same model/settings/issues, full structure vs single agent. Legacy 2.x benchmark numbers in section 8 are historical only and the removed Python kit is not available; they are not v20 evidence. If you build a v20 benchmark, keep arms isolated, use script-graded checks, repeat runs and report bad runs too.
 
-Use the skill yourself on a real task with at least three independent parts and at least one `judge` criterion in the layer with the tasks, for example three small commands for a little tool with a common format file (`references/contract.md` has a complete plan of this kind). Follow only `NEXT:`. Write down every moment in which you waited without need, did not know what to do, read something twice, or did something only because the script wanted it. That list is worth more than any reading of the code.
+### Step 6: improve, led by evidence
 
-Expected: `bones gate` prints `GATE PASSED`; `.bones/log.jsonl` contains `critic`, `lock`, `task_start`, `task_done`, `verdict`, `finish`.
-Otherwise: if `NEXT:` ever leads you in a circle or to a command that is refused, that is a blocking fault. Keep the folder, write a test that reproduces it, then repair.
-
-### Step 5: measure the version as it is
-
-Part 9: `make`, `make-big`, `selftest`, then one round of tests A and B with the **unchanged** skill. Without this first measurement nobody can say later whether your changes improved anything. If the full round takes too long for your environment, take fewer issues, but the same ones in both arms, and say so.
-
-### Step 6: improve, led by what you saw
-
-1. Your own analysis (part 10), then the comparison with my list (part 11). The logs of step 5 come first: what cost the structure an issue is more important than any idea.
-2. Repair. For each repair a test that fails without it.
-3. All tests, then fresh critics (part 10 says how). Until a round finds nothing blocking and nothing major.
-4. Measure again, under new names. Both measurements go into the report, also if the second one is worse.
-
-If the skill does not win, that is a result, not a failure of yours. Say it.
-
-**How to hand over changes.** Work on a branch of your own, one topic per commit, message = what was wrong and what is right now. Raise `VERSION` in `blood/cli.blood`, `version` in `blood/package.blood` and `version` in `SKILL.md` together when behaviour changes. If you may push, push the branch and open a draft pull request: CI runs only for pull requests and for `main`; merging into `main` and making a release are the user's decision. If you may not push, give him `git format-patch main`.
+1. Write your own analysis first (see thinking prompts in old notes: where the process adds friction, what a model only says, what breaks at scale, dishonest vs confused agents).
+2. For each repair add a test that fails without it. Run `blood check`, rebuild target binary, run E2E and full `blood test`.
+3. When behaviour/version changes, update `VERSION` in `blood/v20.blood`, `version` in `blood/package.blood` and `metadata.version` in `SKILL.md` together; update affected docs/references/adapters/CI in the same change. Legacy Python is removed; do not reintroduce it.
 
 ### Step 7: check yourself and report
 
-Part 12 is the list that has to be true. Part 13 is the form of the report.
+See section 10; facts first, in Polish (user's language), mark facts vs conclusions vs unverified.
 
----
+## 4. How v20 works
 
-## 4. How it works
+### Roles and flow
 
-### The loop
+- **Lead** — only user interface; sharpens request, writes contract/plan, initializes state, runs `recut` with fresh critic lease, drives gate. Does not self-pass or bypass leases.
+- **Delegator** — operational delegation and leases (`agent start [--assignment]`, heartbeat/sweep/finish/revoke/shutdown-all, `agent launch` real command attempts/timeout/pause), F8 `task copy`/`task merge`, host-confirmed close, prepares manifests. Does not grant `pass` or change contract.
+- **Worker** — writes in owned row (`PREP`, `T1..Tn`, `INTEGRACJA`, `K1..Kn`) with writer_id and lease/copy; `row pass` marks delivered; script runs proofs, never self-pass.
+- **Critic** — fresh critic leases for `recut`, derived criterion/`new_criteria` plan critic (`contract amend`/`k extend`), foundation necessity (`foundation critic`), analysis certificate (`row analysis`), direction (`row controller`), dispute (`dispute`), K distinctness (`k register`, always lease required), impact (`impact submit`), N5 checkpoint (`n5 checkpoint`).
+- **Coupling** — fresh coupling/consistency reports when triggered (K, post-foundation, explicit `coupling require`, release when required; in unreviewed mode via `alone-review --role coupling`).
+- **Verifier** — fresh verifier reports for `judge` criteria (`verifier submit`; in unreviewed mode via `alone-review --role verifier`).
+- **Review** — fresh final N6 (`review submit --kind n6`; required always, in unreviewed via `alone-review --role review`).
+- Optional `diagnose`, `reserve`.
 
-The lead runs `bones status`, does what `NEXT:` says, and repeats until `STATE: done`. There is no other instruction to remember. The script starts no model by itself except through commands the user has set.
+Flow: interactive keygen before init → pinned keys → contract with criteria/proofs → init → lock → rows + real checks + F8 task copies/merge + claims/cover → 12-event repair loop with certified analysis/direction → coupling/K/alarm-N5 → integration → finish + gate run (or gate run --rerun in CI) with N6 always required in matching reviewed/unreviewed mode.
+
+### Contract and gates
+
+- `contract lock` hashes protected fields (`goal`, `kind`, `effect`, `rules`, scopes, `read_fully`, `allow_self_review`, `max_unverified_share`, `prepared`, answered `questions`, existing `criteria`/`proofs`).
+- `contract amend` rejects plan/cards/order/waves/notes/tasks/why_no_split (use recut); allows non-replacing `new_prepared` matching real file hash and derived criteria (`parent_criterion_id`, approved `effect_hash`, `equivalently_decomposes:true`, fresh `plan_critic` actor/lease purpose `amend_plan`; no plan_critic_id requirement). Everything else foundation gate.
+- Foundation: gate A validates refs/commands/artifacts/coupling report and creates pending proposal (`expired` if tree/scope changes); gate B `foundation critic` fresh necessity lease revalidates against current tree; `necessary:false` returns to work; resolve needs signed user token (`topic=foundation`, decision approve/reject, `basis_hash` from `decision basis --kind foundation`). Approve sets `post_foundation` (`coupling_required`, `impact_done:false`, `deterministic_invalidations`) and requires fresh coupling + impact before release; affected rows reopen new round preserving swing/history.
+- `dispute`: only `check` proofs; registered row writer; fresh critic lease; `control_cases` superset good+bad frozen hash; real old/new runs; rejects weaker; marks old superseded_bad_proof, bumps proof_version; row_check_real failures store criterion_id/proof_version detail; dispute_apply_real marks matching old events superseded=true, replays rows skipping them (history kept), records dispute_replays; new proof failures count normally.
+
+### Rows, 12-event loop, certificates
+
+- Rows have 12 failure events (`work_failure`/`no_delivery`), thresholds 3 → analysis #1, 6 → controller #1 + analysis #2, 9 → controller #2 + analysis #3, 12 → `events_12` user limit; max 3 accepted analyses, 2 controllers, 3 rejected submissions per position.
+- `row check`/`row pass` run active proof command for real; pass only on exit 0 and marks matching active worker lease (`row_id`) delivered=true; active alarm without valid N5 for current scope blocks pass/closure (row stays open); replaced rows ignored by finish/gate.
+- Analysis certificate: `criterion_id`, new unique `proof_fingerprint`, `repro_command` nonzero declared `repro_exit`, `experiment_command` exit 0, `output_hash` equals real output hash, real `refs` (`path`, `line`, optional `symbol`), optional `witness_files`, fresh unused critic lease. Script executes both commands.
+- Controller certificate: `direction:wider|deeper`, `gaps`, `areas`, `questions`, `excluded_alternatives`, `report_coverage`, unique `report_fingerprint`, real `refs`, fresh critic lease.
+- `pass` resets active round, keeps `swing`; returns after pass swing 1/2 normal with swing+1; third opens forced round (`swing=3`, `return_trigger_event` outside repair counter; analysis + `repair_events` 1..3 → `forced_fail`); pass in forced round then another return → immediate `forced_fail`.
+- `row retry`/`row accept` need signed user token (`topic=row_retry`/`row_accept`). Accept = `accepted_unproven` (never pass) with `basis_hash` and complete `accepted_exception` signature (`command`, `exit_code`, `output_hash`, `code_hash`, `failing_cases`, `assertion_ids`; judge: `known_gap` + fresh verifier/N6).
+- `no_delivery --infra` has writer:null/no strike/swing, still counts 1..12; work/unknown charges writer. Host-confirmed close uses signed token cause (work|unknown|infra) and evidence_path/hash; manifest/lease close_cause/infra_evidence ignored; infra honored only when signed cause=infra and project-relative existing file hash matches, else work charges writer; idempotent flags. Evaluator close with assignment uses existing assignment_id (explicit or AUTO) and signed cause, idempotent, 3 to eval_limit. `row reclassify` replays history. Assignments limits 3; strike 3 blocks; false-ref routes evaluator/writer as before.
+- F8 task copies: `task copy --row R --lease L [--dest PATH]` requires active worker lease with lease.row_id == row + existing OPEN row (closed/replaced rejected); dest inside `.bones/work/...`, nonexisting; max_parallel default 32, one active copy per row; real tree copy excluding .bones/reports; active read_only lease blocks copy/merge. `finish_check`/gate reject active unmerged copies (`task copy not merged: PATH`) and merged copies without `cleaned=true` (`task copy not cleaned: PATH`); cleanup path canonicalization (`cleanup_path_canonical`) replaces `\` with `/`, splits on `/`, skips empty and `.` segments, rejects any `..` segment and absolute/drive/empty paths, joins with single `/`; `.bones/work/T1/./W1` and `.bones/work//T1/W1` canonicalize to `.bones/work/T1/W1`; all comparisons and `root + canonical` removal use the canonical path. `cleanup_temp` removing a registered merged copy sets `cleaned=true` preserving status merged only when canonical removed path equals full copy path or is a parent dir on `/` boundary (`copy_path starts_with removed+"/"`); partial subdir does not mark cleaned (T1 parent marks T1/W1,T1/W2 not T10/W1). Cleanup blocking uses canonical full path or `/` boundary (`a==b || starts_with(a,b+"/") || starts_with(b,a+"/")`), never plain prefix (T1/T10 unrelated prefixes do not collide); active lease/copy nested inside or containing cleaned path blocks, including via `.`/`//` aliases. `task merge --row R --copy DEST` active copy + no active lease on copy (and N5 with order >= alarm); backups all touched files bytes/existence before write, rolls back on I/O/delete/neighbor-check failure collecting `rollback_problems` (returns ok:false with `restored:true` only if restore succeeded, `neighbor_results`/`neighbor_hashes`); runs contract neighbor_checks commands via run_shell_checked; conflicts cause no partial write: non-open row reopens via history reopen detail reason merge_conflict replay (`row_reopened:true`, `state_changed:true`), already-open row keeps events/analyses/controllers/history (`merge_conflict_warning:true`, `row_reopened:false`, `state_changed:false`); CLI `task merge` force-commits only when `state_changed`/`row_reopened` is true (copy not found/active lease/backup errors exit 2 without state write); otherwise sets status merged/merged_hash and refreshes scope. Claims/cover: coverage stores file_hash; stale coverage (missing/changed) rejected with exact message; ranges accumulate only same hash; resubmit replaces stale; gate/cover reject stale.
+- Launcher: `agent launch --lease L [--timeout SEC] [--delay-ms MS]` requires active lease + non-empty roles[role].command + not paused/provider available; missing command pauses unsupported_launcher and returns ok:false/unsupported, CLI commits and exits 2. Timeout = --timeout or min positive of turn_timeout_ms/operation_timeout_ms converted ms to s ceil min 1 (default 30). Runs real run_command_result with prompt stdin, up to 3 attempts with delay, attempt log via primary/reserve {attempt,order,exit,timed_out,output_hash,at_ms}. Exit 0 -> launch_state started/session_started/output hash (not valid_report). After 3 primary failures: if role reserve.command unused, up to 3 reserve attempts logged via:"reserve"; reserve is consumed when attempted: `reserve_used[role]=true` in state regardless of reserve success (success also sets session_started, output fields reserve_used_this_launch/reserve_succeeded_this_launch); missing/failed reserve -> ok:false launcher_failure:true + pause launcher_failure_local. 3 primary failures return ok:false, CLI exit 2 force-commits paused state without row/swing changes. Provider state provider:{unavailable,terminal,health_attempts,last_health_ms}: provider down sets unavailable + pause provider_unavailable and blocks new start/launch/gate; provider health false sets unavailable+pause on FIRST false (pause_run suspends active leases/active_unclosed) and sets terminal=true on 3rd; health true clears unavailable/reset attempts and auto-resumes only nonterminal provider pause/history when registry empty/unclosed-free; terminal pause stays paused with unavailable=false until user `pause resume --action resume_provider --token` (requires unavailable=false; clears terminal=false/paused=false/unavailable=false after active_unclosed); `pause resume --action reconfigure --token` also clears provider unavailable/terminal/health_attempts=0 and bumps phase so start/launch/gate are unblocked. Start/launch reject paused runs (including launcher_failure_local).
+
+### Coupling, K, N5
+
+- Canonical report includes `scope_hash`, `covered_scopes`, `dependencies`, `findings` (each `structural_components`), `requires_work`, `severity`, `claim`, `evidence`, `options_within_goal`, `goal_change_required`, `impact_forecast`, `recommended_option`, `open_questions`, real `evidence_refs`. Core = `interfaces ∪ dependency_edges ∪ criteria` (non-empty); `case_key` from core only.
+- `k register`: from, non-empty core, no overlap, always fresh active unused distinctness critic lease, and real validation of distinctness evidence_refs (refs_problems) + evidence_artifacts/evidence_hashes hashes (check_hash_artifacts) using root; fake file/line/hash rejected.
+- `k extend`: validates report/scope/diff/work signals; any new_criteria/new_proofs/new_tasks/recut requires active unused plan_critic:{actor_id,lease_id} (purpose k_extension, marked used); new_criteria require new ids, existing parent_criterion_id, approved effect_hash, equivalently_decomposes:true, effect/text; new_proofs require criterion existing in contract after new_criteria, proof_version>=1, no duplicates, check needs non-empty command+case_command and good+bad control_cases really executed, judge needs question+non-empty watch; `recut:{from,new}` requires `from` existing with state open and no active lease/copy on from row (closed/replaced/active lease/copy rejected), `new` not existing, marks old `state=replaced`/`replaced_by=new`, copies history/counters/swing to new and sets `replaced_from`; appends active proofs/criteria and updates lock_hash. Evidence-only attaches only; work extension follows K state table.
+- `alarm --reason TEXT --file EVIDENCE.json` validates real refs and sets coupling_alarm/alarm_required, records scope_hash, incremented `alarm_seq` and `created_ms` plus history. `n5 checkpoint --file REPORT.json --actor A --lease L` requires active unused critic lease (n5), current scope_hash, real refs, non-empty findings + checklist; stored in n5_checkpoints with current `alarm_seq` and `created_ms`, lease used. Active alarm makes row check/pass closure, task merge and gate run require valid N5 for current scope with checkpoint.alarm_seq >= alarm.alarm_seq (pre-alarm checkpoints stale; row stays not passed; merge fails; gate adds n5_status:"missing"; post-alarm checkpoint unblocks).
+
+### Agents, leases, pause, user decisions
+
+- `agent start [--assignment AID] [--row R]`: worker requires non-empty OPEN row_id/row in manifest or --row R and existing row, saved in lease (closed/replaced rejected). Evaluators always get assignment_id: explicit --assignment AID/manifest validated exists/actor/status active; missing reuses stable AUTO-<actor> (preserving counters/status; non-active eval_limit/delegation_limit rejects with retry_assignment/reconfigure) or creates it if missing; assignment add immutable exists and rejects new id for blocked actor; false_reference explicit assignment must exist and match actor (else ok:false no strike/counter); empty prefers actor active lease assignment, then last lease assignment, then active/last assignment or creates AUTO-<actor>. Manifest/lease close_cause/infra_evidence ignored for close events; signed host_close cause/evidence authoritative. Start/launch reject paused runs and provider unavailable. Fresh lease/session, heartbeat/sweep/finish/confirm/revoke/shutdown-all semantics unchanged; host confirm validates signed token cause/evidence/keys and closes; empty registry unblocks gate/resume.
+- `pause pause --cause C` freezes leases suspended/active_unclosed, counters preserved; `pause resume --action A --token` and `pause stop --token` need user tokens (`topic=pause`, basis `decision basis --kind pause --action A`). `resume_provider` clears terminal/unavailable/paused (requires unavailable=false); `reconfigure` also clears provider.unavailable/terminal/health_attempts=0 and bumps phase/generation. `stop` still needs host confirmations for leases; `cleanup --file paths.json` only `.bones/work/...` after evidence hash, canonicalizes `.`/`//` aliases and rejects `..`/absolute/drive/empty paths, blocked by active lease or active task copy using canonical full path or `/` boundary (T1/T10 never collide), removes `root + canonical`, marks merged copies cleaned=true only for full copy path or parent directory, not partial subdir.
+- Decision bases: `decision basis --kind foundation|row_retry|row_accept|retry_assignment|pause|retry_gate|unreviewed|host_close ...` computes current `basis_hash`; tokens bound to topic/decision/basis/nonce; reused/stale/wrong/tampered rejected exit 2; verified against keys pinned at init.
+
+### Alone/unreviewed and release gate
+
+- `unreviewed --mode alone --lease Lw` requires active open worker lease Lw; stores unreviewed=true/source. `alone-review --lease Lw --role review|coupling|verifier|critic --file manifest.json [--now MS]` requires unreviewed mode, active writer lease, matching manifest role/actor; creates new lease id same session_id/actor, read_only=true, unreviewed=true, alone_review=true, frozen `review_snapshot:{root_manifest, copies:[{path,manifest,base_manifest}], expected_final_manifest, contract_hash, plan_hash}` with `files_hash=digest(review_snapshot)`, parent_lease=Lw; copies = all active task_copies at start plus unregistered parent.copy base=root_manifest; conflicting different edits to same path reject alone-review. Submits recompute current root manifest and manifests of all snapshot copies and require match with lease snapshot/hash + parent lease state active (not closing/revoke_pending/suspended/closed) + run not paused, saving review_snapshot/files_hash/parent_active_at_submit/submitted_ms in state (survives merge/cleanup); edit after creation (repo or any snapshot copy) or parent close/revoke/finish-without-token/pause before submit rejects; read_only lease only report submissions (n6/verifier/coupling) rejected elsewhere; active read_only blocks copy/merge; active/uncleaned task copies block finish/gate; gate does NOT read mutable copy dirs: derives expected_final_manifest from report.review_snapshot (root + base_manifest/manifest per copy), requires stored expected == computed + current root match + contract_hash/plan_hash match + every snapshot copy merged/cleaned; old-scope alone reports rebind to final scope with bound_scope_hash/accepted_scope_hash saved in gate result; file or any snapshot copy change after submit or skipped merge/cleanup blocks gate.
+- `coupling_submit`/`verifier_submit`/`n6_submit`: alone_report_problems enforces lease alone_review/read_only/unreviewed, recomputed snapshot via alone_snapshot_refresh (current root manifest + manifests of all snapshot copies + contract/plan), parent lease state active and run not paused at submit, report flag unreviewed/alone in unreviewed; reviewed mode rejects alone leases/reports; records store review_snapshot (incl. copies/expected_final_manifest)/files_hash/parent_active_at_submit/submitted_ms and mark lease used. Gate checks N6 always required per scope, coupling required and verifier judge verdicts per mode, and alone_report_gate_problems checks stored expected_final_manifest == computed == current root manifest, every snapshot copy merged+cleaned, lease/report hash, read_only, alone mode; parent may already be closed after submit. Unreviewed status remains exit 3/4 NOT PASS; acceptance pending/stale logic unchanged.
+- `finish [--timeout]` checks rows closed/accepted, refreshes real scope_hash, runs all check proofs and judge verdicts per mode, matches failures to valid complete signatures.
+- `gate run [--rerun] [--timeout]` requires closed/accepted rows (replaced ignored), empty confirmed lease registry, resolved foundation, no open K, fresh host state attestation verified with trust host key for current state/audit/scope/tree basis, provider available + not paused, N6 per mode, N5 if alarm active (checkpoint alarm_seq >= alarm alarm_seq), read_fully/claims coverage with current file_hash valid + real sources when contract read_fully nonempty or claims/coverage exist (read_fully_status), release coupling report per mode when required else coupling_not_required, refreshes scope_hash excluding .bones/** reports/** verdicts/**, runs real final tests and matched accepted exceptions; output includes coupling/n6/n5/read_fully statuses and blockers. Missing/stale/foreign-signed attestation adds blocker gate_failed "host state attestation missing/stale; run host attest in trusted terminal".
+- Status/exit: `finished` 0 = PASS; `finished_with_user_exceptions` 2 = NOT PASS; `finished_unreviewed` 3 = NOT PASS (acceptance pending blocks report); `finished_unreviewed_with_user_exceptions` 4 = NOT PASS; `gate_failed` 1.
+- `gate run --rerun` needs stored last_gate_snapshot and a fresh host attestation after the first gate commit changed state_hash/audit_hash; compares scope_hash/tree_hash/results_hash only (not stored status); changed tree/scope or changed results = gate_failed (differing results increments formal counter). Adding required N6/coupling on same tree/results can validate cleanly. Snapshot saved also on gate_failed.
+- `gate accept-unreviewed`/`reject-unreviewed --token` need signed `topic=unreviewed` token bound to `decision basis --kind unreviewed`; facts changing makes acceptance stale→pending. `gate formal --kind gate_failure_formal|gate_infra_failure` and `gate retry --token` share 3-cycle formal/infra counter.
+
+## 5. Files, schemas and state
+
+Repository layout:
 
 ```
-request (word for word) -> sharpened -> contract: layers, criteria, tasks
-  -> conflicts with what exists -> critic (fresh) -> lock
-  -> layer 1 -> check -> layer 2: tasks in parallel -> check + verifier -> ...
-  -> finish (everything proven again) -> report -> gate
+SKILL.md                     what the agent reads (Agent Skills format)
+README.md                    user-facing overview, install, limits, tests
+references/*.md              v20-structure-blood.md (authoritative), contract, models, order, request,
+                             role-critic, role-diagnose, role-task, role-verifier, role-worker, split, structure, tokens
+blood/package.blood          package manifest: entry bones_first.v20.main, version 20.0.0
+blood/v20*.blood             v20 engine/CLI/tests: 31 unit + 42 real/E2E tests (incl. v20_task.blood)
+blood/main.blood, legacy     legacy compatibility modules/tests: 454 legacy Blood tests
+adapters/                    AGENTS snippet, Claude Code hooks/subagents, git pre-push, CI gate template
+.github/workflows/test.yml   CI: check, build v20 binary, smoke, E2E filter, full Blood tests
+# legacy Python scripts/, tests/, bench/ and reference-python job were removed after critic acceptance
 ```
 
-### Layers and tasks
+Project state produced by `bones` in a working project:
 
-**Layers are gates.** Up to five, from the whole to the details: Frame, Skeleton, Parts, Details, Polish. The next opens only when the one below is proven. Every check proves all lower layers again; if one broke, it opens again with everything above it.
-
-**Tasks are a graph inside a layer.** Each has a card: goal, needs, reads, writes, gives, assumes, check. Everything that waits for nothing starts at the same time, each task in its own copy of the project. Finished work is merged one at a time and proven together with the rest.
-
-The first layer never has tasks: that is where the decisions are made which all parts share.
-
-### The agents
-
-| Role | How many | Does | Must not |
-|---|---|---|---|
-| **Lead** | 1: the conversation with the user | Sharpens the request, writes the contract, cuts the work, answers questions, decides what crosses the lines | Approve its own work, touch files of a running task |
-| **Critic** | 1 fresh one per version of the plan | Attacks the plan before the work: order, proof, gaps, hidden links between tasks, needless waiting. Later: searches for the cause together with the worker | Repair, invent findings, know the lead's reasoning |
-| **Worker** | 1 per task, each with its own copy | One task with its tests, hands in with `task done` | Judge itself, change the contract, leave its card |
-| **Verifier** | At least 1 per layer with a `judge` criterion; several side by side with `--only` | Opens the result with fresh eyes, tries to break it, compares facts with their sources | Know how it was made, repair |
-| **Inner lead** | 1 per task with `own_lead` | A worker whose task is still too large: runs the whole procedure again inside its copy | Ask the user (it asks the outer lead) |
-| **Gate** | the script, not a model | Order, scope, checks, attempts, history | Be persuaded |
-
-There is deliberately no chain planner → programmer → tester → reviewer for one piece of work: every handover loses context.
-
-### When an agent is started
-
-| Condition | Who is started |
+| Path | Content |
 |---|---|
-| The plan is complete, or was changed after a review | A fresh critic |
-| A task is open, everything in its `needs` is merged, nothing in its `uses` is in use, a place is free (default 32) | A fresh worker, all such tasks at once |
-| Estimated need above the limit (100,000 tokens) | Nobody: the plan is refused until it is cut, or the task gets `own_lead` |
-| Searching or checking, where no command can show what was overlooked | A second wave: a fresh reader for the same material, `replaces` the first |
-| A worker's context is about 60 % full, or it ended without a result | A fresh worker in the same copy, with the note of the one before (`handover`) |
-| A `judge` criterion has no valid verdict (missing, or something it watches changed) | A fresh verifier |
-| 3 failures of a layer or a task, or finished layers broke again 3 times | Critic and worker together: the search for the cause. At most 3 searches, each followed by 3 repairs |
-| After that | Nobody: the user decides |
+| `.bones/v20/state.json` | v20 state with state_hash, roles, contract, rows, K registry, leases, task_copies, n5_checkpoints, claims, coverage, recuts, dispute_replays, alarm, alone_reviews, decisions, provider/reserve_used, pinned user_pub_hex/host_pub_hex, gate snapshot |
+| `.bones/v20/audit.jsonl` | append-only hash-chained audit `{n,type,data,prev,hash}`; verified every load |
+| `.bones/v20/user.pub`, `host.pub` | Ed25519 public keys required at init equal to trust anchor; pinned in state; later edits cannot validate tokens |
+| `.bones/v20/state.attest.json` | host-signed state/audit/scope/tree attestation from `host attest`; gate requires fresh valid token verified with trust host key |
+| `~/.bones-first/trust.json` | trust anchor outside repo with user_pub_hex/host_pub_hex; keygen updates; protect with OS permissions; agents must not edit |
+| `.bones/v20/decisions/` | token files written by interactive `user sign --out`/`host sign-close --out` (default `.bones/v20/decisions/<nonce>.json`) |
+| `.bones/v20/commit.lock` | commit lock; state+audit commit is transactional with rollback on state write failure |
+| `.bones/work/` | F8 task copies/temporary work; cleanup canonicalizes paths (`.bones/work/T1/./W1` and `.bones/work//T1/W1` alias `.bones/work/T1/W1`, reject `..`/absolute/drive/empty), only after hashing evidence and with no active lease or active task copy (canonical full-path or `/` boundary matching; T10/T1 never collide); removal uses root + canonical; cleanup_temp marks merged copies cleaned=true only for full copy path or parent dir, not partial subdir |
+| `reports/`, `verdicts/` | submitted reports; excluded from `scope_hash` (but must reference real files/lines/hashes) |
+| Seed storage | No seed file is written anywhere (not repo/home/disk); seed exists only in env `BONES_USER_SEED`/`BONES_HOST_SEED` set in the separate trusted interactive terminal, never in agent env |
 
-Small work (`--size small`: one result, at most 3 files): one agent, one layer, no critic, no verifier. Something you can hold in your head at once: do not use the skill.
-
-### Why it is built like this
-
-| Decision | Reason |
-|---|---|
-| A script with hard refusals, not only instructions | Instructions fade in long contexts; an exit code does not |
-| One file of Python without packages | Runs wherever an agent has a shell. Rust would be faster, but almost all the time goes into models and checks |
-| Commands instead of an API of a provider | Any model that can read standard input can play any role |
-| Tasks live inside layers | "Big picture first" stays true, and parallel work gets a common, proven base |
-| `must_fail` | A check that cannot fail proves nothing |
-| The lead proposes the cut, the script calculates, the critic attacks | Meaning needs a model; collisions, waves and sizes are arithmetic |
-| A copy per task, not git branches | Works for every kind of file, without git, and half-finished work stays invisible |
-| Merges one at a time, each proven, undone if it breaks a check | "Works alone, fails together" is caught at the merge that caused it |
-| Only quick checks (2 s) of others run again at a merge, for 3 s in all | Repeating all would grow with the square of the number of tasks. The layer check runs them all. So a break that only a slow check sees is found at the layer check, not at the merge |
-| Files in `shares` are joined line by line | Large modules made everybody queue; most changes are in different places |
-| Four kinds of typed messages; an answer is due before the hand-in | Open chat between agents fills up with vague text. A precise note about a change helps |
-| Evidence is run by the script (`check`, `must_fail`, proof of a cause) | A claim that something passed is not evidence |
-| The log is a hash chain and the only state | Nobody can quietly rewrite the history, and a crash loses nothing |
-
-## 5. Specification
-
-The reference while you read the code. The wording of the prompts and all fields are in `references/`. Where the code differs, find out which is right.
-
-### 5.1 Files
-
-```
-SKILL.md                     what the agent reads (open Agent Skills format: name, description, body)
-references/                  contract, split, order, request, models, structure, tokens; role-critic, role-task, role-worker,
-                             role-verifier, role-diagnose (the prompts of the roles)
-blood/package.blood          native Blood package manifest (entry bones_first.main)
-blood/main.blood             CLI entry and command dispatch
-blood/*.blood                the native gatekeeper modules: contract, state, io, checks, evidence, brief, commands_core,
-                             commands_tasks, tasks, taskgraph, textmerge, cli; blood/*_tests.blood holds the 454 Blood tests
-adapters/                    stop hook and sub-agent files for one harness, git pre-push, CI, text for AGENTS.md
-scripts/, tests/, bench/     legacy Python reference oracle, kept until removal (254 tests, walker, benchmark kit)
-```
-
-In the project being worked on, everything is in `.bones/`:
-
-| File | Content |
-|---|---|
-| `contract.json`, `contract.locked.json` | The plan as it is edited; the plan that counts |
-| `log.jsonl` | One entry per line: `n, type, data, prev, hash`. The state is always calculated from it (`replay`) |
-| `baseline.json` | Hash of every file at the start |
-| `work/ID/` | The copy of a task. Beside it `ID.HASH.json` (snapshot of its base), `ID.base` (originals of the files it may change), `ID.mine`, `ID.theirs`, `ID.merged`, `ID.undo`, `ID.oldN` (unfinished work whose card changed) |
-| `versions/HASH` | Older versions of files that running tasks started from |
-| `merge.json` | Journal of the merge going on; whoever comes next undoes a half-finished one |
-| `mark.json` | Which layer the present files belong to: how early work on a later layer is noticed |
-| `out/`, `replies/`, `hook.json`, `archive/` | Outputs of commands, answers of models started with `ask`, memory of the stop hook, finished tasks |
-| `log.lock`, `merge.lock`, `spawn.lock`, `spawn.json` | Locks held by the operating system; processes of the scheduler with their start time |
-| `conflicts.json`, `claims.json`, `claims/ID.json`, `coverage.json` | Evidence of the lead and the tasks |
-| `evidence/`, stored outputs, `REPORT.md` | Files the verifier refers to, full outputs of commands, the report |
-
-### 5.2 The contract
-
-Fields of the contract, criteria, conflicts, claims and coverage: `references/contract.md`. Fields of a card: `references/split.md`. The rules the script applies to them:
-
-- `sharpened` is compulsory except for `small`: `understood` (not a copy of the request), `professional` (at least two), `raw_material`, `outside_check`, `proposals`.
-- Scales of layers run from 1 to 5, start with 1, never go down. `in_scope` may not be everything.
-- **Order.** `touch` of a layer names its files. While a layer is open, a changed file that belongs to a later one is refused (`out of order`). Files several layers name cannot be told apart that way; then early layers need a `check` that measures the result. Files the skeleton needs belong into the skeleton's `touch` too.
-- **Scope.** Every check compares all files with the baseline: what is not in `in_scope` may not change. `prepared` files are made before the lock and frozen by it. All other work before the lock is refused.
-- **What makes a critic's answer valid:** the hash of this version of the contract, another name than the worker's, at least three different things in `examined`, `against_request`, `order_risk`, and with parallel tasks three `pairs` (or all). Findings `blocking` and `major` stay open until the contract was changed and reviewed again, or they are rejected with a reason that goes into the report.
-- **What makes a verdict valid:** hash of the contract, at least two entries in `tried_to_break`, `observed`, and `evidence` that exists as a file.
-- **Hashes** are the first 16 characters of SHA-256; line ends do not matter.
-- `skip_topics`: what critics, verifiers and the report leave out. `init` fills it from `roles --skip`.
-- A criterion has exactly one of `check` and `judge`. Vague words ("good", "works properly") are refused. So are commands that cannot fail (`true`, `|| true`, a plain `echo`). A pipe needs `expect`, because only its last command counts (not into `diff` or `cmp`).
-- `must_fail` passes only if the command fails **and** prints `expect`.
-- Kind `code`: conflict check, and proof that the checks can fail (`must_fail`, or with tasks: the script tries the check of each task without its work). Kind `research`: sources for every fact and at least one `judge`; the last one also covers the facts, so its verdict is out of date when a claim changes.
-- Cards: ids unique (not `lead`, `all`, or names Windows reserves), tasks in twos or more, never in the first layer, no circles in `needs`. `assumes` may not be empty. `needs` asks for `why_waits`, and so does a card without `needs` from the third layer on that reads nothing the layer before produces.
-- **Collision** of two tasks that may run together: one writes what the other writes or reads. Exception: files in `shares` of both; a file in `shares` of one may be read by others.
-- **Size**: `2000 + bytes / 4 × 2.5` tokens over `reads` + `writes` + `shares`. A file above 48,000 bytes counts as 48,000 unless it is in `read_fully`. Above the limit (100,000; only the user raises it: `roles --context N --quote "his words"`) the plan is refused.
-- A layer without tasks (after the first) needs `why_no_split`.
-
-### 5.3 States
-
-Entries in the log: `init critic lock amend check verdict close reopen diagnose decide task_start task_sync synced task_allow task_fail task_done task_again task_handover task_taken tell reply note pause alone asked finish`.
-
-Layer: open → (`check` all right and all verdicts fresh) → closed → open again when one of its checks fails later. Task: open → running → done; `task again` opens it; a changed card starts it again and keeps the old copy.
-
-- **Counting.** A failed `check`, a verdict with `pass: false`, a lower layer that broke, and a failed hand-in count. `check --dry`, missing verdicts and refusals for form do not.
-- **Three failures** set `diagnose`: repairs are refused until a cause is **proven**. The proof is a command whose output contains `expect` (the script runs it) or files that show it. A cause that already failed is refused. `layer_at_fault` opens that layer. After three searches: `escalated`, only `decide` (the user's words) helps.
-- **Swings**: finished layers that break again three times in total start the same search, because then two layers undo each other.
-- **Amend**: the contract may change after the lock, with a reason and a new review. Layers and cards that stayed the same keep their state. A layer with failed attempts cannot disappear.
-- **Verdict**: tied to a hash of the files it watches. A second opinion on unchanged work is refused unless it says what was wrong (`overrules`). A failed verdict becomes `stale` as soon as something it watches changes. A `false` on a criterion with a command (a *doubt*) is a failed verdict like any other: it counts as a failure, rests on the files of its layer and on the command, and from then on a verifier has to answer this criterion too, until one passes it (on unchanged work only with `overrules`). A doubt about a lower layer opens that layer.
-- **Broken neighbour**: if a finished task's check fails in the project without the new work, nobody pays for it; `NEXT:` tells the lead to open that task again, and the others hand in afterwards.
-- **Finish** proves everything again, writes the report, stores hashes. **Gate** passes only when nothing changed since; `gate --rerun` proves it again on another machine.
-- **Alone**: no fresh context and no user available. The work goes on, and the gate stays shut until the user accepts unreviewed work.
-
-### 5.4 Life of a task
-
-1. **Start** (under the merge lock): copy the project without git folder and caches, link installed packages, store the snapshot and the originals of the files it may change.
-2. **Work** in the copy. Messages with `tell`, `inbox`, `reply`.
-3. **Hand in** (`task done`). In this order, each a possible refusal:
-   1. unreadable files, links, files outside the card. A file in `in_scope` that is on no card and in no layer is taken along and noted; otherwise the lead can `task allow` it,
-   2. nothing changed; conflicts not settled; markers left in a file,
-   3. lines that a sync brought from others and that are gone now (`--kept "why"` overrides this and an unsettled whole-file conflict),
-   4. unanswered messages; missing claims; inner task not finished,
-   5. news: did others change a file this work reads or mentions? Then `task sync` and look first,
-   6. otherwise take over what others have merged, without a round trip,
-   7. the own check in the copy.
-4. **Merge** (one at a time): was the copy or its base changed during the check? Any news? Join files both changed. Write the journal, save the old versions, put the files in place (all or nothing each), run the own check if it is quick (a slow one was proven a moment ago in the copy), then in any case the quick checks of finished tasks, linked ones first, within the budget.
-5. Something fails: undo everything. Then run the failing check without the merge: if it fails there too, it is not this task's fault, and the lead is told.
-6. All fine: record `task_done`, drop the copy, say what is ready now.
-
-**`spawn`** does this with the worker's command: starts everything that is ready, the longest chain first; passes the brief to standard input; after the model ends it hands in itself; a refusal is given to the next turn as a note; after 6 turns without success the task counts as failed and the lead gets a message. Signals stop all workers and count nothing.
-
-**Without a command**, `task start` prints one short prompt per task for sub-agents, and `bones wait` returns when somebody asks, hands in, or a place gets free.
-
-### 5.5 Joining texts
-
-`merge(base, mine, theirs)`: small files are compared with Python's `SequenceMatcher`; for large ones (more than 250,000 pairs of lines) lines that are unique in both serve as anchors, with a search for the shortest edit between them. What only one side changed is taken from that side. What both changed in the same way counts once. Neighbouring lines of which each side changed others (rows of a table) are joined. **Lines both sides insert at the same place are a conflict**, also when both only append to the end of a file. A conflict stands between `<<<<<<< yours (T1)`, `======= and here the other version` and `>>>>>>> in the project now`. The project decides the line ends. Binary files and files with more than 200,000 lines are not joined.
-
-### 5.6 Messages
-
-| Type | Meaning | Who has to answer before handing in |
-|---|---|---|
-| `assumption` | I take this for granted | The tasks it concerns: all open ones, with more than 8 open tasks only the linked ones |
-| `change` | Something others rely on is different now | The open tasks that depend on the sender; if there are none, all open ones |
-| `question` | I cannot decide this alone | The lead |
-| `blocked` | I cannot go on | The lead |
-
-`--to` overrides this. The lead has to answer as well when an assumption concerns a finished task or when there are more than 8 open tasks. Messages of the lead go to all open tasks. Unanswered messages to the lead stop `check` and `spawn`.
-
-### 5.7 Numbers
-
-| Constant | Value | Why |
-|---|---|---|
-| `MAX_ROUNDS`, `MAX_ANALYSES` | 3, 3 | The user's rule |
-| `CONTEXT_LIMIT` | 100,000 tokens | Half of a common window; the rest is for repairs. A starting value, never measured |
-| `READ_FACTOR` | 2.5 | Attempts, output, reading again. Never measured |
-| `SEARCHED` | 48,000 bytes | A longer file is searched, not read. Never measured |
-| `MAX_PARALLEL` | 32 | 8 was a bottleneck with 24 independent issues |
-| `TOGETHER` | 4 | Checks side by side |
-| `SLOW`, `MERGE_BUDGET` | 2 s, 3 s | Everybody else waits during a merge |
-| `MANY` | 8 | From here on not everybody answers every assumption |
-
-"Never measured" is an invitation.
-
-### 5.8 Commands
-
-`bones --help` lists all of them, `bones COMMAND --help` the options. For the lead: `init status brief roles ask critic lock amend check verdict diagnose tasks task(start|again|allow) spawn wait reply tell reopen decide note alone pause claims cover finish report gate archive`. For workers: `task done|sync|handover`, `tell inbox reply claims`. For everybody: `run`, `out`.
-
-Every refusal has the same form: `PROBLEM:` one line each, then `NEXT:` one step that is really possible. Exit code 1. That form is part of the product: an agent that gets a refusal without a way forward starts to work around the script.
+`load_verified_state` checks state_hash, audit chain, audit_n/audit_hash match and state pinned user/host keys == trust anchor (missing/changed/different trust -> __error); changed/foreign pinned keys are rejected, but state/audit are self-consistency checks: a same-OS-account process can rewrite state fields, append/recompute a valid audit chain and recompute state_hash with the same pinned keys and load accepts it (documented limitation; test covers row counter tamper + recomputed audit/state passing load but `gate_run_real` rejecting stale attestation). Gate needs fresh host attestation over current state/audit/scope/tree; full protection against same-account malicious rewriting/rewind requires OS isolation/permissions/separate user/service (CLI does not enforce it). `bones audit verify` verifies chain/tip only. Never hand-edit state, audit, reports, verdicts, tests or proofs to force a pass.
 
 ## 6. What must always hold
 
-If you change anything, these stay true. Most have tests; a new test for each one you can break is welcome.
+When you change anything, keep these true; add a test for each one you can break.
 
-1. No work is lost, whoever is killed at whatever moment. A merge is complete or did not happen.
-2. Nobody's lines disappear unnoticed: every loss of another's change is refused or stated in the report.
-3. Nothing is "done" while a check fails, a verdict is missing or out of date, or a file changed after the proof.
-4. A failure that is not the worker's fault does not count against it.
-5. Every refusal names a next step that works. No circle of refusals.
-6. The same state gives the same answer: everything comes from the log, not from memory.
-7. Only the user's words raise limits, accept unproven work, or end the search.
-8. Critic and verifier are never the one who did the work, or the report says so on top.
-9. No package, no network, no provider needed at runtime. Native Blood 0.0.25+ binary built from `blood/` on Linux, Windows and macOS; the legacy Python oracle needs Python 3.9+.
-10. Plans made with an older version can be finished with a newer one.
+1. Every command's claimed outcome matches real execution: proofs/checks/experiments/dispute/final tests/launcher run through real process runner (`run_command`/`run_command_result`); exit codes, timed_out and output hashes real.
+2. A row/agent cannot pass itself: `row pass` requires real exit 0 (or valid verifier verdict); evaluator submissions require matching active unused registry lease; distinctness and plan critic leases always required and marked used; row pass marks delivered.
+3. Protected contract fields change only through foundation gate A/B and signed user token; faulty `check` proof changes only through `dispute`; plan/cards/order changes only through `recut` with fresh critic lease + real evidence; amend only derived criterion (fresh plan critic lease) and non-replacing prepared.
+4. User/host keygen/sign require real TTY+typed confirmation; trust anchor ~/.bones-first/trust.json outside repo (protect OS permissions; agent never edits); seed exists only in BONES_USER_SEED/BONES_HOST_SEED in trusted terminal, never repo/home/seed file/agent env; keygen before init refuses overwriting pub/trust role key, writes only .bones/v20/*.pub, registers trust, returns seed_hex once; init reads trust, requires existing pub equal trust, pins trust keys; load requires state pins == trust (does not authenticate same-key recomputed state/audit); all decisions verify pinned/trust keys; host attest requires TTY+CONFIRM state attest+host seed and signs state_attest; gate requires fresh attestation/rerun re-attests and blocks stale/invalid; full protection from same-account rewriting needs OS isolation/permissions/separate user/service; missing/reused/stale/tampered tokens exit 2; no BONES_TTY bypass.
+5. A lease stays unclosed until signed host confirmation; finish/revoke/shutdown-all/pause stop never clear active_unclosed; gate/resume require confirmed empty registry. Host close token carries signed cause work|unknown|infra + evidence_path/evidence_hash (non-host_close tokens keep empty fields); auto evaluator eval_no_delivery uses existing assignment_id (explicit or AUTO) and signed cause, idempotent, 3 -> eval_limit; worker auto no_delivery uses signed cause, infra writer null/no charge/swing only when cause=infra and real project-relative evidence file matches hash, else work charge; manifest/lease close_cause/infra_evidence ignored; idempotent charged flags.
+6. Alone/unreviewed: unreviewed requires active worker lease; alone-review creates same-session read-only lease with frozen review_snapshot root_manifest + copies (all active task_copies at start with base_manifest+manifest; unregistered parent.copy with base=root_manifest) + expected_final_manifest + contract_hash/plan_hash and files_hash=digest(review_snapshot), parent_lease=Lw; conflicting different edits to same path reject alone-review; submits recompute current root manifest and manifests of all snapshot copies and require match + parent state active and run not paused, report flag and save review_snapshot/files_hash/parent_active_at_submit/submitted_ms (survives cleanup); read_only lease only report submissions, active read_only blocks copy/merge; active/uncleaned task copies block finish/gate; gate derives expected_final_manifest from report snapshot (not mutable copy dirs), requires stored expected == computed + current root match + contract/plan match + every snapshot copy merged/cleaned and checks lease/report read_only/alone mode (parent may close after submit); old-scope alone reports rebind via helper with bound_scope_hash/accepted_scope_hash in gate; edit after creation (repo/any snapshot copy) or parent close/revoke/finish-without-token/pause before submit rejects; N6 always required; gate stays exit 3/4 NOT PASS with acceptance token.
+7. Gate statuses honest: only finished (0) PASS; 2/3/4 NOT PASS; gate_failed 1 on missing N6/coupling/verifier/N5/read_fully-claims coverage/stale coverage/host state attestation missing or stale/foundation/K/exceptions/nondeterministic results/changed tree. gate run --rerun compares scope/tree/results only, requires fresh attestation after first commit, saves snapshot on gate_failed; required report added on same tree/results validates cleanly without formal counter.
+8. State changes commit atomically with audit (lock + verified chain + rollback); every load verifies state_hash, audit chain and pinned keys == trust anchor.
+9. scope_hash computed from real files excluding .bones/** reports/** verdicts/**; stale scope invalidates foundation/tokens/rerun. F8 copy excludes these; task copy requires lease.row_id match and open row (closed/replaced rejected); merge backs up touched files, runs neighbor_checks via real shell and rolls back on I/O/delete/neighbor failure with rollback_problems and restored only on success; conflict reopens non-open row with reopen/merge_conflict replay (state_changed/row_reopened true) while open row preserves events/analyses/controllers/history (merge_conflict_warning true, no state change/commit); claims/cover validate real refs/full coverage and coverage stores file_hash (stale coverage fails until resubmit).
+10. cleanup never touches user files/.bones logs/evidence/reports/active leases/active copies; cleanup path canonicalization collapses `.`/`//` aliases and rejects `..`/absolute/drive/empty paths; matching uses canonical full path or `/` boundary (`a==b || starts_with(a,b+"/") || starts_with(b,a+"/")`), T10/T1 never collide, active lease/copy nested or containing blocks; removal uses root + canonical; cleanup marks merged copies cleaned=true preserving merged only for full copy path or parent dir on `/` boundary (partial subdir not cleaned); K register validates real distinctness refs/artifacts hashes; K extend requires plan_critic lease (k_extension) for new_criteria/new_proofs/new_tasks/recut; K recut validates from exists with state open and no active lease/copy on from row (closed/replaced rejected), new absent, old replaced/replaced_by, new replaced_from inherited; contract amend derived criterion needs actor/lease only; recut old row replaced/replaced_by new with from state open and active lease/copy rejected; structural recut requires valid coupling_report; dispute replay marks old failure events superseded; active/uncleaned task copies block finish/gate; docs/help match code (527 tests: 454 legacy + 73 v20: 31 unit + 42 real/E2E).
 
 ## 7. Traps
 
-Each of these happened. The first column is what to try against any change of yours.
-
-| Trap | What happened |
-|---|---|
-| Two syncs in a row | The second one treated the unsettled conflict as settled and threw the other's work away |
-| Unreadable file | Counted as deleted, and the hand-in deleted it for everybody |
-| A file is written while a slow check runs | It was merged without ever being checked |
-| Folder names that are skipped (`build`, caches) | Work in them vanished without a word |
-| Old text written back over a newer version | Undid the work of others although every check was green |
-| Lines that look alike | The protection against lost lines took one for the other |
-| Neighbouring rows changed by two tasks | A useless conflict every time, in every table and list. (Rows both *append* still are one: part 11) |
-| Following `NEXT:` and nothing else | `check` asked for the verdict and `status` sent back to `check`, for ever: with a `judge` in a layer with tasks, after any repair, and with a worker command after each piece of work. Four rounds of critics and 236 tests had not seen it; a newcomer who simply did what he was told ran into it. Two repairs in a row covered only some of the cases, because `status` worked out the next step apart from what `check` had just refused. Repairing single cases does not help here: change `status`, then run `tests/walker.py` |
-| Tidying up after a reviewer | New files were moved away, and with them the work a task had merged meanwhile. The repair of a small nuisance had become the worst fault of the version |
-| The answers of a benchmark | Lay one folder above the agents; then, after the repair, in the neighbouring folder, because the start of a later issue contains the fixes of the earlier ones |
-| A slow check of the own task | Switched off the quick checks of all others at its merge |
-| Line ends, executable marks, upper and lower case | Three separate ways to lose or invent changes, above all on Windows |
-| Sockets and pipes in the folder | Blocked every hand-in |
-| Ctrl-C, SIGTERM, a closed terminal | Counted as a failed attempt; children went on writing |
-| A process number used again by a stranger | The clean-up would have killed the wrong program |
-| All checks at every merge | 8 tasks took 452 s instead of 30 s |
-| 8 places as a default | 24 independent issues waited for each other for no reason |
-| Critic before the conflict check | The conflicts changed the plan, so the critic had to come twice |
-| A file outside the card | One more round with lead and critic for one line |
-| A question to the lead while he waits for all workers | Nobody answered. Hence `wait`, and "assume, tell, go on" |
-| A wide `writes` ("the whole folder") | Collides with everything, so nothing ran in parallel |
-| The limit per agent raised by the lead himself | All three large runs did it (8 to 10 million tokens) and so avoided cutting. Now only the user can |
-| A later layer that does not need the one before | 24 independent items waited for a ceremony |
-| Verifier says "false" on a criterion with a command | Was dropped silently |
-| A false fact with a real link | Passed as "sourced", until the verifier had to open the sources |
-| Tests that are green | Said nothing: with all tests green, two critics found 32 serious faults, and four later rounds found more. **Never take green tests as the end** |
-| Tasks chosen by the author of the skill | Too easy: everybody scored 100 % and nothing could be seen |
-| A model that decides which checks are fair | Two models disagreed on many of them; the user threw the idea out, rightly |
-| Lead and author in one person | One result looked good for the skill because the lead knew the answers |
-| Two processes in the same folder | Results of a whole mutation test were worthless |
-
-## 8. Tests so far and their results
-
-### 8.1 Tests of the script
-
-Current native Blood suite: 454 tests in `blood/*_tests.blood`, run by `blood test`; `blood check` checks the package and CI builds and tests it on Linux (`.github/workflows/test.yml`). Full conformance of the Blood port against the legacy Python oracle has not yet been shown.
-
-Legacy Python oracle (kept until removal, 254 tests in `tests/`, originally run on every push to `main` and every pull request on 3 systems × 2 Python versions): they play agents that lie, skip, crash, collide, or are killed at each step of a merge (one test ends the process at every single point and checks that nothing is lost). A mutation test broke about 94 lines of the legacy gatekeeper one by one: the tests noticed most; what they did not notice and is still open: the line in the message about similar lines (`ft_alike`), files removed during a sync (`sy_removed`), the check whether a lower layer needs a verdict (`ck_lower_need`), the marks of locks during a merge (`lk_mark`, `lk_merging`), and which neighbour check runs again after a failure (`n_part_after_bad`). The names are those of my harness, which is not in the repository; the words in brackets say where to look. The second half of the newest group was never evaluated. **A new mutation run is a good early task**: take a function of the gatekeeper, change one condition, comparison or line, run the tests of its class, put it back; a change no test notices is either dead code or a missing test. Give each process its own copy of the repository.
-
-**What you cannot repeat:** the material behind 8.2 to 8.5 (speed scripts, the five small tasks, the 17,000 lines with planted faults, the older grader) and the mutation harness are not in the repository. These are historical results of the legacy Python oracle, not yet rerun for the Blood port. Take these numbers as the report of the agent before you, not as something proven. What you can repeat: the Blood tests, the legacy walker, the benchmark of part 9.
-
-### 8.2 Speed, with fake workers
-
-Two cores; the "workers" only write files, so this measures the script, not models.
-
-| Case | Before | After |
-|---|---|---|
-| 8 tasks, each check takes 30 s | 452 s | 30.5 s |
-| 12 tasks that share one file | 176 s, 6 of 12 not finished | 17.7 s, all finished |
-| 100 tasks, 3000 files | not measured | 125 s |
-| 200 mixed tasks, 8 places | 1946 s | 263 s (165 s would be ideal) |
-| 24 independent issues, 8 places → 24 places | 3:20 min | 1:27 min |
-
-### 8.3 Small and medium tasks, real models
-
-Hidden checks passed; worker always Claude Sonnet 5.6 (medium). One run each. "+5 reviews" = the same agent told five times to review its own work.
-
-| Task | One agent | +5 reviews | Skill without critic |
-|---|---|---|---|
-| Shop module | 20/20 | 20/20 | 20/20 |
-| Sales analysis | 13/13 | 13/13 | 13/13 |
-| Office system | 79/79 | 79/79 | 79/79 |
-| Offsite plan (text) | 18/20 | 19/20 | 18/20 |
-| Briefing (text) | 20/20 | 20/20 | 20/20 |
-
-Meaning: tasks too easy to show a difference. No benefit seen, no harm either.
-
-### 8.4 Searching 17,000 lines for 34 planted faults
-
-| Variant | Found | Fine lines broken | Time |
-|---|---|---|---|
-| One agent (Sonnet) | 31 | 0 | 3.6 min |
-| +5 reviews | 32 | 0 | 16 min |
-| Plan from the skill, one agent | 33 | 0 | 6.3 min |
-| First wave of parallel workers only | 33 | 2 | 2.7 min |
-| Full process (two waves, critic, verifier) | 33 | 0 | about 18 min |
-
-One run each. **The lead of the full process was Claude Opus and had built the task**, so the last row is not a fair win. The second wave did undo two wrong repairs of the first, which is what it is for.
-
-### 8.5 24 real issues of `sqlglot` in **one** request
-
-98 hidden checks written by the authors of the library. "Fair" = the 61 checks that, by two models' judgement, follow from the request; the user later rejected such judging, so the raw number is the one to trust.
-
-| One Sonnet alone | Run 1 | Run 2 | Run 3 |
-|---|---|---|---|
-| Raw checks of 98 | 30 | 42 | 42 |
-| Fair checks of 61 | 26 | 37 | 38 |
-| Issues solved of 24 | 10 | 10 | 10 |
-| Old tests broken | 0 | 0 | 0 |
-| Minutes | 53 | 74 | 79 |
-| After 3 reviews of its own: raw | 30 | 42 | not graded |
-
-So reviewing its own work **three times changed nothing measurable**, and 14 of 24 issues stayed open. There is a lot of room here: this is where independent eyes and a good cut have to show what they are worth.
-
-Three runs with the skill on the same task were stopped unfinished (6 of 7, 3 of 5 and 2 of 8 tasks merged, no verifier reached). They are **no result**. What they did show were the weaknesses of 2.0 listed in part 7: limits raised by the lead, wide cards, needless layers, a lead who could not answer.
-
-### 8.6 Reviews by critics
-
-| Round | Found (repaired unless part 11 says otherwise) |
-|---|---|
-| 2.0, two critics, tests green | 32 serious |
-| 2.1, round 1, four critics with different angles | 4 areas blocking, about 25 major |
-| Round 2 | unreadable = deleted, skipped folders, old text over new; merges in a queue, Ctrl-C, long paths, wrong Python |
-| Round 3 | sockets, false facts with a source, claims of removed tasks |
-| Round 4 | 2 blocking (similar lines lost, "false" ignored), 5 major (loop of status, claims after the finish, 8 places, order of conflicts and critic, files outside the card) |
-| 2.2, critic and newcomer on this file | 3 blocking (this file and the benchmark kit: answers within reach of the agents), one circle between `check` and `status`, 16 major, among them unequal chances for the two arms |
-| 2.2, second critic | 3 blocking (merged work taken away during a review, more of the circle, answers in the neighbouring folder), 8 major in the benchmark kit (outages counted as results, lost runs) |
-| 2.2, third critic | 2 blocking (a failed verdict and a second round of the worker both led in a circle), 5 major (messages the lead never saw, a verifier's finding that vanished, blame for a broken neighbour, an old grade kept for a repeated issue). Found with a random walker: 5 of 60 walks never reached the gate. After the repairs: 60 of 60, 15 of 15 with commands, 15 of 15 without reviewers |
-| 2.2, fourth critic | 1 blocking (a doubt on a layer without questions for a verifier: a circle, and a way round it), 5 major (findings lost beside a doubt, a worker who never heard the proven cause, `complete` for a lead who did everything alone). The state behind it was rebuilt instead of patched. The walker, with a changed plan, then found one more circle by itself: at the end, when a verdict only had to be confirmed. After the repair: 60 of 60, 15 of 15, 15 of 15 |
-| Next round | **has not happened** |
-
-The numbers do not fall steadily: 4, 3, 1, 2, 3, 3, 2, 1 areas or faults that block. Part of it is new code of the last days (the kit), part of it was there from the beginning. Do not assume that the script is finished.
-
-## 9. The missing proof: the benchmark
-
-**Question:** the same model, the same setting, the same issues. Does the full structure solve more than one agent alone?
-
-### 9.1 What is measured
-
-`bench/bench.py` (legacy Python reference oracle, kept until removal; not yet adapted to measure the Blood binary) clones the library `sqlglot` and builds 24 folders, one per real issue: the code just before the real fix, plus `REQUEST.md` with a title and one example. The rest of what the authors tested for this fix is hidden. A check counts only if it fails before the authors' fix and passes after it. No model grades anything.
-
-- **Main number: issues solved** = all hidden checks of the issue pass and no old test broke that worked before.
-- Second: hidden checks passed. Third: old tests broken.
-- Some issues have only one hidden check. That is why the second number matters too.
-
-### 9.2 Prepare
-
-```bash
-pip install duckdb pandas pytz python-dateutil numpy
-PY REPO/bench/bench.py make BENCH           # 24 lines "NN ... hidden checks, ... old tests". 2 cores: about an hour
-PY REPO/bench/bench.py make-big BENCH       # the same issues as one large request
-PY REPO/bench/bench.py selftest BENCH       # must end with SELFTEST PASSED
-```
-
-Expected (measured on 26 December 2026, Linux, 2 cores): no issue left out, 93 hidden checks in all, per issue 01 to 24: 2, 1, 1, 2, 9, 4, 1, 2, 2, 2, 26, 7, 4, 1, 1, 5, 6, 1, 4, 5, 2, 2, 2, 1. `make-big` prints `big: 24 issues, 92 hidden checks, 1865 old tests`. `selftest` takes about 40 minutes and ends with untouched 0/24, authors 24/24, large task 0/1 and 1/1, `SELFTEST PASSED`. Old tests that already fail before any change are excluded by themselves (`may_fail`).
-
-- Python 3.10+ here. An interrupted `make` goes on where it stopped.
-- `left out: ...` for an issue: the number of issues is smaller on your machine; report it, compare on the same set in both arms.
-- `SELFTEST FAILED`: untouched code must solve 0 and the authors' code all of them. Look for a missing package first. **Do not start a comparison before this passes.**
-- Memory runs out: `BENCH_JOBS=1`.
-
-### 9.3 Test A: 24 full structures against 24 single agents
-
-Every issue gets **its own agent** in arm 1, and **its own complete structure** (lead, critic, at least one worker, verifier) in arm 2. All with the same model and settings. Arm 3 is the single agent, followed by three fresh agents who check and complete the work: it answers "is it the structure, or just more work?".
-
-```bash
-b() { PY REPO/bench/bench.py "$@"; }
-b drive BENCH rehearsal --only 01 --skill REPO -- PY REPO/bench/fake_model.py   # no model. Expected: 'gate passed', 'complete': True, 2 turns
-b drive BENCH solo1  --at-once 8 -- COMMAND
-b drive BENCH again1 --at-once 8 --again 3 -- COMMAND
-b drive BENCH full1  --at-once 4 --skill REPO -- COMMAND        # --reviewer "COMMAND with read-only tools" if you have it
-#   ... the same with 2 and 3, then:
-b grade BENCH solo1                                             # and every other run
-b compare BENCH solo1,solo2,solo3 full1,full2,full3
-b compare BENCH again1,again2,again3 full1,full2,full3
-```
-
-`COMMAND` is the one from step 3, with absolute paths. After the rehearsal try one issue with it: `--only 01` and a name such as `try1`. `drive` writes the prompts of all arms, starts a lead again that ended before the gate passed (up to 10 turns), and stores the output of every turn and `drive.json` in `BENCH/runs/NAME`: seconds, turns, state, events in the log, and `complete` (critic, worker and verifier were really somebody else, as the log shows). If the command itself fails three times in a row (service away, limit reached), the issue is marked as `error`, is not graded, and three such issues stop the run. After that, or after an interruption, give the same command again: what is recorded stays, everything else starts afresh. (`--only` is the exception: it repeats the named issues in any case and forgets their old grade.)
-
-Every agent works in `~/work/RANDOM/project` (or below `BENCH_WORK`), with nothing beside it but, in arm 2, a copy of `SKILL.md`, `references/` and `scripts/`. Finished folders are moved into `BENCH/runs/NAME/NN`. Leave `BENCH_WORK` for this purpose only.
-
-Without a command: `bench.py start BENCH NAME [--skill REPO]` makes the folders and prints one prompt per issue; start one sub-agent for each with exactly this prompt. For arm 3, start three more after it, one after another, with the text `AGAIN` in `bench.py`. For arm 2 it must be able to start sub-agents. If it cannot, you have to play the lead of each structure yourself, and then you must not have seen the hidden checks. Say so in the report.
-
-**Rules, fixed before the start**
-
-1. No prompt names `BENCH`, `REPO` or the origin of the issues. The skill must **not** be installed in the harness of arms 1 and 3 (skill folder, AGENTS file). Look into the transcripts afterwards: did one read `hidden.json`, this repository, the folder of another issue, the network or an installed `sqlglot`? Then that attempt is void: close the way, repeat it with `drive BENCH NAME --only NN ...`, grade it again, and say so in the report.
-2. Do not look at hidden checks before all runs of a round are finished.
-3. A structure that ends without passing the gate is graded as it stands. It counts. "The process did not finish" is a result about the skill.
-4. Report how many structures were `complete` (`grade` says it for every issue). For structures you started by hand the log cannot show who played which role: look into the transcripts and say what you found. An arm 2 that skipped its critic or verifier is not the skill; find out why it did.
-5. **Repeat.** One run decides nothing: in 8.5 the same agent passed 30 and 42 checks. At least three runs per arm, all reported, also the bad ones.
-6. Do not change the skill between runs of the same round. After a change, a new round with new names, and **both** numbers stay in the report.
-
-**How to read it.** The rule is built into `compare`: per issue, in how many of its runs did each arm solve it; then a sign test over the issues where that differs. Only a clear difference shows: 8 to 1 is significant (p = 0.04), 6 to 2 is not (p = 0.29). Hidden checks and broken old tests stand beside it. If it says "no difference shown", write that. Do not write "slightly better".
-
-### 9.4 Test B: one large request
-
-Test A cannot show whether **cutting** helps: each issue is small. In test B one agent, or one structure, gets all issues at once. This is the case the skill was built for, and the one where a single agent left 14 of 24 open.
-
-```bash
-b drive BENCH bigsolo1  --timeout 28800 -- COMMAND
-b drive BENCH bigagain1 --timeout 28800 --again 3 -- COMMAND
-b drive BENCH bigfull1  --timeout 28800 --skill REPO -- COMMAND
-b grade BENCH bigsolo1                                          # prints "big: x/24 issues solved" and which
-b compare BENCH bigsolo1,bigsolo2,bigsolo3 bigfull1,bigfull2,bigfull3
-```
-
-Names beginning with `big` use the large task. Same rules, same reading: `compare` treats every issue inside the large request as one issue. Old tests that broke cannot be blamed on a single issue here, so they are only counted: a structure that solves more and breaks more has not won.
-
-The numbers in 8.5 come from an older grader (98 checks). Do not compare yours with them; run the single agent again.
-
-### 9.5 Then find out *why*
-
-For every issue the structure lost or both lost, read its `.bones/log.jsonl` and the transcripts, and put it into one of these boxes:
-
-| Box | Points to |
-|---|---|
-| The contract missed what the hidden checks ask for (similar inputs, other dialects) | Sharpening, critic's prompt |
-| The contract had it, the worker did not do it | Card, check too weak |
-| Worker did it, the merge or a later step damaged it | Script |
-| Critic or verifier said "fine" although it was visibly incomplete | Prompt of that role |
-| The process ate the attempts: refusals, circles, waiting | Script, `NEXT:` |
-| Not derivable from the request by anybody | The task: ignore, but count it |
-
-The largest box is your next repair. That is how the skill gets better: from logs, not from ideas.
-
-### 9.6 Further tests worth doing
-
-- **Leave one part out** (arms of their own, only after the main result): structure without critic, without verifier, without cutting. Which part carries the result?
-- **Not code**: a research question with facts that can be looked up, a plan with limits that can be calculated. The checks must be computable, not a matter of taste.
-- **Another library**, so that we do not tune to one. The kit works on any project whose fixes come with tests: change `URL`, `HEAD`, `ISSUES`, the pattern of the test files.
-- **Different models in the roles**: does a critic from another provider find more?
-
-## 10. Think for yourself
-
-This is an order, not a courtesy. The agent before you overlooked, among other things, that 24 issues were independent of each other; that his own first grader read the wrong tests; that eight places were too few; and that his comparison answered a question nobody had asked. The user noticed half of these. So:
-
-**First without my list.** Before you read part 11, answer in writing, each with evidence (file and line, or an experiment):
-
-1. Is the basic idea right? Would a much smaller skill, only a good critic and a good verifier with real checks, achieve the same? What would you delete?
-2. Where does the process make a good model worse: by filling its context, by rules it obeys instead of thinking, by a plan frozen too early?
-3. What does the lead have to decide at a moment when it cannot know yet?
-4. Which refusal would *you* work around? Why?
-5. What does the script believe that a model merely says?
-6. What happens with 1 task, with 200, with a project of 100,000 files, with a check that takes an hour, with a worker that never ends, with two leads in one folder?
-7. What happens when the request itself is contradictory, or changes in the middle?
-8. Which kinds of work has nobody tried: long texts, translations, data, design, work without any file?
-9. What does your own model do differently from the ones it was tried with? Shorter context, other habits in tool calls, JSON with text around it, stopping early? **All prompts were tuned with Claude models only.**
-10. Which question is missing here?
-
-**Then with critics.** For each round start several fresh critics at the same time, each with one angle and without the findings of the others:
-
-- order and logic of the process, seen by a lead in the middle of the work,
-- loss of work: kill, crash, collide, sync twice, rename, delete,
-- waiting: where does somebody wait for nothing?
-- the texts: can a model that sees only `SKILL.md` do the right thing at every step?
-- the other systems: Windows and macOS, long paths, open files, upper and lower case,
-- the evidence: how can a wrong result still pass?
-- somebody who thinks the whole thing is unnecessary and has to prove it.
-
-Give each: the repository, its angle, "find what makes it fail; reproduce every finding with a command; an empty list is a valid answer; leave out cost and security". Reproduce every finding yourself before you repair it: in earlier rounds some were wrong. Repair, write a test that fails without the repair, run everything, start the next round with **new** critics. Stop after a round without blocking and major findings. If the tenth round still finds some, the design is the cause, not the details: say so and propose a simpler one.
-
-**Where I am probably blind**
-
-- I built it, so I see faults in the details and hardly question the whole.
-- The script has grown to about 4000 lines. Every critic added rules; none was asked to take any away.
-- I tested mostly what a dishonest agent does. Honest agents that are merely confused are more frequent.
-- I have measured the script with fake workers and the models on tasks I had chosen.
-- I read few of the transcripts of the workers to the end.
-- The prompts for critics were always mine, so they looked where I pointed.
-
-## 11. Open points I know of
-
-Most important first. "Idea" is only that.
-
-| # | Point | Idea |
-|---|---|---|
-| 1 | No proof that the skill helps | Part 9 |
-| 2 | No review of the script since the last repairs | Part 10 |
-| 3 | Never tried with another model family. Unknown whether its JSON, its habits and its length of context fit | Steps 3 and 4 |
-| 4 | Size limits are guesses | Measure: at which size do single agents begin to miss things? Set the numbers accordingly, perhaps per model |
-| 5 | The compulsory first layer is a ritual when the request is just a list of independent items | Allow a plan with one layer of tasks if nothing is shared, with the critic confirming exactly that |
-| 6 | Last layer: its commands run up to three times (check, check after the verdict, finish) with unchanged files | Remember the hash of the files for which a check was green |
-| 7 | `wait` returns at every hand-in and prints all prompts again | Print only what is new |
-| 8 | After a fact was found wrong, `NEXT:` says "repair the layer" instead of naming `claims --from T1 --add FILE` | Name the task the claim came from |
-| 9 | A `check` that cannot run at all is noticed only after the lock. `SKILL.md` asks the lead to try it before; the script does not enforce it | Let `lock` run every check once and refuse "program not found" |
-| 10 | After an outer sync, the gate of an inner task says "files changed" although nothing is wrong | Treat files that came from a sync separately in `gate` too |
-| 11 | In research, the last `judge` covers the facts. If it sits in an early layer, every new claim opens it again | Say so at the lock, or have its own step before `finish` |
-| 12 | `assumes` may not be empty, so models write fillers | Allow an empty list with a reason, or let the critic fill it |
-| 13 | Reading is declared, not observed: a card can forget a file. The script notices only files whose names appear in the work | Perhaps compare with what the worker's tools report |
-| 14 | Merges run one after another | Fine up to about 200 tasks; measure beyond |
-| 15 | Windows and macOS only in CI: no long real session there, no files locked by an editor for long | A real run on each |
-| 16 | Some lines without a test (8.1) | Mutation run |
-| 17 | An inner lead that needs sub-agents, in a harness where sub-agents cannot start any | Commands instead (`roles --set`); say it in `split.md` |
-| 18 | Four other open-source agent stacks (gstack, pstack, mstack, astack) were to be read for ideas; it was never done | Read them for the angle "what do they do that we do not", not to copy |
-| 19 | The release tag for the current version exists only once the user has made the release | Ask him, or name a commit |
-| 20 | Two tasks that append to the end of the same file (tests, a changelog, a list of routes) always get a conflict, which costs a round each. In test B this will happen often | Join them if both sides only insert, and let the check prove it; or one test file per task on the card |
-| 21 | A plan whose layers contradict each other in `touch` is accepted and fails only at the first check; the repair needs an amend and a new review | Compare `touch`, `writes` and `prepared` across layers before the lock |
-| 22 | When one agent plays all roles (`alone`), most of the forms are ceremony | A shorter path for this case |
-| 23 | The walker knows one plan only: no inner tasks (`own_lead`), no shared files with conflicts, no `task sync` by a worker with a command, no messages while `spawn` runs in the background | Vary the plan at random too. Every time the plan was changed, something new came to light |
-| 24 | The report lists `prepared` files among the changed ones | Name them separately |
-
-## 12. Done means
-
-Check every line yourself, with a command or a file you can show.
-
-- [ ] Step 1 was run on this machine; the output is in `RESULTS.md`.
-- [ ] The result of step 3 (what your harness can do) is written down, and every role was started at least once with a real model.
-- [ ] One real task went from the request to `GATE PASSED` (step 4), with the list of what got in the way.
-- [ ] The unchanged version was measured before you changed anything.
-- [ ] Your answers to the ten questions in part 10 were written **before** you worked on part 11.
-- [ ] A round of critics after your last change found nothing blocking and nothing major.
-- [ ] For every repaired fault there is a test that fails without the repair.
-- [ ] All tests pass on your machine, and CI is green if you may push.
-- [ ] `bench.py selftest` passed.
-- [ ] Test A: three arms, at least three runs per arm, or a statement why fewer and what that means.
-- [ ] Test B: the same.
-- [ ] Every lost issue is in one of the boxes of 9.5.
-- [ ] `README.md`, `SKILL.md`, `references/` and this file say what the code does now, including the honest result of the benchmark.
-- [ ] Your report exists (part 13).
-
-If a line cannot be reached, leave it open and say why. An open line is fine; a false tick is not.
-
-## 13. Report
-
-To the user, short, in the language he writes in (so far Polish). Facts first, no praise.
-
-1. **Does it help?** The numbers of tests A and B in one table: solved, checks, old tests broken, for every run. One sentence on what they prove and what they do not.
-2. **What you changed**, and the finding that made you change it.
-3. **What you found that is not in this file.**
-4. **Where you disagree with this file.**
-5. **What is not proven**, word for word, and what would prove it.
-
-What is a fact, what is your conclusion and what is unverified has to be visible. Do not mention cost or security unless he has asked.
+Historical traps (from 2.x) that still guide review: lost work on crashes/merges, unreadable files treated as deleted, files changed during slow checks, false facts with real-looking links, green tests hiding serious faults, a verifier's "false" ignored, limits raised by the lead, tasks chosen by the skill author, models deciding fair checks, agents given answers in the folder.
+
+v20-specific traps seen/fixed:
+
+- A gate unit test calling the old pure `gate_status` helper with empty failures could prove PASS without running real tests; the status test now lives in `v20_real_tests.blood` and uses `gate_run_real` with real commands.
+- E2E tests invoke the built binary; CI must build `bones_first.v20.main -o bones` **before** `blood test`, and failures must not be masked.
+- Host-close confirmation cannot be skipped: counts/registry checks must require the signed host token, and E2E must assert gate stays `gate_failed` without it.
+- Foundation resolve without a token (or with stale basis) must exit 2; E2E covers propose→critic→signed resolve and `post_foundation` requirements.
+- `scope_hash` must exclude generated reports/verdicts; otherwise writing a report invalidates its own `scope_hash` or creates cycles. Gate must re-validate `read_fully`/claims coverage and real sources from state (not only at submit time).
+- Key channel cannot rely on `.pub` files read at decision time: swapped pub after init must not validate attacker tokens; keygen must refuse overwrite; CLI keygen/sign must require real TTY and reject non-interactive pipes; seed must be env-only (`BONES_USER_SEED`/`BONES_HOST_SEED`), never written to disk/home; sign with missing/invalid env or mismatching seed exits 2 and creates no token; tests sign with test seed/files and verify CLI exit 2.
+- Alone mode must not skip N6/coupling/verifier: same-session `alone_review` lease + report `unreviewed/alone` flag required; normal lease rejected in unreviewed and alone lease rejected in reviewed; unreviewed status remains NOT PASS pending token.
+- Task copy must be real tree copy without `.bones`/reports; merge must detect all conflicts before writing any file (no partial merge), block on active lease/copy, respect max_parallel, handle safe deletes.
+- Rerun must not compare stored status as nondeterminism: adding required N6/coupling on same tree/results is valid validation; formal counter only for differing results on unchanged tree.
+- K distinctness/new_criteria leases must always be required and marked used; purpose strings must not allow lease reuse under changed payload (fixed purpose recut, n5, amend_plan, k_extension, distinctness).
+- `gate_formal_counter` snapshot/counts checks; `eval_no_delivery` must be idempotent and skip leases with valid_report or already charged.
+- Don't weaken tests or docs to make green output; fix code and keep real checks. Local test verdict cache can hide stale results — use BLOOD_NO_VERDICT_CACHE=1.
+
+## 8. Legacy history (v2.2.1 / Python) — historical only
+
+The earlier Python gatekeeper (version 2.2.1) used a different model (`layers`, `tasks`, `NEXT:` prompts, `.bones/log.jsonl` event replay, `bones brief/advice/...`, stop-hook memory, Python merge). Its handover notes documented:
+
+- Legacy rules: layers/gates from big picture to details, task copies + merges, critic/worker/verifier/harness-lead roles, 3 failures→diagnose→3 repairs→user, 454 Blood tests ported from the Python oracle.
+- Historical test results and open mutation gaps (e.g. `ft_alike`, `sy_removed`, `ck_lower_need`, `lk_mark`, `lk_merging`, `n_part_after_bad`) belong to the removed legacy Python gatekeeper; the v20 CLI has different commands/state and does not expose `NEXT:`/`bones brief`/`bones gate`.
+- Legacy benchmark results (2.x): small/medium tasks mostly saturated (no benefit shown); `sqlglot` 24-issue single-agent runs solved 10/24 each; historical Python benchmark kit had 24 issues, hidden checks, self-test passed on untouched 0/24 vs authors' 24/24; these are not v20 measurements and the kit is removed.
+- Reviews by critics on 2.x found 30+ serious faults across rounds; the last 2.2.1 rounds still found blocking faults, leading to the v20 structural redesign in Blood. Full v20 audit rounds concluded plan realized in Blood.
+
+Do not use legacy command names (`NEXT:`, `bones brief`, `bones roles --set`, `bones gate`, `hook-stop`, `.bones/log.jsonl`) when documenting or driving v20. Legacy Python was removed after critic acceptance.
+
+## 9. Open points and limits
+
+1. **No effectiveness proof for v20**: no head-to-head benchmark (full v20 structure vs single agent) has been run and recorded. Build a v20-compatible benchmark, script-graded, repeated arms; report honestly.
+2. **No independent critic round on the full v20 code** recorded in this file; run fresh critics after changes.
+3. **No real-model v20 end-to-end run** with an external model CLI/provider session; current E2E/real tests use built binary, temp HOME, real shell commands, real launcher fake/loop/failing commands and Ed25519 tokens.
+4. **Launcher scope**: `agent launch` really runs configured role command for one session (3 primary attempts, delay, min turn/operation timeout kill-tree, reserve fallback, reserve_used, global pause on failure/unsupported); provider down/health is an explicit state machine; it is not a long-lived multi-model supervisor or daemon.
+5. **Key channel trust boundary**: keygen/sign require real TTY + confirmation and run before init/separate terminal; seed exists only in `BONES_USER_SEED`/`BONES_HOST_SEED` in that trusted terminal (never disk/repo/agent env); keys pinned at init so later pub swap is ineffective. State/audit self-hash+chain authenticate only against foreign keys; same-OS-account rewrite/recomputed hashes pass load (documented) and are caught at gate only by fresh host attestation; full protection needs OS isolation/permissions/separate user/service, binary does not enforce it.
+6. **Dispute replay**: old/new proofs run on control cases; row failure events attributed to criterion + old proof_version are marked superseded in history and rows replayed skipping them with dispute_replays recorded; new proof failures count normally.
+7. **Semantic report quality**: coupling/impact/N6/N5/foundation/verifier reports are checked structurally/refs/hashes/commands/leases; semantic judgment remains with fresh human/model critics and verifier reports.
+8. **Legacy Python removal and benchmark**: `scripts/`, `tests/`, `bench/` and the `reference-python` CI job were removed after critic acceptance; a v20 benchmark kit is not built.
+9. **Platform/CI**: CI runs Linux Blood build/test; locally Windows verified; long-running/real-model session behavior on other platforms not measured here. `keygen` interactive TTY success path is not exercised by automated tests (pipes only verified exit 2).
+10. **No v20 effectiveness benchmark** vs single agent recorded yet.
+
+## 10. Done means and report
+
+Check every line with a command or file you can show:
+
+- [ ] Step 1 run on this machine (`blood check`, build `bones_first.v20.main`, smoke, E2E, full `BLOOD_NO_VERDICT_CACHE=1 blood test` 527); output saved in `RESULTS.md`.
+- [ ] Step 4 real v20 run reaches `gate run` `status:"finished"`, `exit:0` with host-confirmed leases and signed tokens, or every blocker documented.
+- [ ] Your own analysis written before weighing section 9.
+- [ ] For every repaired fault a test that fails without the repair (real command/token where applicable).
+- [ ] `blood check`, build target binary, E2E filter and full `blood test` pass; CI workflow matches.
+- [ ] Docs (`SKILL.md`, `README.md`, `references/*.md`, `agent.md`, adapters, CI) match actual code/CLI; no stale `--size`/`bones_v20`/old entry claims.
+- [ ] No legacy Python files (`scripts/`, `tests/`, `bench/`, `reference-python` job) reintroduced.
+- [ ] Honest limits and unverified items listed; no false ticks.
+
+Report to the user in Polish, short, facts first, no praise: what changed and why; commands/results; what remains unproven or blocked; files touched. Mark facts vs conclusions vs unverified.

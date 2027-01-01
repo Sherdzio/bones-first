@@ -1,0 +1,1035 @@
+namespace bones_first.v20impl
+
+// Real execution, signed user/host decision channel, verified scope and
+// transactional audit/state persistence for the v20 engine.
+
+// ---------------------------------------------------------------------------
+// Hex and signed decision tokens (user channel / host confirmation channel)
+// ---------------------------------------------------------------------------
+
+pub fn hex_encode(bytes: [u8]) -> str {
+    let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    let out = ""
+    for b in bytes {
+        out.push_byte(digits[(b >> 4).to_u64()])
+        out.push_byte(digits[(b & 15).to_u64()])
+    }
+    out
+}
+
+pub fn hex_decode(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let t = text.trim()
+    if t.len() == 0 || (t.len() % 2) != 0 {
+        return out
+    }
+    let i: u64 = 0
+    let mut_bad = false
+    while i < t.len() {
+        let hi = hex_nibble(t.byte(i))
+        let lo = hex_nibble(t.byte(i + 1))
+        match (hi, lo) {
+            (.Some(a), .Some(b)) => out.push((a.to_u64() * 16 + b.to_u64()).to_u8()),
+            _ => {
+                mut_bad = true
+                break
+            },
+        }
+        i += 2
+    }
+    let _ = mut_bad
+    out
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some(b - 'a' + 10)
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some(b - 'A' + 10)
+    }
+    .None
+}
+
+pub fn decision_payload_ext(topic: str, decision: str, basis_hash: str, quote: str, nonce: str, cause: str, evidence_path: str, evidence_hash: str) -> str {
+    "bones-v20-decision-v1\n${topic}\n${decision}\n${basis_hash}\n${nonce}\n${cause}\n${evidence_path}\n${evidence_hash}\n${quote}"
+}
+
+pub fn decision_payload(topic: str, decision: str, basis_hash: str, quote: str, nonce: str) -> str {
+    decision_payload_ext(topic, decision, basis_hash, quote, nonce, "", "", "")
+}
+
+pub fn sign_decision_token_ext(seed: [u8; 32], topic: str, decision: str, basis_hash: str, quote: str, nonce: str, cause: str, evidence_path: str, evidence_hash: str) -> std.json.Value {
+    let payload = decision_payload_ext(topic.clone(), decision.clone(), basis_hash.clone(), quote.clone(), nonce.clone(), cause.clone(), evidence_path.clone(), evidence_hash.clone())
+    let sig = std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(payload))
+    vobj([
+        ("version", vstr("1")),
+        ("topic", vstr(topic.clone())),
+        ("decision", vstr(decision.clone())),
+        ("basis_hash", vstr(basis_hash.clone())),
+        ("quote", vstr(quote.clone())),
+        ("nonce", vstr(nonce.clone())),
+        ("cause", vstr(cause.clone())),
+        ("evidence_path", vstr(evidence_path.clone())),
+        ("evidence_hash", vstr(evidence_hash.clone())),
+        ("sig_hex", vstr(hex_encode(sig))),
+    ])
+}
+
+pub fn sign_decision_token(seed: [u8; 32], topic: str, decision: str, basis_hash: str, quote: str, nonce: str) -> std.json.Value {
+    sign_decision_token_ext(seed, topic, decision, basis_hash, quote, nonce, "", "", "")
+}
+
+pub fn verify_decision_token(pubkey_hex: str, token: std.json.Value, topic: str, expected_decision: str, expected_basis: str) -> std.json.Value {
+    let probs: Vec<str> = []
+    if !std.json.Value.is_object(token.clone()) {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["decision token must be a JSON object"]))])
+    }
+    let tk = hex_decode(pubkey_hex.clone())
+    if tk.len() != 32 {
+        probs.push("user/host public key is not a 32-byte Ed25519 key")
+    }
+    let t_topic = jstr(token.clone(), "topic")
+    let t_dec = jstr(token.clone(), "decision")
+    let t_basis = jstr(token.clone(), "basis_hash")
+    let t_quote = jstr(token.clone(), "quote")
+    let t_nonce = jstr(token.clone(), "nonce")
+    let t_cause = jstr(token.clone(), "cause")
+    let t_epath = jstr(token.clone(), "evidence_path")
+    let t_ehash = jstr(token.clone(), "evidence_hash")
+    let t_sig = hex_decode(jstr(token.clone(), "sig_hex"))
+    if t_topic != topic {
+        probs.push("token topic mismatch: expected ${topic}, got ${t_topic}")
+    }
+    if topic == "host_close" {
+        if t_cause != "work" && t_cause != "unknown" && t_cause != "infra" {
+            probs.push("host_close token needs signed cause work|unknown|infra")
+        }
+    } else if !t_cause.is_empty() || !t_epath.is_empty() || !t_ehash.is_empty() {
+        probs.push("non host_close token must have empty cause/evidence_path/evidence_hash")
+    }
+    if !expected_decision.is_empty() && t_dec != expected_decision {
+        probs.push("token decision mismatch: expected ${expected_decision}, got ${t_dec}")
+    }
+    if expected_basis.is_empty() || t_basis != expected_basis {
+        probs.push("token basis_hash mismatch: expected ${expected_basis}, got ${t_basis}")
+    }
+    if t_quote.trim().is_empty() {
+        probs.push("token quote must not be empty")
+    }
+    if t_nonce.trim().is_empty() {
+        probs.push("token nonce must not be empty")
+    }
+    if t_sig.len() != 64 {
+        probs.push("token signature must be 64 bytes")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs))])
+    }
+    let key: [u8; 32] = [tk[0], tk[1], tk[2], tk[3], tk[4], tk[5], tk[6], tk[7], tk[8], tk[9], tk[10], tk[11], tk[12], tk[13], tk[14], tk[15], tk[16], tk[17], tk[18], tk[19], tk[20], tk[21], tk[22], tk[23], tk[24], tk[25], tk[26], tk[27], tk[28], tk[29], tk[30], tk[31]]
+    let payload = decision_payload_ext(t_topic.clone(), t_dec.clone(), t_basis.clone(), t_quote.clone(), t_nonce.clone(), t_cause.clone(), t_epath.clone(), t_ehash.clone())
+    let check = std.crypto.ed25519_verify(key, std.bytes.of_str(payload), t_sig)
+    if check != std.crypto.SignatureCheck.Valid {
+        probs.push("token signature is invalid for the published key")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs))])
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("topic", vstr(t_topic.clone())),
+        ("decision", vstr(t_dec.clone())),
+        ("basis_hash", vstr(t_basis.clone())),
+        ("quote", vstr(t_quote.clone())),
+        ("nonce", vstr(t_nonce.clone())),
+        ("cause", vstr(t_cause.clone())),
+        ("evidence_path", vstr(t_epath.clone())),
+        ("evidence_hash", vstr(t_ehash.clone())),
+    ])
+}
+
+pub fn decision_used_problems(state: std.json.Value, token_ok: std.json.Value, topic: str, expected_decision: str, expected_basis: str) -> Vec<str> {
+    let probs: Vec<str> = []
+    let nonce = jstr(token_ok.clone(), "nonce")
+    let used = jget(state.clone(), "decisions_used")
+    if std.json.Value.is_object(used.clone()) && jhas(used.clone(), nonce.clone()) {
+        let prev = jget(used.clone(), nonce.clone())
+        let same = jstr(prev.clone(), "topic") == topic && jstr(prev.clone(), "decision") == expected_decision
+            && jstr(prev.clone(), "basis_hash") == expected_basis && jstr(prev.clone(), "quote") == jstr(token_ok.clone(), "quote")
+        if !same {
+            probs.push("decision token nonce already used for a different decision")
+        }
+    }
+    probs
+}
+
+pub fn consume_user_decision(state: std.json.Value, token: std.json.Value, topic: str, expected_decision: str, expected_basis: str, pubkey_hex: str) -> std.json.Value {
+    let ver = verify_decision_token(pubkey_hex, token.clone(), topic.clone(), expected_decision.clone(), expected_basis.clone())
+    if !jbool(ver.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", jget(ver.clone(), "problems")), ("state", state.clone())])
+    }
+    let extra = decision_used_problems(state.clone(), ver.clone(), topic.clone(), jstr(ver.clone(), "decision"), expected_basis.clone())
+    if extra.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(extra)), ("state", state.clone())])
+    }
+    let nonce = jstr(ver.clone(), "nonce")
+    let rec = vobj([
+        ("topic", vstr(topic.clone())),
+        ("decision", vstr(jstr(ver.clone(), "decision"))),
+        ("basis_hash", vstr(expected_basis.clone())),
+        ("quote", vstr(jstr(ver.clone(), "quote"))),
+        ("nonce", vstr(nonce.clone())),
+    ])
+    let mut_state = jset(state.clone(), "decisions_used", jset(jget(state.clone(), "decisions_used"), nonce.clone(), rec))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("quote", vstr(jstr(ver.clone(), "quote"))),
+        ("decision", vstr(jstr(ver.clone(), "decision"))),
+        ("nonce", vstr(nonce)),
+        ("cause", vstr(jstr(ver.clone(), "cause"))),
+        ("evidence_path", vstr(jstr(ver.clone(), "evidence_path"))),
+        ("evidence_hash", vstr(jstr(ver.clone(), "evidence_hash"))),
+    ])
+}
+
+pub fn seed_env_name(kind: str) -> str {
+    if kind == "host" { "BONES_HOST_SEED".clone() } else { "BONES_USER_SEED".clone() }
+}
+
+priv fn seed_from_env(kind: str) -> std.json.Value needs { std.sys.Env } {
+    let name = seed_env_name(kind.clone())
+    let raw = match std.sys.Env.var(name.clone()) {
+        .Some(v) => v,
+        .None => return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["${kind} seed env ${name} is not set; export it only in the trusted interactive ${kind} terminal (never in the agent session)"] )),
+            ("seed_hex", vstr("")),
+            ("env_name", vstr(name)),
+        ]),
+    }
+    let t = raw.trim()
+    let bytes = hex_decode(t.clone())
+    if t.len() != 64 || bytes.len() != 32 {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(["invalid ${name}: expected 64 hex chars (32-byte seed)"] )),
+            ("seed_hex", vstr("")),
+            ("env_name", vstr(name)),
+        ])
+    }
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("seed_hex", vstr(t)), ("env_name", vstr(name))])
+}
+
+priv fn seed_array_from_hex(t: str) -> [u8; 32] {
+    let b = hex_decode(t)
+    [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23], b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]
+}
+
+pub fn ensure_parent_quiet(path: str) -> str needs { std.sys.Fs } {
+    match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+        .Ok(parent) => {
+            if parent.is_empty() {
+                return "".clone()
+            }
+            match try std.sys.Fs.make_dir_all(parent) {
+                .Ok(_) => "".clone(),
+                .Err(e) => "cannot create directory for ${path}: ${e.path}",
+            }
+        },
+        .Err(_) => "path has no parent: ${path}",
+    }
+}
+
+pub fn write_text_checked(path: str, text: str) -> str needs { std.sys.Fs } {
+    let perr = ensure_parent_quiet(path.clone())
+    if !perr.is_empty() {
+        return perr
+    }
+    match try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) {
+        .Ok(_) => "".clone(),
+        .Err(e) => "cannot write ${path}: ${e.path}",
+    }
+}
+
+pub fn read_text_checked(path: str) -> std.json.Value needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path.clone()) {
+        .Ok(raw) => vobj([("ok", vb(true)), ("text", vstr(std.text.from_utf8_lossy(raw)))]),
+        .Err(e) => vobj([("ok", vb(false)), ("problems", vstrs(["cannot read ${path}: ${e.path}"]))]),
+    }
+}
+
+pub fn user_pub_path(root: str) -> str {
+    bones_first.io.P(root, ["v20".clone(), "user.pub".clone()])
+}
+
+pub fn host_pub_path(root: str) -> str {
+    bones_first.io.P(root, ["v20".clone(), "host.pub".clone()])
+}
+
+pub fn read_pub_hex(path: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(raw) => std.text.from_utf8_lossy(raw).trim(),
+        .Err(_) => "".clone(),
+    }
+}
+
+pub fn valid_pub_hex(h: str) -> bool {
+    let t = h.trim()
+    t.len() == 64 && hex_decode(t).len() == 32
+}
+
+pub fn trust_path() -> str needs { std.sys.Env } {
+    let home = match std.sys.home_dir() {
+        .Some(h) => h,
+        .None => ".bones-first-home".clone(),
+    }
+    let dir = std.path.join_in(std.path.host_flavor(), home, ".bones-first")
+    std.path.join_in(std.path.host_flavor(), dir, "trust.json")
+}
+
+pub fn trust_raw() -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let p = trust_path()
+    let raw = match try std.sys.Fs.read(p.clone()) {
+        .Ok(b) => std.text.from_utf8_lossy(b),
+        .Err(e) => {
+            if e.kind is .NotFound {
+                return vobj([("exists", vb(false)), ("corrupt", vb(false)), ("user_pub_hex", vstr("")), ("host_pub_hex", vstr("")), ("trust_path", vstr(p)), ("problems", vstrs([]))])
+            }
+            return vobj([("exists", vb(true)), ("corrupt", vb(true)), ("user_pub_hex", vstr("")), ("host_pub_hex", vstr("")), ("trust_path", vstr(p)), ("problems", vstrs(["cannot read trust anchor ${p}: ${e.path}"]))])
+        },
+    }
+    let v = match try std.json.Value.parse(raw.clone()) {
+        .Ok(x) => x,
+        .Err(_) => return vobj([("exists", vb(true)), ("corrupt", vb(true)), ("user_pub_hex", vstr("")), ("host_pub_hex", vstr("")), ("trust_path", vstr(p)), ("problems", vstrs(["trust anchor ${p} is not valid JSON"]))]),
+    }
+    if !std.json.Value.is_object(v.clone()) {
+        return vobj([("exists", vb(true)), ("corrupt", vb(true)), ("user_pub_hex", vstr("")), ("host_pub_hex", vstr("")), ("trust_path", vstr(p)), ("problems", vstrs(["trust anchor ${p} must be a JSON object"]))])
+    }
+    vobj([("exists", vb(true)), ("corrupt", vb(false)), ("user_pub_hex", vstr(jstr(v.clone(), "user_pub_hex").trim())), ("host_pub_hex", vstr(jstr(v.clone(), "host_pub_hex").trim())), ("trust_path", vstr(p)), ("problems", vstrs([]))])
+}
+
+pub fn read_trust_anchor() -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let t = trust_raw()
+    let p = jstr(t.clone(), "trust_path")
+    let mut_probs: Vec<str> = []
+    for x in jstrs(t.clone(), "problems") {
+        mut_probs.push(x.clone())
+    }
+    if !jbool(t.clone(), "exists") {
+        mut_probs.push("trust anchor missing at ${p}; run user keygen and host keygen in a trusted interactive terminal before init")
+    } else if !jbool(t.clone(), "corrupt") {
+        let u = jstr(t.clone(), "user_pub_hex")
+        let h = jstr(t.clone(), "host_pub_hex")
+        if !valid_pub_hex(u.clone()) {
+            mut_probs.push("trust anchor ${p} user_pub_hex missing or invalid 32-byte hex")
+        }
+        if !valid_pub_hex(h.clone()) {
+            mut_probs.push("trust anchor ${p} host_pub_hex missing or invalid 32-byte hex")
+        }
+    }
+    vobj([
+        ("ok", vb(mut_probs.len() == 0)),
+        ("problems", vstrs(mut_probs)),
+        ("user_pub_hex", vstr(jstr(t.clone(), "user_pub_hex"))),
+        ("host_pub_hex", vstr(jstr(t.clone(), "host_pub_hex"))),
+        ("trust_path", vstr(p)),
+    ])
+}
+
+pub fn write_trust_anchor(user_hex: str, host_hex: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let p = trust_path()
+    let text = "${std.json.Value.encode(vobj([("user_pub_hex", vstr(user_hex)), ("host_pub_hex", vstr(host_hex))]))}\n"
+    write_text_checked(p, text)
+}
+
+pub fn keygen_channel(kind: str, root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let pub_path = if kind == "host" { host_pub_path(root) } else { user_pub_path(root) }
+    let probs: Vec<str> = []
+    match try std.sys.Fs.exists(pub_path.clone()) {
+        .Ok(true) => probs.push("keygen refused: ${kind} public key already exists at ${pub_path}; keys are never overwritten"),
+        .Ok(false) => {},
+        .Err(e) => probs.push("cannot check ${pub_path}: ${e.path}"),
+    }
+    let tr = trust_raw()
+    for p in jstrs(tr.clone(), "problems") {
+        probs.push(p.clone())
+    }
+    let existing_user = jstr(tr.clone(), "user_pub_hex")
+    let existing_host = jstr(tr.clone(), "host_pub_hex")
+    let role_existing = if kind == "host" { existing_host.clone() } else { existing_user.clone() }
+    if !role_existing.is_empty() {
+        probs.push("keygen refused: trust anchor ${jstr(tr.clone(), "trust_path")} already has ${kind} public key; trust keys are never overwritten")
+    }
+    if probs.len() > 0 {
+        return vobj([("ok", vb(false)), ("problems", vstrs(probs))])
+    }
+    let seed = match try std.crypto.ed25519_keygen() {
+        .Ok(s) => s,
+        .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["key generation failed: code ${e.code}"]))]),
+    }
+    let pubk = std.crypto.ed25519_public(seed.clone())
+    let pub_hex = hex_encode(pubk)
+    let pub_err = write_text_checked(pub_path.clone(), pub_hex.clone())
+    if !pub_err.is_empty() {
+        return vobj([("ok", vb(false)), ("problems", vstrs([pub_err]))])
+    }
+    let new_user = if kind == "host" { existing_user } else { pub_hex.clone() }
+    let new_host = if kind == "host" { pub_hex.clone() } else { existing_host }
+    let trust_err = write_trust_anchor(new_user, new_host)
+    if !trust_err.is_empty() {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["cannot update trust anchor: ${trust_err}"]))])
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("channel", vstr(kind.clone())),
+        ("pub_path", vstr(pub_path)),
+        ("pub_hex", vstr(pub_hex)),
+        ("seed_hex", vstr(hex_encode(seed))),
+        ("seed_env", vstr(seed_env_name(kind))),
+        ("trust_path", vstr(trust_path())),
+    ])
+}
+
+pub fn seed_public_hex(kind: str) -> std.json.Value needs { std.sys.Env } {
+    let s = seed_from_env(kind)
+    if !jbool(s.clone(), "ok") {
+        return s
+    }
+    let seed = seed_array_from_hex(jstr(s.clone(), "seed_hex"))
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("pub_hex", vstr(hex_encode(std.crypto.ed25519_public(seed))))])
+}
+
+priv fn tp_bytes(arr: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in arr {
+        out.push(b)
+    }
+    out
+}
+
+pub fn sign_channel_token_ex(kind: str, topic: str, decision: str, basis_hash: str, quote: str, nonce: str, cause: str, evidence_path: str, evidence_hash: str) -> std.json.Value needs { std.sys.Env } {
+    let s = seed_from_env(kind.clone())
+    if !jbool(s.clone(), "ok") {
+        return s
+    }
+    let seed = seed_array_from_hex(jstr(s.clone(), "seed_hex"))
+    let token = sign_decision_token_ext(seed, topic, decision, basis_hash, quote, nonce, cause, evidence_path, evidence_hash)
+    vobj([("ok", vb(true)), ("problems", vstrs([])), ("token", token.clone())])
+}
+
+pub fn sign_channel_token(kind: str, topic: str, decision: str, basis_hash: str, quote: str, nonce: str) -> std.json.Value needs { std.sys.Env } {
+    let cause = if kind == "host" && topic == "host_close" { "unknown".clone() } else { "".clone() }
+    sign_channel_token_ex(kind, topic, decision, basis_hash, quote, nonce, cause, "".clone(), "".clone())
+}
+
+// ---------------------------------------------------------------------------
+// File references, real process proofs, cases
+// ---------------------------------------------------------------------------
+
+pub fn path_contains_dotdot(p: str) -> bool {
+    let q = p.replace("\\", "/")
+    if q.starts_with("/") || std.text.contains(q.clone(), ":") {
+        return true
+    }
+    for seg in q.split("/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    false
+}
+
+pub fn file_line_count(text: str) -> u64 {
+    if text.is_empty() {
+        return 0
+    }
+    let n: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' && i + 1 < text.len() {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn ref_problems(root: str, ref: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    let mut_path = "".clone()
+    let mut_line: u64 = 0
+    let mut_has_line = false
+    let mut_range_end: u64 = 0
+    let mut_symbol = "".clone()
+    let mut_hash = "".clone()
+    if std.json.Value.is_str(ref.clone()) {
+        let s = bones_first.contract.as_str(ref.clone()) ?? ""
+        let parts = s.split(":")
+        if parts.len() >= 2 && parts[0].len() > 0 {
+            mut_path = parts[0].clone()
+            let ln = parts[1].trim()
+            mut_line = std.num.parse_u64(ln.clone()) ?? 0
+            if mut_line > 0 {
+                mut_has_line = true
+            }
+            if parts.len() >= 3 {
+                mut_range_end = std.num.parse_u64(parts[2].trim()) ?? 0
+            }
+        } else {
+            mut_path = s
+        }
+    } else if std.json.Value.is_object(ref.clone()) {
+        mut_path = jstr(ref.clone(), "path")
+        if !jstr(ref.clone(), "hash").is_empty() {
+            mut_hash = jstr(ref.clone(), "hash")
+        }
+        if std.json.Value.is_number(jget(ref.clone(), "line")) {
+            match bones_first.contract.as_int(jget(ref.clone(), "line")) {
+                .Some(n) => {
+                    mut_line = if n > 0 { n.to_u64() } else { 0 }
+                    mut_has_line = true
+                },
+                .None => {},
+            }
+        }
+        if jhas(ref.clone(), "range") {
+            let parts = jstr(ref.clone(), "range").split("-")
+            if parts.len() == 2 {
+                mut_range_end = std.num.parse_u64(parts[1].trim()) ?? 0
+            }
+        }
+        mut_symbol = jstr(ref.clone(), "symbol")
+    } else {
+        probs.push("reference must be a path:line string or object")
+        return probs
+    }
+    if mut_path.trim().is_empty() {
+        probs.push("reference has empty path")
+        return probs
+    }
+    if path_contains_dotdot(mut_path.clone()) {
+        probs.push("reference path must be project-relative and inside root: ${mut_path}")
+        return probs
+    }
+    let full = std.path.join_in(std.path.host_flavor(), root.clone(), mut_path.clone())
+    let content = match try std.sys.Fs.read(full.clone()) {
+        .Ok(raw) => std.text.from_utf8_lossy(raw),
+        .Err(_) => {
+            probs.push("referenced file does not exist: ${mut_path}")
+            return probs
+        },
+    }
+    let lines = file_line_count(content.clone())
+    if mut_has_line {
+        if mut_line == 0 || mut_line > lines {
+            probs.push("reference line out of range: ${mut_path}:${mut_line} (file has ${lines} lines)")
+        }
+        if mut_range_end > 0 {
+            if mut_range_end < mut_line || mut_range_end > lines {
+                probs.push("reference range out of bounds: ${mut_path}:${mut_line}-${mut_range_end}")
+            }
+        }
+    }
+    if !mut_symbol.is_empty() && !content.contains(mut_symbol.clone()) {
+        probs.push("reference symbol/text not found in ${mut_path}: ${mut_symbol}")
+    }
+    if !mut_hash.is_empty() {
+        match try bones_first.io.file_hash(full) {
+            .Ok(h) => if h != mut_hash {
+                probs.push("reference file hash mismatch for ${mut_path}")
+            },
+            .Err(_) => probs.push("cannot hash referenced file ${mut_path}"),
+        }
+    }
+    probs
+}
+
+pub fn refs_problems(root: str, refs: Vec<std.json.Value>) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    if refs.len() == 0 {
+        probs.push("at least one file:line/range/symbol reference is required")
+        return probs
+    }
+    for r in refs {
+        let rp = ref_problems(root.clone(), r.clone())
+        for p in rp {
+            probs.push(p.clone())
+        }
+    }
+    probs
+}
+
+pub fn check_hash_artifacts(root: str, artifacts: Vec<std.json.Value>) -> Vec<str> needs { std.sys.Fs } {
+    let probs: Vec<str> = []
+    for a in artifacts {
+        let path = jstr(a.clone(), "path")
+        let want = jstr(a.clone(), "hash")
+        if path.is_empty() || want.is_empty() {
+            probs.push("hash artifact needs path and hash")
+            continue
+        }
+        if path_contains_dotdot(path.clone()) {
+            probs.push("hash artifact path escapes root: ${path}")
+            continue
+        }
+        let full = std.path.join_in(std.path.host_flavor(), root.clone(), path.clone())
+        match try bones_first.io.file_hash(full) {
+            .Ok(h) => if h != want {
+                probs.push("artifact hash mismatch: ${path} expected ${want} got ${h}")
+            },
+            .Err(_) => probs.push("artifact file missing: ${path}"),
+        }
+    }
+    probs
+}
+
+pub fn ok_exit_of(code: Option<i32>) -> bool {
+    match code {
+        .Some(c) => c == 0,
+        .None => false,
+    }
+}
+
+pub fn exit_matches_expected(code: Option<i32>, expect_exit: i32) -> bool {
+    match code {
+        .Some(c) => if expect_exit == 0 { c == 0 } else { c != 0 },
+        .None => false,
+    }
+}
+
+pub fn case_input(casev: std.json.Value) -> str {
+    if std.json.Value.is_object(casev.clone()) {
+        let inp = jstr(casev.clone(), "input")
+        if !inp.is_empty() {
+            return inp
+        }
+        return jstr(casev.clone(), "case")
+    }
+    bones_first.contract.as_str(casev.clone()) ?? ""
+}
+
+pub fn case_expected_exit(casev: std.json.Value) -> i64 {
+    if std.json.Value.is_object(casev.clone()) {
+        if std.json.Value.is_number(jget(casev.clone(), "expect_exit")) {
+            return bones_first.contract.as_int(jget(casev.clone(), "expect_exit")) ?? 0
+        }
+        if jbool(casev.clone(), "expect_fail") {
+            return 1
+        }
+        let exp = jstr(casev.clone(), "expect")
+        if exp == "fail" || exp == "nonzero" {
+            return 1
+        }
+        return 0
+    }
+    let s = case_input(casev)
+    let low = std.text.lower(s.clone())
+    if low.starts_with("bad") || low.contains("fail") || low.contains("wrong") || low.starts_with("zly") || low.starts_with("złe") {
+        return 1
+    }
+    let _ = low
+    0
+}
+
+pub fn run_shell_checked(root: str, command: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if command.trim().is_empty() {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["empty command"])), ("exit_code", vnull())])
+    }
+    let t: u64 = if timeout_s == 0 { 60 } else { timeout_s }
+    match try bones_first.io.run_command(command.clone(), root.clone(), t, .None, []) {
+        .Ok(pair) => {
+            let code = pair.0
+            let out = pair.1
+            let out_hash = bones_first.io.digest(vstr(out.clone()))
+            let pass = ok_exit_of(code.clone())
+            vobj([
+                ("ok", vb(true)),
+                ("problems", vstrs([])),
+                ("command", vstr(command.clone())),
+                ("exit_code", match code { .Some(c) => std.json.Value.from_i64(c.to_i64()), .None => vnull() }),
+                ("exit_ok", vb(pass)),
+                ("output_hash", vstr(out_hash)),
+                ("output", vstr(out)),
+            ])
+        },
+        .Err(e) => vobj([("ok", vb(false)), ("problems", vstrs(["command failed to launch: ${e.message}"])), ("command", vstr(command)), ("exit_code", vnull())]),
+    }
+}
+
+pub fn substitute_case(template: str, input: str) -> str {
+    if template.contains("{case}") {
+        return template.replace("{case}", input)
+    }
+    if input.is_empty() {
+        return template.clone()
+    }
+    let out = ""
+    out.push(template)
+    out.push(" ")
+    out.push(input)
+    out
+}
+
+pub fn run_case_list(root: str, template: str, cases: Vec<std.json.Value>, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let results: Vec<std.json.Value> = []
+    let mut_all_expected = true
+    for c in cases {
+        let input = case_input(c.clone())
+        let exp = case_expected_exit(c.clone())
+        let cmd = substitute_case(template.clone(), input.clone())
+        let run = run_shell_checked(root.clone(), cmd, timeout_s)
+        let exit_match = if jbool(run.clone(), "ok") {
+            match bones_first.contract.as_int(jget(run.clone(), "exit_code")) {
+                .Some(n) => exit_matches_expected(.Some(n.to_i32()), exp.to_i32()),
+                .None => false,
+            }
+        } else {
+            false
+        }
+        if !exit_match {
+            mut_all_expected = false
+        }
+        let rec = jset_many(run.clone(), [
+            ("input", vstr(input.clone())),
+            ("expect_exit", std.json.Value.from_i64(exp)),
+            ("matches_expect", vb(exit_match)),
+        ])
+        results.push(rec)
+    }
+    vobj([
+        ("ok", vb(mut_all_expected)),
+        ("all_match_expect", vb(mut_all_expected)),
+        ("runs", vlist(move results)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Real tree manifest and scope_hash
+// ---------------------------------------------------------------------------
+
+pub fn real_scope_entries(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let out: Vec<std.json.Value> = []
+    let man = bones_first.io.manifest(root.clone(), [])
+    for pair in man {
+        let p = pair.0.replace("\\", "/")
+        if is_excluded_path(p.clone()) {
+            continue
+        }
+        let e = vobj([("path", vstr(p.clone())), ("hash", vstr(pair.1.clone()))])
+        if !is_excluded_scope_entry(e.clone()) {
+            out.push(e)
+        }
+    }
+    out
+}
+
+pub fn refresh_scope_tree(root: str, state: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
+    let entries = real_scope_entries(root.clone())
+    let canon = canonical_scope_entries(entries.clone())
+    let tree_hash = bones_first.io.digest(vlist(canon.clone()))
+    let next = jset(state.clone(), "scope_entries", vlist(entries))
+    let next = jset(next, "scope_hash", vstr(bones_first.io.digest(vobj([
+        ("entries", vlist(canon.clone())),
+        ("contract", vstr(contract_scope_fingerprint(jget(next.clone(), "contract")))),
+        ("plan", vstr(bones_first.io.digest(jget(next.clone(), "plan")))),
+    ]))))
+    let next = jset(next, "tree_hash", vstr(tree_hash.clone()))
+    let covered_in = jstrs(state.clone(), "covered_scopes")
+    let covered: Vec<str> = if covered_in.len() == 0 {
+        let one: Vec<str> = []
+        one.push("full".clone())
+        one
+    } else {
+        covered_in
+    }
+    let manifest = vobj([
+        ("run_scope", vstr("full")),
+        ("covered_scopes", vstrs(covered.clone())),
+        ("entries", vlist(canon)),
+        ("tree_hash", vstr(tree_hash)),
+        ("scope_hash", vstr(jstr(next.clone(), "scope_hash"))),
+        ("contract_hash", vstr(contract_scope_fingerprint(jget(next.clone(), "contract")))),
+        ("plan_hash", vstr(bones_first.io.digest(jget(next.clone(), "plan")))),
+        ("proofs", vlist(jarr(jget(next.clone(), "contract"), "proofs"))),
+    ])
+    jset(next, "scope_manifest", manifest)
+}
+
+pub fn state_attestation_path(root: str) -> str {
+    bones_first.io.P(root, ["v20".clone(), "state.attest.json".clone()])
+}
+
+pub fn verify_state_attestation(root: str, state: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let fresh = refresh_scope_tree(root.clone(), state.clone())
+    let basis = state_attestation_basis(fresh.clone(), root.clone())
+    let probs: Vec<str> = []
+    let trust = read_trust_anchor()
+    if !jbool(trust.clone(), "ok") {
+        for p in jstrs(trust.clone(), "problems") {
+            probs.push(p.clone())
+        }
+    }
+    let path = state_attestation_path(root.clone())
+    let raw = match try std.sys.Fs.read(path.clone()) {
+        .Ok(b) => std.text.from_utf8_lossy(b),
+        .Err(e) => {
+            if e.kind is .NotFound {
+                return vobj([("ok", vb(false)), ("basis_hash", vstr(basis)), ("problems", vstrs(["host state attestation missing; run host attest in trusted terminal"])), ("missing", vb(true))])
+            }
+            return vobj([("ok", vb(false)), ("basis_hash", vstr(basis)), ("problems", vstrs(["cannot read host state attestation ${path}: ${e.path}"]))])
+        },
+    }
+    let tok = match try std.json.Value.parse(raw) {
+        .Ok(v) => v,
+        .Err(_) => return vobj([("ok", vb(false)), ("basis_hash", vstr(basis)), ("problems", vstrs(["host state attestation is not valid JSON"]))]),
+    }
+    if jbool(trust.clone(), "ok") {
+        let ver = verify_decision_token(jstr(trust.clone(), "host_pub_hex"), tok.clone(), "state_attest", "attest", basis.clone())
+        if !jbool(ver.clone(), "ok") {
+            for p in jstrs(ver.clone(), "problems") {
+                probs.push(p.clone())
+            }
+        }
+    }
+    vobj([
+        ("ok", vb(probs.len() == 0)),
+        ("basis_hash", vstr(basis)),
+        ("problems", vstrs(probs)),
+        ("token", tok),
+    ])
+}
+
+pub fn state_attestation_basis(state: std.json.Value, root: str) -> str needs { std.sys.Fs } {
+    let fresh = refresh_scope_tree(root.clone(), state.clone())
+    bones_first.io.digest(vobj([
+        ("state_hash", vstr(jstr(fresh.clone(), "state_hash"))),
+        ("audit_hash", vstr(jstr(fresh.clone(), "audit_hash"))),
+        ("scope_hash", vstr(jstr(fresh.clone(), "scope_hash"))),
+        ("tree_hash", vstr(jstr(fresh.clone(), "tree_hash"))),
+    ]))
+}
+
+pub fn verify_scope_entries_snapshot(root: str, state: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
+    let fresh = refresh_scope_tree(root.clone(), state.clone())
+    let old_h = jstr(state.clone(), "scope_hash")
+    let new_h = jstr(fresh.clone(), "scope_hash")
+    let same = old_h == new_h
+    vobj([
+        ("ok", vb(same)),
+        ("old_scope_hash", vstr(old_h)),
+        ("current_scope_hash", vstr(new_h)),
+        ("tree_hash", vstr(jstr(fresh.clone(), "tree_hash"))),
+        ("state", fresh),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Transactional state + audit append with rollback and load verification
+// ---------------------------------------------------------------------------
+
+pub fn state_hash_value(state: std.json.Value) -> str {
+    bones_first.io.digest(jdel(state.clone(), "state_hash"))
+}
+
+pub fn audit_line_for(prev_hash: str, n: u64, kind: str, data: std.json.Value) -> std.json.Value {
+    let base = vobj([
+        ("n", vu(n)),
+        ("type", vstr(kind.clone())),
+        ("data", data.clone()),
+        ("prev", vstr(prev_hash.clone())),
+    ])
+    let h = bones_first.io.digest(base.clone())
+    jset(base, "hash", vstr(h))
+}
+
+pub fn verify_audit_text(text: str) -> std.json.Value {
+    let lines = text.lines()
+    let mut_prev = "0000000000000000".clone()
+    let mut_n: u64 = 0
+    let mut_probs: Vec<str> = []
+    let mut_i: u64 = 0
+    for line in lines {
+        if line.trim().is_empty() {
+            continue
+        }
+        mut_i += 1
+        let v = match try std.json.Value.parse(line.clone()) {
+            .Ok(x) => x,
+            .Err(_) => {
+                mut_probs.push("audit line ${mut_i} is not valid JSON".clone())
+                vnull()
+            },
+        }
+        if !v.is_null() {
+            if jnum(v.clone(), "n") != mut_n + 1 {
+                mut_probs.push("audit line ${mut_i} sequence mismatch".clone())
+            }
+            if jstr(v.clone(), "prev") != mut_prev {
+                mut_probs.push("audit line ${mut_i} prev hash mismatch".clone())
+            }
+            let stored = jstr(v.clone(), "hash")
+            let calc = bones_first.io.digest(jdel(v.clone(), "hash"))
+            if stored != calc {
+                mut_probs.push("audit line ${mut_i} hash mismatch".clone())
+            }
+            mut_prev = stored
+            mut_n += 1
+        }
+    }
+    vobj([
+        ("ok", vb(mut_probs.len() == 0)),
+        ("problems", vstrs(mut_probs)),
+        ("lines", vu(mut_n)),
+        ("last_hash", vstr(mut_prev)),
+    ])
+}
+
+pub fn verify_audit_file(root: str) -> std.json.Value needs { std.sys.Fs } {
+    let path = bones_first.io.P(root, ["v20".clone(), "audit.jsonl".clone()])
+    match try std.sys.Fs.read(path) {
+        .Ok(raw) => verify_audit_text(std.text.from_utf8_lossy(raw)),
+        .Err(e) => {
+            if e.kind is .NotFound {
+                return vobj([("ok", vb(true)), ("problems", vstrs([])), ("lines", vu(0)), ("last_hash", vstr("0000000000000000")), ("missing", vb(true))])
+            }
+            vobj([("ok", vb(false)), ("problems", vstrs(["cannot read audit log: ${e.path}"])), ("lines", vu(0)), ("last_hash", vstr(""))])
+        },
+    }
+}
+
+pub fn load_verified_state(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let spath = bones_first.io.P(root, ["v20".clone(), "state.json".clone()])
+    let raw_state = match try std.sys.Fs.read(spath) {
+        .Ok(raw) => std.text.from_utf8_lossy(raw),
+        .Err(e) => {
+            if e.kind is .NotFound {
+                return .Null
+            }
+            return vobj([("__error", vstr("cannot read state: ${e.path}"))])
+        },
+    }
+    let state = match try std.json.Value.parse(raw_state) {
+        .Ok(v) => v,
+        .Err(_) => return vobj([("__error", vstr("state.json is not valid JSON"))]),
+    }
+    if !std.json.Value.is_object(state.clone()) {
+        return vobj([("__error", vstr("state.json must be a JSON object"))])
+    }
+    let stored_sh = jstr(state.clone(), "state_hash")
+    if stored_sh.is_empty() || stored_sh != state_hash_value(state.clone()) {
+        return vobj([("__error", vstr("state.json state_hash mismatch (corrupted or edited state)"))])
+    }
+    let ver = verify_audit_file(root.clone())
+    if !jbool(ver.clone(), "ok") {
+        return vobj([("__error", vstr("audit chain invalid: ${join_reasons2(jstrs(ver.clone(), "problems"))}")), ("audit", ver.clone())])
+    }
+    let audit_n = jnum(ver.clone(), "lines")
+    let audit_hash = jstr(ver.clone(), "last_hash")
+    if jnum(state.clone(), "audit_n") != audit_n || jstr(state.clone(), "audit_hash") != audit_hash {
+        return vobj([("__error", vstr("state/audit tip mismatch: state n=${jnum(state.clone(), "audit_n")} audit n=${audit_n}"))])
+    }
+    let trust = read_trust_anchor()
+    if !jbool(trust.clone(), "ok") {
+        return vobj([("__error", vstr("trust anchor invalid: ${join_reasons2(jstrs(trust.clone(), "problems"))}")), ("trust", trust.clone())])
+    }
+    let su = jstr(state.clone(), "user_pub_hex")
+    let sh = jstr(state.clone(), "host_pub_hex")
+    let tu = jstr(trust.clone(), "user_pub_hex")
+    let th = jstr(trust.clone(), "host_pub_hex")
+    if !valid_pub_hex(su.clone()) || !valid_pub_hex(sh.clone()) || su != tu || sh != th {
+        return vobj([("__error", vstr("state pinned keys do not match trust anchor ${jstr(trust.clone(), "trust_path")} (state user/host keys missing, changed or different from trust)"))])
+    }
+    state
+}
+
+priv fn join_reasons2(xs: Vec<str>) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 {
+            out.push("; ")
+        }
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+pub fn commit_state_tx(root: str, state: std.json.Value, kind: str, data: std.json.Value, fail_before_state: bool) -> std.json.Value needs { std.sys.Fs } {
+    let dir = bones_first.io.P(root, ["v20".clone()])
+    match try std.sys.Fs.make_dir_all(dir.clone()) {
+        .Ok(_) => {},
+        .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["cannot create ${DIR}: ${e.path}"]))]),
+    }
+    let lockp = bones_first.io.P(root, ["v20".clone(), "commit.lock".clone()])
+    let held = match try bones_first.io.try_lock(lockp) {
+        .Ok(.Some(l)) => l,
+        .Ok(.None) => return vobj([("ok", vb(false)), ("problems", vstrs(["v20 commit lock is busy"]))]),
+        .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["cannot lock v20 commit: ${e.message}"]))]),
+    }
+    defer bones_first.io.unlock(move held)
+    let apath = bones_first.io.P(root, ["v20".clone(), "audit.jsonl".clone()])
+    let spath = bones_first.io.P(root, ["v20".clone(), "state.json".clone()])
+    let raw_audit = match try std.sys.Fs.read(apath.clone()) {
+        .Ok(b) => b,
+        .Err(e) => {
+            if e.kind is .NotFound {
+                []
+            } else {
+                return vobj([("ok", vb(false)), ("problems", vstrs(["cannot read audit log: ${e.path}"]))])
+            }
+        },
+    }
+    let audit_text = std.text.from_utf8_lossy(raw_audit)
+    let ver = verify_audit_text(audit_text.clone())
+    if !jbool(ver.clone(), "ok") {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["audit chain invalid before commit: ${join_reasons2(jstrs(ver.clone(), "problems"))}"]))])
+    }
+    let tip_n = jnum(ver.clone(), "lines")
+    let tip_hash = jstr(ver.clone(), "last_hash")
+    if jnum(state.clone(), "audit_n") != tip_n || jstr(state.clone(), "audit_hash") != tip_hash {
+        return vobj([("ok", vb(false)), ("problems", vstrs(["stale state: audit tip mismatch"]))])
+    }
+    let n = tip_n + 1
+    let full = audit_line_for(tip_hash.clone(), n, kind.clone(), data.clone())
+    let h = jstr(full.clone(), "hash")
+    let line = "${std.json.Value.encode(full)}\n"
+    let new_audit = std.bytes.Bytes.with_capacity(raw_audit.len() + line.len())
+    new_audit.push_bytes(raw_audit.view_of())
+    new_audit.push_str(line)
+    match try std.sys.Fs.write_atomic(apath.clone(), new_audit.view_of()) {
+        .Ok(_) => {},
+        .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["cannot write audit log: ${e.path}"]))]),
+    }
+    let mut_next = jset_many(state.clone(), [
+        ("audit_n", vu(n)),
+        ("audit_hash", vstr(h.clone())),
+    ])
+    let eff_hash = state_hash_value(mut_next.clone())
+    mut_next = jset(mut_next, "state_hash", vstr(eff_hash))
+    let state_text = "${std.json.Value.encode(mut_next.clone())}\n"
+    let mut_write_err = "".clone()
+    if fail_before_state {
+        mut_write_err = "injected state write failure".clone()
+    } else {
+        mut_write_err = write_text_checked(spath.clone(), state_text.clone())
+    }
+    if !mut_write_err.is_empty() {
+        // rollback audit to exact previous bytes
+        match try std.sys.Fs.write_atomic(apath.clone(), raw_audit.view_of()) {
+            .Ok(_) => {},
+            .Err(e) => return vobj([("ok", vb(false)), ("problems", vstrs(["state write failed (${mut_write_err}) and audit rollback failed: ${e.path}"]))]),
+        }
+        return vobj([("ok", vb(false)), ("problems", vstrs(["commit rolled back: ${mut_write_err}"]))])
+    }
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_next.clone()),
+        ("audit_n", vu(n)),
+        ("audit_hash", vstr(h)),
+    ])
+}

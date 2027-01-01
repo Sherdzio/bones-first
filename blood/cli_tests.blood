@@ -1,4 +1,4 @@
-namespace bones_first.cli
+﻿namespace bones_first.cli
 
 priv fn ok(args: [str]) -> ParsedCommand {
     match parse(args) {
@@ -260,12 +260,12 @@ test "all commands minimal parse and defaults" {
 }
 
 test "every option of every command" {
-    let i = ok(["init", "--goal", "g", "--request", "r", "--request-file", "f.txt", "--kind", "code", "--size", "small", "--worker", "me"])
+    let i = ok(["init", "--goal", "g", "--request", "r", "--request-file", "f.txt", "--kind", "code", "--worker", "me"])
     assert (i.goal() ?? "") == "g"
     assert (i.request() ?? "") == "r"
     assert (i.request_file() ?? "") == "f.txt"
     assert (i.kind() ?? "") == "code"
-    assert (i.size() ?? "") == "small"
+    assert (i.size() ?? "") == "standard"
     assert (i.worker() ?? "") == "me"
 
     let b = ok(["brief", "task", "T1", "--layer", "L2", "--only", "L2.1,L2.2"])
@@ -359,7 +359,7 @@ test "every option of every command" {
 test "choices values and repeated stores" {
     assert (ok(["init", "--kind", "research"]).kind() ?? "") == "research"
     assert (ok(["init", "--kind", "code", "--kind", "research"]).kind() ?? "") == "research"
-    assert (ok(["init", "--size=small"]).size() ?? "") == "small"
+    assert (ok(["init", "--worker=w"]).size() ?? "") == "standard"
     assert (ok(["init", "--worker=w"]).worker() ?? "") == "w"
     assert (ok(["ask", "worker"]).role() ?? "") == "worker"
     assert (ok(["ask", "diagnose"]).role() ?? "") == "diagnose"
@@ -411,7 +411,7 @@ test "choices values and repeated stores" {
     let s7 = ok(["roles", "--set", "a", "-5"])
     assert same_sets(s7.set_values() ?? [], [["a", "-5"]])
 
-    assert (ok(["init", "--goal=-x", "--kind=code", "--size=small"]).goal() ?? "") == "-x"
+    assert (ok(["init", "--goal=-x", "--kind=code"]).goal() ?? "") == "-x"
     assert (ok(["init", "--goal=g=h", "--goal", "="]).goal() ?? "") == "="
     assert (ok(["init", "--kind", "code", "--request=x=y"]).request() ?? "") == "x=y"
     assert (ok(["out", "3", "--grep=-x"]).grep() ?? "") == "-x"
@@ -628,8 +628,8 @@ test "errors missing commands values and invalid choices" {
     expect_error(["init", "--kind", "x"], "bones init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
     expect_error(["init", "--kind", "CODE"], "bones init", "argument --kind: invalid choice: 'CODE' (choose from 'general', 'code', 'research')")
     expect_error(["init", "--kind="], "bones init", "argument --kind: invalid choice: '' (choose from 'general', 'code', 'research')")
-    expect_error(["init", "--size", "x"], "bones init", "argument --size: invalid choice: 'x' (choose from 'small', 'standard')")
-    expect_error(["init", "--size", "large"], "bones init", "argument --size: invalid choice: 'large' (choose from 'small', 'standard')")
+    expect_error(["init", "--size", "x"], "bones", "unrecognized arguments: --size x")
+    expect_error(["init", "--size", "large"], "bones", "unrecognized arguments: --size large")
     expect_error(["init", "--kind"], "bones init", "argument --kind: expected one argument")
     expect_error(["init", "extra"], "bones", "unrecognized arguments: extra")
     expect_error(["ask", "task"], "bones ask", "argument role: invalid choice: 'task' (choose from 'critic', 'worker', 'verifier', 'diagnose')")
@@ -729,7 +729,7 @@ test "exact argparse diagnostic golden" {
 
     let e1 = bad(["init", "--kind", "x"])
     assert e1.program == "bones init"
-    assert e1.usage == "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {small,standard}] [--worker WORKER]\n"
+    assert e1.usage == "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--worker WORKER]\n"
     let want1 = e1.usage.clone()
     want1.push("bones init: error: argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')\n")
     assert e1.diagnostic == want1

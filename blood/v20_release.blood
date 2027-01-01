@@ -1,0 +1,758 @@
+namespace bones_first.v20impl
+
+// Real finish/gate pipeline: real final tests on the current tree, fresh
+// scope_hash, coupling/N6/verifier reports, accepted failures and rerun.
+
+pub fn report_exists_n6_pass(state: std.json.Value, scope: str) -> bool {
+    for r in jarr(state.clone(), "n6_reports") {
+        if jstr(r.clone(), "scope_hash") == scope && jstr(r.clone(), "verdict") == "pass" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn latest_n6_mode(state: std.json.Value, scope: str, alone_req: bool) -> Option<std.json.Value> {
+    let reports = jarr(state.clone(), "n6_reports")
+    let mut_found: Option<std.json.Value> = .None
+    for r in reports {
+        if jstr(r.clone(), "scope_hash") == scope && jbool(r.clone(), "alone_review") == alone_req {
+            mut_found = .Some(r.clone())
+        }
+    }
+    mut_found
+}
+
+pub fn latest_n6_mode_root(state: std.json.Value, root: str, scope: str, alone_req: bool) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let reports = jarr(state.clone(), "n6_reports")
+    let mut_found: Option<std.json.Value> = .None
+    for r in reports {
+        if report_scope_matches_gate(state.clone(), root.clone(), scope.clone(), r.clone(), alone_req) {
+            mut_found = .Some(r.clone())
+        }
+    }
+    mut_found
+}
+
+pub fn latest_n6(state: std.json.Value, scope: str) -> Option<std.json.Value> {
+    latest_n6_mode(state, scope, false)
+}
+
+pub fn verifier_verdict_for_mode(state: std.json.Value, scope: str, cid: str, pv: u64, alone_req: bool) -> Option<std.json.Value> {
+    let reports = jarr(state.clone(), "verifier_reports")
+    let mut_found: Option<std.json.Value> = .None
+    for r in reports {
+        if jstr(r.clone(), "scope_hash") == scope && jbool(r.clone(), "alone_review") == alone_req {
+            for v in jarr(r.clone(), "verdicts") {
+                if jstr(v.clone(), "criterion_id") == cid && jnum(v.clone(), "proof_version") == pv {
+                    mut_found = .Some(v.clone())
+                }
+            }
+        }
+    }
+    mut_found
+}
+
+pub fn verifier_verdict_for_mode_root(state: std.json.Value, root: str, scope: str, cid: str, pv: u64, alone_req: bool) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let reports = jarr(state.clone(), "verifier_reports")
+    let mut_found: Option<std.json.Value> = .None
+    for r in reports {
+        if report_scope_matches_gate(state.clone(), root.clone(), scope.clone(), r.clone(), alone_req) {
+            for v in jarr(r.clone(), "verdicts") {
+                if jstr(v.clone(), "criterion_id") == cid && jnum(v.clone(), "proof_version") == pv {
+                    mut_found = .Some(v.clone())
+                }
+            }
+        }
+    }
+    mut_found
+}
+
+pub fn verifier_verdict_for(state: std.json.Value, scope: str, cid: str, pv: u64) -> Option<std.json.Value> {
+    verifier_verdict_for_mode(state, scope, cid, pv, false)
+}
+
+pub fn real_final_results(state: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let unreviewed_mode = jbool(st0.clone(), "unreviewed")
+    let contract = jget(st0.clone(), "contract")
+    let results: Vec<std.json.Value> = []
+    let failures: Vec<std.json.Value> = []
+    let criteria = jarr(contract.clone(), "criteria")
+    for cr in criteria {
+        let cid = jstr(cr.clone(), "criterion_id")
+        match active_proof_for(contract.clone(), cid.clone()) {
+            .None => {
+                let f = vobj([
+                    ("criterion_id", vstr(cid.clone())),
+                    ("proof_version", vu(0)),
+                    ("kind", vstr("check")),
+                    ("command", vstr("")),
+                    ("exit_code", vnull()),
+                    ("output_hash", vstr("")),
+                    ("code_hash", vstr(scope.clone())),
+                    ("failing_cases", vstrs(["missing-proof".clone()])),
+                    ("assertion_ids", vstrs([])),
+                    ("pass", vb(false)),
+                    ("known_gap", vstr("missing active proof for criterion")),
+                ])
+                results.push(f.clone())
+                failures.push(f)
+            },
+            .Some(proof) => {
+                let pv = jnum(proof.clone(), "proof_version")
+                if jstr(proof.clone(), "kind") == "check" {
+                    let cmd = jstr(proof.clone(), "command")
+                    let run = run_shell_checked(root.clone(), cmd.clone(), timeout_s)
+                    let code_opt: Option<i64> = if jbool(run.clone(), "ok") { bones_first.contract.as_int(jget(run.clone(), "exit_code")) } else { .None }
+                    let pass = match code_opt { .Some(c) => c == 0, .None => false }
+                    let failed_cases: Vec<str> = []
+                    let case_tpl = jstr(proof.clone(), "case_command")
+                    let cases = jarr(proof.clone(), "control_cases")
+                    if !case_tpl.is_empty() && cases.len() > 0 {
+                        let cl = run_case_list(root.clone(), case_tpl, cases, timeout_s)
+                        for rr in jarr(cl.clone(), "runs") {
+                            if !jbool(rr.clone(), "matches_expect") {
+                                failed_cases.push(jstr(rr.clone(), "input"))
+                            }
+                        }
+                    }
+                    let norm_cmd = cmd.trim().replace("\\", "/")
+                    let rec = vobj([
+                        ("criterion_id", vstr(cid.clone())),
+                        ("proof_version", vu(pv)),
+                        ("kind", vstr("check")),
+                        ("command", vstr(norm_cmd.clone())),
+                        ("raw_command", vstr(cmd.clone())),
+                        ("exit_code", match code_opt { .Some(c) => std.json.Value.from_i64(c), .None => vnull() }),
+                        ("output_hash", vstr(if jbool(run.clone(), "ok") { jstr(run.clone(), "output_hash") } else { bones_first.io.digest(vstr(jstr(run.clone(), "output"))) })),
+                        ("code_hash", vstr(scope.clone())),
+                        ("failing_cases", vstrs(failed_cases.clone())),
+                        ("assertion_ids", vstrs(jstrs(proof.clone(), "assertion_ids"))),
+                        ("pass", vb(pass)),
+                    ])
+                    results.push(rec.clone())
+                    if !pass {
+                        failures.push(rec)
+                    }
+                } else {
+                    // judge criterion: requires a fresh verifier verdict for the current scope (alone reports may rebind via fused snapshot)
+                    match verifier_verdict_for_mode_root(st0.clone(), root.clone(), scope.clone(), cid.clone(), pv, unreviewed_mode) {
+                        .Some(v) => {
+                            let pass = jbool(v.clone(), "pass")
+                            let known = if pass { "".clone() } else {
+                                let kg = jstr(v.clone(), "known_gap")
+                                if kg.is_empty() { "verifier negative verdict".clone() } else { kg }
+                            }
+                            let rec = vobj([
+                                ("criterion_id", vstr(cid.clone())),
+                                ("proof_version", vu(pv)),
+                                ("kind", vstr("judge")),
+                                ("pass", vb(pass)),
+                                ("known_gap", vstr(known.clone())),
+                                ("code_hash", vstr(scope.clone())),
+                                ("evidence_hash", vstr(bones_first.io.digest(v.clone()))),
+                                ("output_hash", vstr("")),
+                                ("exit_code", vnull()),
+                                ("command", vstr("")),
+                                ("failing_cases", vstrs([])),
+                                ("assertion_ids", vstrs([])),
+                            ])
+                            results.push(rec.clone())
+                            if !pass {
+                                failures.push(rec)
+                            }
+                        },
+                        .None => {
+                            let rec = vobj([
+                                ("criterion_id", vstr(cid.clone())),
+                                ("proof_version", vu(pv)),
+                                ("kind", vstr("judge")),
+                                ("pass", vb(false)),
+                                ("known_gap", vstr("missing fresh verifier verdict")),
+                                ("code_hash", vstr(scope.clone())),
+                                ("output_hash", vstr("")),
+                                ("exit_code", vnull()),
+                                ("command", vstr("")),
+                                ("failing_cases", vstrs([])),
+                                ("assertion_ids", vstrs([])),
+                            ])
+                            results.push(rec.clone())
+                            failures.push(rec)
+                        },
+                    }
+                }
+            },
+        }
+    }
+    let rh = bones_first.io.digest(vlist(results.clone()))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("scope_hash", vstr(scope)),
+        ("tree_hash", vstr(jstr(st0.clone(), "tree_hash"))),
+        ("results", vlist(results.clone())),
+        ("failures", vlist(failures.clone())),
+        ("results_hash", vstr(rh)),
+        ("state", st0),
+    ])
+}
+
+pub fn judge_confirmed_by_fresh_review(state: std.json.Value, scope: str, cid: str, pv: u64, known_gap: str) -> bool {
+    // N6 pass for current scope that lists this known gap is accepted as fresh confirmation;
+    // a verifier verdict for the criterion also counts if it names the same belief.
+    let unreviewed_mode = jbool(state.clone(), "unreviewed")
+    match latest_n6_mode(state.clone(), scope.clone(), unreviewed_mode) {
+        .Some(n6) => {
+            if jstr(n6.clone(), "verdict") == "pass" {
+                let report = jget(n6.clone(), "report")
+                let gaps = jstrs(report.clone(), "known_gaps")
+                if gaps.contains(known_gap.clone()) {
+                    return true
+                }
+            }
+        },
+        .None => {},
+    }
+    match verifier_verdict_for_mode(state.clone(), scope, cid, pv, unreviewed_mode) {
+        .Some(v) => {
+            let kg = jstr(v.clone(), "known_gap")
+            return kg == known_gap
+        },
+        .None => false,
+    }
+}
+
+pub fn judge_confirmed_by_fresh_review_root(state: std.json.Value, root: str, scope: str, cid: str, pv: u64, known_gap: str) -> bool needs { std.sys.Fs } {
+    let unreviewed_mode = jbool(state.clone(), "unreviewed")
+    match latest_n6_mode_root(state.clone(), root.clone(), scope.clone(), unreviewed_mode) {
+        .Some(n6) => {
+            if jstr(n6.clone(), "verdict") == "pass" {
+                let report = jget(n6.clone(), "report")
+                let gaps = jstrs(report.clone(), "known_gaps")
+                if gaps.contains(known_gap.clone()) {
+                    return true
+                }
+            }
+        },
+        .None => {},
+    }
+    match verifier_verdict_for_mode_root(state.clone(), root.clone(), scope, cid, pv, unreviewed_mode) {
+        .Some(v) => {
+            let kg = jstr(v.clone(), "known_gap")
+            return kg == known_gap
+        },
+        .None => false,
+    }
+}
+
+pub fn match_failures_real(state: std.json.Value, failures: Vec<std.json.Value>, scope_hash: str) -> std.json.Value {
+    let matched: Vec<std.json.Value> = []
+    let matched_ex: Vec<std.json.Value> = []
+    let substantive: Vec<std.json.Value> = []
+    let mut_candidates: Vec<(std.json.Value, str)> = []
+    let rows = jget(state.clone(), "rows")
+    let rkeys = bones_first.contract.object_keys(rows.clone()) ?? []
+    for i in 0..rkeys.len() {
+        let r = jget(rows.clone(), rkeys[i].clone())
+        if jstr(r.clone(), "state") == "accepted_unproven" && !jget(r.clone(), "accepted_exception").is_null() {
+            let ex = jget(r.clone(), "accepted_exception")
+            let mut_ex = ex.clone()
+            if jstr(mut_ex.clone(), "basis_hash").is_empty() {
+                mut_ex = jset(mut_ex, "basis_hash", vstr(jstr(r.clone(), "basis_hash")))
+            }
+            let mut_basis = jstr(r.clone(), "basis_hash")
+            if mut_basis.is_empty() {
+                mut_basis = jstr(mut_ex.clone(), "basis_hash")
+            }
+            mut_candidates.push((mut_ex, mut_basis))
+        }
+    }
+    for ex in jarr(state.clone(), "accepted_exceptions") {
+        mut_candidates.push((ex.clone(), jstr(ex.clone(), "basis_hash")))
+    }
+    for f in failures {
+        let mut_hit = false
+        let mut_hit_ex: std.json.Value = .Null
+        for cand in mut_candidates.clone() {
+            let ex = cand.0
+            let basis = cand.1
+            if jstr(ex.clone(), "basis_hash") != basis || basis.is_empty() {
+                continue
+            }
+            if exception_matches(ex.clone(), f.clone(), basis.clone()) {
+                // code/scope and proof version are part of the full signature
+                if jstr(jget(ex.clone(), "failure_signature"), "code_hash") != scope_hash && jstr(ex.clone(), "kind") != "judge" {
+                    continue
+                }
+                if jstr(ex.clone(), "kind") == "judge" {
+                    let gap = jstr(jget(ex.clone(), "failure_signature"), "known_gap")
+                    if !judge_confirmed_by_fresh_review(state.clone(), scope_hash.clone(), jstr(f.clone(), "criterion_id"), jnum(f.clone(), "proof_version"), gap.clone()) {
+                        continue
+                    }
+                }
+                mut_hit = true
+                mut_hit_ex = ex.clone()
+                break
+            }
+        }
+        if mut_hit {
+            matched.push(f.clone())
+            matched_ex.push(mut_hit_ex)
+        } else {
+            substantive.push(f.clone())
+        }
+    }
+    vobj([
+        ("exceptions", vlist(matched_ex.clone())),
+        ("matched_failures", vlist(matched)),
+        ("substantive", vlist(substantive)),
+    ])
+}
+
+pub fn match_failures_real_root(state: std.json.Value, root: str, failures: Vec<std.json.Value>, scope_hash: str) -> std.json.Value needs { std.sys.Fs } {
+    let matched: Vec<std.json.Value> = []
+    let matched_ex: Vec<std.json.Value> = []
+    let substantive: Vec<std.json.Value> = []
+    let mut_candidates: Vec<(std.json.Value, str)> = []
+    let rows = jget(state.clone(), "rows")
+    let rkeys = bones_first.contract.object_keys(rows.clone()) ?? []
+    for i in 0..rkeys.len() {
+        let r = jget(rows.clone(), rkeys[i].clone())
+        if jstr(r.clone(), "state") == "accepted_unproven" && !jget(r.clone(), "accepted_exception").is_null() {
+            let ex = jget(r.clone(), "accepted_exception")
+            let mut_ex = ex.clone()
+            if jstr(mut_ex.clone(), "basis_hash").is_empty() {
+                mut_ex = jset(mut_ex, "basis_hash", vstr(jstr(r.clone(), "basis_hash")))
+            }
+            let mut_basis = jstr(r.clone(), "basis_hash")
+            if mut_basis.is_empty() {
+                mut_basis = jstr(mut_ex.clone(), "basis_hash")
+            }
+            mut_candidates.push((mut_ex, mut_basis))
+        }
+    }
+    for ex in jarr(state.clone(), "accepted_exceptions") {
+        mut_candidates.push((ex.clone(), jstr(ex.clone(), "basis_hash")))
+    }
+    for f in failures {
+        let mut_hit = false
+        let mut_hit_ex: std.json.Value = .Null
+        for cand in mut_candidates.clone() {
+            let ex = cand.0
+            let basis = cand.1
+            if jstr(ex.clone(), "basis_hash") != basis || basis.is_empty() {
+                continue
+            }
+            if exception_matches(ex.clone(), f.clone(), basis.clone()) {
+                if jstr(jget(ex.clone(), "failure_signature"), "code_hash") != scope_hash && jstr(ex.clone(), "kind") != "judge" {
+                    continue
+                }
+                if jstr(ex.clone(), "kind") == "judge" {
+                    let gap = jstr(jget(ex.clone(), "failure_signature"), "known_gap")
+                    if !judge_confirmed_by_fresh_review_root(state.clone(), root.clone(), scope_hash.clone(), jstr(f.clone(), "criterion_id"), jnum(f.clone(), "proof_version"), gap.clone()) {
+                        continue
+                    }
+                }
+                mut_hit = true
+                mut_hit_ex = ex.clone()
+                break
+            }
+        }
+        if mut_hit {
+            matched.push(f.clone())
+            matched_ex.push(mut_hit_ex)
+        } else {
+            substantive.push(f.clone())
+        }
+    }
+    vobj([
+        ("exceptions", vlist(matched_ex.clone())),
+        ("matched_failures", vlist(matched)),
+        ("substantive", vlist(substantive)),
+    ])
+}
+
+pub fn finish_run_real(state: std.json.Value, root: str, timeout_s: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let probs: Vec<str> = []
+    let fc = finish_check(st0.clone())
+    if !jbool(fc.clone(), "ok") {
+        for p in jstrs(fc.clone(), "problems") {
+            probs.push(p.clone())
+        }
+    }
+    let fin = real_final_results(st0.clone(), root.clone(), timeout_s)
+    let scope = jstr(fin.clone(), "scope_hash")
+    let mut_state = jget(fin.clone(), "state")
+    let failures = jarr(fin.clone(), "failures")
+    let m = match_failures_real_root(mut_state.clone(), root.clone(), failures.clone(), scope.clone())
+    for f in jarr(m.clone(), "substantive") {
+        probs.push("final test failure on ${jstr(f.clone(), "criterion_id")} (proof v${jnum(f.clone(), "proof_version")})")
+    }
+    if probs.len() > 0 {
+        return vobj([
+            ("ok", vb(false)),
+            ("problems", vstrs(probs)),
+            ("state", mut_state),
+            ("results", jget(fin.clone(), "results")),
+            ("results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+        ])
+    }
+    mut_state = jset_many(mut_state.clone(), [
+        ("finish_checked", vb(true)),
+        ("finish_scope_hash", vstr(scope.clone())),
+        ("final_results", vlist(jarr(fin.clone(), "results"))),
+        ("final_results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+    ])
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs([])),
+        ("state", mut_state),
+        ("results", jget(fin.clone(), "results")),
+        ("exceptions", jget(m.clone(), "matched_failures")),
+        ("results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+        ("scope_hash", vstr(scope)),
+    ])
+}
+
+pub fn gate_run_real(state: std.json.Value, root: str, timeout_s: u64, rerun: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let st0 = refresh_scope_tree(root.clone(), state.clone())
+    let scope = jstr(st0.clone(), "scope_hash")
+    let tree_hash = jstr(st0.clone(), "tree_hash")
+    let blockers: Vec<str> = []
+    let att = verify_state_attestation(root.clone(), st0.clone())
+    if !jbool(att.clone(), "ok") {
+        blockers.push("host state attestation missing/stale; run host attest in trusted terminal".clone())
+    }
+    if jbool(st0.clone(), "stopped") {
+        blockers.push("run stopped".clone())
+    }
+    if !jbool(st0.clone(), "contract_locked") {
+        blockers.push("contract not locked".clone())
+    }
+    let fstatus = jstr(jget(st0.clone(), "foundation"), "status")
+    if fstatus == "pending" || fstatus == "awaiting_user" || fstatus == "expired" {
+        blockers.push("foundation gate not resolved (${fstatus})".clone())
+    }
+    let pause = jget(st0.clone(), "pause")
+    if jbool(pause.clone(), "paused") {
+        blockers.push("run is paused".clone())
+    }
+    if jbool(jget(st0.clone(), "provider"), "unavailable") {
+        blockers.push("provider unavailable; provider health --healthy true and resume required".clone())
+    }
+    if jbool(pause.clone(), "active_unclosed") || active_leases(st0.clone()).len() > 0 {
+        blockers.push("agent registry not empty / active_unclosed: host close confirmation required".clone())
+    }
+    let fc = finish_check(st0.clone())
+    for p in jstrs(fc.clone(), "problems") {
+        blockers.push(p.clone())
+    }
+    let mut_state = st0.clone()
+    let unreviewed = jbool(mut_state.clone(), "unreviewed")
+    let mut_bound_scope_hash = "".clone()
+    let mut_accepted_scope_hash = "".clone()
+    // release coupling gate
+    let mut_coupling_status = "coupling_not_required".clone()
+    if coupling_required(mut_state.clone()) {
+        let rep = coupling_report_for_gate(mut_state.clone(), root.clone(), scope.clone(), unreviewed)
+        if rep.is_null() || !std.json.Value.is_object(rep.clone()) {
+            blockers.push("release coupling report required for current scope_hash".clone())
+            mut_coupling_status = "required_missing".clone()
+        } else {
+            let report = jget(rep.clone(), "report")
+            let own_scope = jstr(rep.clone(), "scope_hash")
+            let cp = check_coupling_report_real(root.clone(), report.clone(), own_scope.clone())
+            if cp.len() > 0 || jstr(rep.clone(), "report_hash") != bones_first.io.digest(report) {
+                blockers.push("release coupling report invalid/stale for current scope_hash".clone())
+                mut_coupling_status = "required_invalid".clone()
+            } else if unreviewed && !jbool(rep.clone(), "alone_review") {
+                blockers.push("release coupling report in unreviewed mode must come from an alone_review lease".clone())
+                mut_coupling_status = "required_invalid".clone()
+            } else if !unreviewed && jbool(rep.clone(), "alone_review") {
+                blockers.push("release coupling report uses alone_review lease outside unreviewed mode".clone())
+                mut_coupling_status = "required_invalid".clone()
+            } else {
+                let cgate_probs = alone_report_gate_problems(mut_state.clone(), rep.clone(), tree_hash.clone(), "coupling".clone(), unreviewed, root.clone())
+                if cgate_probs.len() > 0 {
+                    for p in cgate_probs {
+                        blockers.push(p.clone())
+                    }
+                    mut_coupling_status = "required_invalid".clone()
+                } else {
+                    mut_coupling_status = "required_valid".clone()
+                    if own_scope != scope {
+                        if mut_bound_scope_hash.is_empty() {
+                            mut_bound_scope_hash = own_scope.clone()
+                        }
+                        mut_accepted_scope_hash = scope.clone()
+                    }
+                }
+            }
+        }
+    } else {
+        mut_state = jset(mut_state, "coupling_not_required", vobj([("scope_hash", vstr(scope.clone())), ("tree_hash", vstr(tree_hash.clone()))]))
+    }
+    // post-foundation invalidation closure
+    let pf = jget(mut_state.clone(), "post_foundation")
+    if !pf.is_null() && std.json.Value.is_object(pf.clone()) {
+        if !jbool(pf.clone(), "coupling_done") {
+            blockers.push("post-foundation fresh coupling report not completed".clone())
+        }
+        if !jbool(pf.clone(), "impact_done") {
+            blockers.push("post-foundation impact critics / invalidation not completed".clone())
+        }
+    }
+    // N5 checkpoint required whenever a coupling alarm is active
+    let mut_n5_status = "not_required".clone()
+    let alarm_active = jbool(mut_state.clone(), "alarm_required") || jbool(mut_state.clone(), "coupling_alarm") || jbool(jget(mut_state.clone(), "coupling_alarm_record"), "active")
+    if alarm_active {
+        if valid_n5_for_scope(mut_state.clone(), scope.clone()) {
+            mut_n5_status = "valid".clone()
+        } else {
+            mut_n5_status = "missing".clone()
+            blockers.push("active coupling alarm requires a valid N5 checkpoint for current scope_hash".clone())
+        }
+    }
+    // read_fully/claims coverage gate: if contract requires read_fully files (or claims/coverage exist), full coverage and real sources are validated
+    let mut_read_fully_status = "not_required".clone()
+    let contract_rf = jget(mut_state.clone(), "contract")
+    let has_read_fully = jarr(contract_rf.clone(), "read_fully").len() > 0
+    let has_claims_cov = jarr(mut_state.clone(), "claims").len() > 0 || jarr(mut_state.clone(), "coverage").len() > 0
+    if has_read_fully || has_claims_cov {
+        let cov = cover_validate(mut_state.clone(), vnull(), false, root.clone())
+        if !jbool(cov.clone(), "ok") {
+            mut_read_fully_status = "invalid".clone()
+            let cprobs = jstrs(cov.clone(), "problems")
+            if cprobs.len() == 0 {
+                blockers.push("read_fully/claims coverage validation failed".clone())
+            }
+            for p in cprobs {
+                blockers.push("read_fully/claims: ${p}".clone())
+            }
+        } else {
+            mut_read_fully_status = "valid".clone()
+        }
+    }
+    // N6 is always required for the current scope; in unreviewed mode it must come from an alone_review reviewer.
+    let mut_n6_status = "missing".clone()
+    // every verifier report matching current scope (exact or alone snapshot rebind) in current mode must point at current tree_hash / read-only alone lease
+    for vr in jarr(mut_state.clone(), "verifier_reports") {
+        if report_scope_matches_gate(mut_state.clone(), root.clone(), scope.clone(), vr.clone(), unreviewed) {
+            let vprobs = alone_report_gate_problems(mut_state.clone(), vr.clone(), tree_hash.clone(), "verifier".clone(), unreviewed, root.clone())
+            if vprobs.len() == 0 && jstr(vr.clone(), "scope_hash") != scope {
+                if mut_bound_scope_hash.is_empty() {
+                    mut_bound_scope_hash = jstr(vr.clone(), "scope_hash")
+                }
+                mut_accepted_scope_hash = scope.clone()
+            }
+            for p in vprobs {
+                blockers.push(p.clone())
+            }
+        }
+    }
+    match latest_n6_mode_root(mut_state.clone(), root.clone(), scope.clone(), unreviewed) {
+        .Some(n6) => {
+            let report = jget(n6.clone(), "report")
+            let rep_flag = jbool(report.clone(), "unreviewed") || jbool(report.clone(), "alone")
+            if rep_flag != unreviewed {
+                blockers.push("N6 report unreviewed/alone flag does not match state mode".clone())
+                mut_n6_status = "invalid_mode".clone()
+            } else if jstr(n6.clone(), "verdict") != "pass" {
+                blockers.push("N6 final review is negative; concrete findings must open work".clone())
+                mut_n6_status = "fail".clone()
+            } else {
+                let ngate_probs = alone_report_gate_problems(mut_state.clone(), n6.clone(), tree_hash.clone(), "N6".clone(), unreviewed, root.clone())
+                if ngate_probs.len() > 0 {
+                    for p in ngate_probs {
+                        blockers.push(p.clone())
+                    }
+                    mut_n6_status = "invalid_mode".clone()
+                } else {
+                    mut_n6_status = "pass".clone()
+                    if jstr(n6.clone(), "scope_hash") != scope {
+                        if mut_bound_scope_hash.is_empty() {
+                            mut_bound_scope_hash = jstr(n6.clone(), "scope_hash")
+                        }
+                        mut_accepted_scope_hash = scope.clone()
+                    }
+                }
+            }
+        },
+        .None => {
+            if unreviewed {
+                blockers.push("N6 final review by an alone_review reviewer for current scope_hash is required even in unreviewed mode".clone())
+            } else {
+                blockers.push("N6 final review report for current scope_hash is required".clone())
+            }
+            mut_n6_status = "missing".clone()
+        },
+    }
+    // execute final tests on the real tree
+    let fin = real_final_results(mut_state.clone(), root.clone(), timeout_s)
+    mut_state = jget(fin.clone(), "state")
+    let failures = jarr(fin.clone(), "failures")
+    let matched = match_failures_real_root(mut_state.clone(), root.clone(), failures.clone(), scope.clone())
+    for f in jarr(matched.clone(), "substantive") {
+        blockers.push("substantive final test failure on ${jstr(f.clone(), "criterion_id")} (proof v${jnum(f.clone(), "proof_version")})".clone())
+    }
+    let mut_exceptions: Vec<std.json.Value> = []
+    let rows = jget(mut_state.clone(), "rows")
+    let rkeys = bones_first.contract.object_keys(rows.clone()) ?? []
+    for i in 0..rkeys.len() {
+        let r = jget(rows.clone(), rkeys[i].clone())
+        if jstr(r.clone(), "state") == "accepted_unproven" {
+            let ex = jget(r.clone(), "accepted_exception")
+            if validate_exception(ex.clone()).len() == 0 {
+                mut_exceptions.push(ex.clone())
+            }
+        }
+    }
+    for ex in jarr(matched.clone(), "exceptions") {
+        mut_exceptions.push(ex.clone())
+    }
+    let has_exceptions = mut_exceptions.len() > 0
+    let mut_status = "finished".clone()
+    let mut_exit: u64 = 0
+    let mut_pass = true
+    if blockers.len() > 0 {
+        mut_status = "gate_failed".clone()
+        mut_exit = 1
+        mut_pass = false
+    } else if unreviewed {
+        if has_exceptions {
+            mut_status = "finished_unreviewed_with_user_exceptions".clone()
+            mut_exit = 4
+        } else {
+            mut_status = "finished_unreviewed".clone()
+            mut_exit = 3
+        }
+        mut_pass = false
+    } else if has_exceptions {
+        mut_status = "finished_with_user_exceptions".clone()
+        mut_exit = 2
+        mut_pass = false
+    }
+    // rerun guard: tree must be unchanged and results deterministic
+    let stored = jget(mut_state.clone(), "last_gate_snapshot")
+    if rerun {
+        if stored.is_null() || !std.json.Value.is_object(stored.clone()) {
+            blockers.push("gate --rerun requires a previous gate snapshot".clone())
+            mut_status = "gate_failed".clone()
+            mut_exit = 1
+            mut_pass = false
+        } else if jstr(stored.clone(), "scope_hash") != scope || jstr(stored.clone(), "tree_hash") != tree_hash {
+            blockers.push("gate --rerun rejected: tree/scope_hash changed since last gate".clone())
+            mut_status = "gate_failed".clone()
+            mut_exit = 1
+            mut_pass = false
+        } else if jstr(stored.clone(), "results_hash") != jstr(fin.clone(), "results_hash") {
+            blockers.push("gate --rerun results differ on unchanged tree (nondeterministic/infra); gate formal counter event".clone())
+            mut_status = "gate_failed".clone()
+            mut_exit = 1
+            mut_pass = false
+            let ge = gate_formal_event(mut_state.clone(), "gate_infra_failure")
+            if jbool(ge.clone(), "ok") {
+                mut_state = jget(ge.clone(), "state")
+            }
+        }
+    }
+    let basis = if unreviewed { unreviewed_basis_hash(mut_state.clone(), mut_status.clone()) } else { "".clone() }
+    let mut_acc = jget(mut_state.clone(), "unreviewed_acceptance")
+    let mut_acc_status = "pending".clone()
+    let mut_acc_quote = jstr(mut_acc.clone(), "quote")
+    let mut_acc_basis = jstr(mut_acc.clone(), "accepted_basis_hash")
+    if unreviewed && blockers.len() == 0 {
+        let old_status = jstr(mut_acc.clone(), "status")
+        if (old_status == "accepted" || old_status == "rejected") && mut_acc_basis == basis {
+            mut_acc_status = old_status
+        } else {
+            if old_status == "accepted" || old_status == "rejected" {
+                let hist = jarr(mut_state.clone(), "unreviewed_acceptance_history")
+                hist.push(vobj([
+                    ("status", vstr("stale")),
+                    ("previous", vstr(old_status.clone())),
+                    ("basis_hash", vstr(mut_acc_basis.clone())),
+                    ("stale_basis_hash", vstr(basis.clone())),
+                    ("quote", vstr(mut_acc_quote.clone())),
+                ]))
+                mut_state = jset(mut_state, "unreviewed_acceptance_history", vlist(move hist))
+            }
+            mut_acc_status = "pending".clone()
+            mut_acc_quote = "".clone()
+        }
+    } else if !unreviewed {
+        mut_acc_status = jstr(mut_acc.clone(), "status")
+    }
+    let nacc = jset_many(mut_acc.clone(), [
+        ("status", vstr(mut_acc_status.clone())),
+        ("basis_hash", vstr(basis.clone())),
+        ("accepted_basis_hash", vstr(if mut_acc_status == "pending" { "".clone() } else { basis.clone() })),
+        ("quote", vstr(mut_acc_quote.clone())),
+    ])
+    mut_state = jset(mut_state, "unreviewed_acceptance", nacc)
+    let report_deliverable = if blockers.len() == 0 && (unreviewed == false || mut_acc_status == "accepted") {
+        if unreviewed { true } else { true }
+    } else {
+        false
+    }
+    let rep = vobj([
+        ("status", vstr(mut_status.clone())),
+        ("exit", vu(mut_exit)),
+        ("pass", vb(mut_pass)),
+        ("scope_hash", vstr(scope.clone())),
+        ("tree_hash", vstr(tree_hash.clone())),
+        ("results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+        ("coupling_status", vstr(mut_coupling_status.clone())),
+        ("n6_status", vstr(mut_n6_status.clone())),
+        ("n5_status", vstr(mut_n5_status.clone())),
+        ("read_fully_status", vstr(mut_read_fully_status.clone())),
+        ("blockers", vstrs(blockers.clone())),
+        ("exceptions", vlist(mut_exceptions.clone())),
+        ("final_failures", vlist(jarr(matched.clone(), "matched_failures"))),
+        ("unreviewed", vb(unreviewed)),
+        ("unreviewed_acceptance", vstr(mut_acc_status.clone())),
+        ("unreviewed_basis_hash", vstr(basis.clone())),
+        ("bound_scope_hash", vstr(mut_bound_scope_hash.clone())),
+        ("accepted_scope_hash", vstr(mut_accepted_scope_hash.clone())),
+        ("report_deliverable", vb(report_deliverable)),
+        ("rerun", vb(rerun)),
+    ])
+    mut_state = jset(mut_state, "gate", rep.clone())
+    mut_state = jset(mut_state, "final_results", vlist(jarr(fin.clone(), "results")))
+    mut_state = jset(mut_state, "last_gate_snapshot", vobj([
+        ("scope_hash", vstr(scope.clone())),
+        ("tree_hash", vstr(tree_hash.clone())),
+        ("results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+        ("status", vstr(mut_status.clone())),
+        ("exit", vu(mut_exit)),
+        ("pass", vb(mut_pass)),
+        ("unreviewed_acceptance", vstr(mut_acc_status.clone())),
+        ("unreviewed_basis_hash", vstr(basis.clone())),
+    ]))
+    vobj([
+        ("ok", vb(true)),
+        ("problems", vstrs(blockers.clone())),
+        ("state", mut_state),
+        ("status", vstr(mut_status.clone())),
+        ("exit", vu(mut_exit)),
+        ("pass", vb(mut_pass)),
+        ("exceptions", vlist(mut_exceptions)),
+        ("final_failures", vlist(jarr(matched.clone(), "matched_failures"))),
+        ("unreviewed_acceptance", vstr(mut_acc_status)),
+        ("unreviewed_basis_hash", vstr(basis)),
+        ("bound_scope_hash", vstr(mut_bound_scope_hash)),
+        ("accepted_scope_hash", vstr(mut_accepted_scope_hash)),
+        ("report_deliverable", vb(report_deliverable)),
+        ("scope_hash", vstr(scope.clone())),
+        ("tree_hash", vstr(tree_hash)),
+        ("results_hash", vstr(jstr(fin.clone(), "results_hash"))),
+        ("coupling_status", vstr(mut_coupling_status)),
+        ("n6_status", vstr(mut_n6_status)),
+        ("n5_status", vstr(mut_n5_status)),
+        ("read_fully_status", vstr(mut_read_fully_status)),
+        ("rerun", vb(rerun)),
+    ])
+}

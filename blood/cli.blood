@@ -1,4 +1,4 @@
-namespace bones_first.cli
+﻿namespace bones_first.cli
 
 pub const VERSION: str = "2.2.1"
 
@@ -1922,7 +1922,6 @@ priv fn actions_for(cmd: Command) -> Vec<Action> {
             a.push(opt_one("request", "--request"))
             a.push(opt_one("request_file", "--request-file"))
             a.push(opt_choice("kind", "--kind", ["general", "code", "research"], false))
-            a.push(opt_choice("size", "--size", ["small", "standard"], false))
             a.push(opt_one("worker", "--worker"))
         }
         .Status => {}
@@ -2321,7 +2320,7 @@ priv fn root_help() -> str {
 
 priv fn command_help(c: Command) -> str {
     match c {
-        .Init => "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {small,standard}] [--worker WORKER]\n\noptions:\n  -h, --help            show this help message and exit\n  --goal GOAL           one sentence; can also be written into the contract\n                        later\n  --request REQUEST     the user's own words, complete and unchanged\n  --request-file REQUEST_FILE\n                        the same from a text file\n  --kind {general,code,research}\n  --size {small,standard}\n  --worker WORKER       name of whoever does the work\n",
+        .Init => "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--worker WORKER]\n\noptions:\n  -h, --help            show this help message and exit\n  --goal GOAL           one sentence; can also be written into the contract\n                        later\n  --request REQUEST     the user's own words, complete and unchanged\n  --request-file REQUEST_FILE\n                        the same from a text file\n  --kind {general,code,research}\n  --worker WORKER       name of whoever does the work\n",
         .Status => "usage: bones status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
         .Brief => "usage: bones brief [-h] [--layer LAYER] [--only ONLY]\n                      {critic,worker,verifier,diagnose,task} [id]\n\npositional arguments:\n  {critic,worker,verifier,diagnose,task}\n  id                    the task, for the role task\n\noptions:\n  -h, --help            show this help message and exit\n  --layer LAYER\n  --only ONLY           verifier: only these criteria, e.g. L3.1,L3.2\n",
         .Roles => "usage: bones roles [-h] [--set ROLE [NAME [COMMAND] ...]]\n                      [--context TOKENS] [--skip [TOPIC ...]] [--quote QUOTE]\n                      [--test] [--timeout TIMEOUT]\n\noptions:\n  -h, --help            show this help message and exit\n  --set ROLE [NAME [COMMAND] ...]\n  --context TOKENS      the most one agent may have to hold; the user decides\n  --skip [TOPIC ...]    topics every new task leaves out unless the user asks;\n                        none: clear the list\n  --quote QUOTE         context: the user's own words\n  --test                send one short message to every command\n  --timeout TIMEOUT\n",

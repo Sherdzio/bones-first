@@ -9,7 +9,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 ## How
 
-`bones plan` writes the first draft: per result a card (`result` says which; the worker sees that request as `your_part`, and all of the user's words) and its **second look** (`S1`, `second_look_of`, `needs` and `replaces` T1, same `result`, `writes`, `shares`, `check`); a file that several results name goes into `shares`. `check` is `whole_check`; name a narrower one where the whole takes long. Join or split cards together with their second looks. Cards with `result` need no `gives` or `assumes`, and none of them goes without a second look.
+`bones plan` writes the first draft: a card per result, from 9 results on up to 4 on one card, those with common files together (`result` says which; the worker sees that request as `your_part`, and all of the user's words) and its **second look** (`S1`, `second_look_of`, `needs` and `replaces` T1, same `result`, `writes`, `shares`, `check`); a file that several results name goes into `shares`. `check` is `whole_check`; name a narrower one where the whole takes long. Join or split cards together with their second looks. Cards with `result` need no `gives` or `assumes`, and none of them goes without a second look.
 
 A second look is a fresh agent that assumes the work misses something, tries it and repairs; it may hand in unchanged. When the verifier fails a request criterion, the program opens the last card of that result again with what was seen: three failed attempts per card, then it is given up.
 

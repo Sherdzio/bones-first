@@ -442,7 +442,35 @@ test "standard without a frame leaves out L1 and allows cards in the first layer
     }
 }
 
-test "a list of thirty results gives thirty cards, thirty request criteria" {
+test "results are put on one card by the files they have in common" {
+    assert bones_first.measure.on_a_card(4) == 1
+    assert bones_first.measure.on_a_card(8) == 1
+    assert bones_first.measure.on_a_card(9) == 2
+    assert bones_first.measure.on_a_card(24) == 3
+    assert bones_first.measure.on_a_card(200) == 4
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-cards")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "code")?
+        let ten: Vec<std.json.Value> = []
+        for i in 1..11 {
+            ten.push(entry("R${i}", "repair the fault number ${i} of the list", ["src/f${i % 5}.sh", "src/g${i}.sh"]))
+        }
+        fill(root, ten, "sh check.sh all")?
+        assert bones_first.measure.cmd_plan(root.clone()).error is .None
+        let c = contract(root)?
+        let cards = l_of(l_of(c.clone(), "layers")[1].clone(), "tasks")
+        assert cards.len() == 10
+        let on = l_of(cards[0].clone(), "result")
+        assert on.len() == 2
+        assert on[1].as_str() is .Some("R6")
+        assert l_of(cards[0].clone(), "writes").len() == 3
+        assert l_of(cards[0].clone(), "shares").is_empty()
+    }
+}
+
+test "a list of thirty results gives eight cards of up to four, thirty request criteria" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-thirty")?
         defer std.test.TempDir.close_quiet(move t)
@@ -457,7 +485,7 @@ test "a list of thirty results gives thirty cards, thirty request criteria" {
         assert res.lines[0] == "Measured: 30 results, 31 files, about 2000 tokens to read -> split"
         let c = contract(root)?
         let layers = l_of(c.clone(), "layers")
-        assert l_of(layers[1].clone(), "tasks").len() == 60
+        assert l_of(layers[1].clone(), "tasks").len() == 16
         let last = l_of(layers[2].clone(), "criteria")
         assert last.len() == 30 && s_of(last[29].clone(), "id") == "L3.30"
         assert bones_first.contract.contract_problems(filled(c), REQUEST).is_empty()

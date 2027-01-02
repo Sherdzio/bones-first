@@ -732,3 +732,29 @@ test "a task may extend the line another task has just extended" {
         assert read_text_at(root.clone(), "parts/core.py")? == "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
     }
 }
+
+test "the brief names the files a sync brought during a failed hand-in" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-brought")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(1), false)
+        setup_project(root.clone(), [c1, c2], .Some("first = 0\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "first = 1\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "first = 0\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let refused: bool = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => false,
+            .Err(_) => true,
+        }
+        assert refused
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "first = 1\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+        let brief = bones_first.brief.task_brief(root.clone(), .Some("T2".clone()))?
+        assert brief.contains("others_changed_these_files_since_you_started")
+    }
+}

@@ -147,7 +147,7 @@ test "replay golden A lifecycle verdicts tasks" {
                 .None => assert false,
             }
             match t.weak {
-                .Some(v) => assert bones_first.contract.as_bool(v) == .Some(true),
+                .Some(v) => assert bones_first.contract.truthy(v),
                 .None => assert false,
             }
             match t.alone {
@@ -386,9 +386,6 @@ test "contract helper wrappers" {
     assert rep.contains_str("A")
     let rep2 = replaced([parse_value("{\"id\": \"T\", \"replaces\": [\"A\", \"B\"]}")?])
     assert rep2.contains_str("A") && rep2.contains_str("B")
-    assert plain(".//a\\b/c") == "/a/b/c"
-    assert plain("././x") == "x"
-    assert plain("a\\b\\") == "a/b/"
     let st = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"make it safe"}},{"n":2,"type":"critic","data":{"contract":"h1","by":"critic","open":1,"findings":[{"claim":"minor thing","severity":"minor","status":"rejected","reason":"no"},{"claim":"open thing","severity":"major","status":"open"}]}},{"n":3,"type":"lock","data":{"contract":"h1","order":["L1","L2"],"defs":{"L1":"d1","L2":"d2"},"prepared":{},"tasks":{"T1":"c1"},"where":{"T1":"L1"}}},{"n":4,"type":"task_start","data":{"task":"T1","layer":"L1","base":"b1"}},{"n":5,"type":"task_fail","data":{"task":"T1","layer":"L1","problems":["bad","worse"]}},{"n":6,"type":"task_allow","data":{"task":"T1","files":["z.txt","a.txt","z.txt"]}},{"n":7,"type":"task_sync","data":{"task":"T1","base":"b2","conflicts":{"x":"hx"},"brought":{"y":"hy"}}},{"n":8,"type":"task_handover","data":{"task":"T1","note":"hand1"}},{"n":9,"type":"task_taken","data":{"task":"T1"}},{"n":10,"type":"task_done","data":{"task":"T1","layer":"L1","files":["b.txt","a.txt"],"took":1.234,"weak":true,"open":["todo"],"alone":"me","kept":"kept text","replaces":["OLD"],"shared":["a.txt"],"hashes":{"a.txt":"h"}}},{"n":11,"type":"check","data":{"layer":"L1","ok":true,"counts":true,"results":[{"ok":true}],"guards":[]}},{"n":12,"type":"close","data":{"layer":"L1"}},{"n":13,"type":"reopen","data":{"layer":"L1","why":"broke","counts":true,"stale":false}},{"n":14,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":15,"type":"check","data":{"layer":"L1","ok":false,"counts":true,"results":[{"ok":false}],"guards":[]}},{"n":16,"type":"diagnose","data":{"layer":"L1","layer_at_fault":"L2","cause":"root cause","repair_plan":{"files":["a"]}}},{"n":17,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":false,"observed":"bad"},{"criterion":"L1.3","pass":false,"observed":"doubt bad","doubt":true},{"criterion":"L1.4","pass":true,"observed":"doubt ok","doubt":true,"overrules":"old"},{"criterion":"L1.5","pass":true,"observed":"over","overrules":"old2"}]}},{"n":18,"type":"verdict","data":{"layer":"L1","by":"verifier","verdicts":[{"criterion":"L1.1","pass":true,"observed":"ok"},{"criterion":"L1.2","pass":true,"observed":"fixed"}]}},{"n":19,"type":"decide","data":{"choice":"accept","quote":"good enough","layer":"L1","unreviewed":false}},{"n":20,"type":"decide","data":{"choice":"stop","quote":"stop now","layer":null,"unreviewed":false}}]"#)?)
     let t = parse_value("{\"id\": \"T1\", \"writes\": [\"w1\"], \"shares\": [\"s1\"]}")?
     let none_state: Option<State> = .None
@@ -463,12 +460,12 @@ test "stuck golden messages" {
     }
 }
 
-test "via golden roles config and alone" {
+test "via_for golden roles config and alone" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("BONES_ROLES", "/no-roles.json")
-        assert via("critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
-        assert via("verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
-        assert via("diagnose") == "bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE"
+        assert via_for(State {}, "critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
+        assert via_for(State {}, "verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
+        assert via_for(State {}, "diagnose") == "bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE"
 
         let s = State {}
         s.alone = .Some("no fresh context")
@@ -479,13 +476,13 @@ test "via golden roles config and alone" {
         let roles = parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"verifier\": {\"name\": \"Checker\"}}")?
         bones_first.io.write_json("/roles.json", roles)?
         std.sys.Env.Test.set("BONES_ROLES", "/roles.json")
-        assert via("critic") == "bones ask critic"
-        assert via("verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
-        assert via("diagnose") == "bones ask diagnose --say \"your own view of the cause\""
+        assert via_for(State {}, "critic") == "bones ask critic"
+        assert via_for(State {}, "verifier") == "bones brief verifier -> give it to a fresh context -> bones verdict FILE"
+        assert via_for(State {}, "diagnose") == "bones ask diagnose --say \"your own view of the cause\""
         bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"Reviewer\", \"command\": \"review-cmd\"}, \"diagnose\": {\"name\": \"Doc\", \"command\": \"doc-cmd\"}}")?)?
-        assert via("diagnose") == "bones ask diagnose --say \"your own view of the cause\""
+        assert via_for(State {}, "diagnose") == "bones ask diagnose --say \"your own view of the cause\""
         bones_first.io.write_json("/roles.json", parse_value("{\"critic\": {\"name\": \"X\"}}")?)?
-        assert via("critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
+        assert via_for(State {}, "critic") == "bones brief critic -> give it to a fresh reviewer -> bones critic FILE"
     }
 }
 

@@ -501,7 +501,7 @@ test "golden task id duplicate case same layer" {
 }
 
 test "golden task unknown fields sorted" {
-    assert_problems("{\"sharpened\":{\"understood\":\"The user keeps notes in a text file and wants to add, list and count them from the shell with one shared format.\",\"professional\":[\"keep one shared format so the commands cannot drift apart\",\"say what happens with an empty notes list\"],\"raw_material\":[\"format.md\"],\"outside_check\":\"a second reader sees a line added by one command in the output of another\",\"proposals\":[\"search in notes\"]},\"goal\":\"add, list and count work on the same notes file and agree with each other\",\"kind\":\"general\",\"size\":\"standard\",\"rules\":[],\"in_scope\":[\"format.md\",\"check.py\",\"src/**\"],\"out_of_scope\":[\"a graphical interface\"],\"prepared\":[\"format.md\",\"check.py\"],\"ignore\":[],\"read_fully\":[],\"skip_topics\":[],\"why_no_split\":\"L1 only: the format is one decision\",\"questions\":[{\"q\":\"Which language?\",\"status\":\"assumed\",\"answer\":\"Python, it is already there\",\"blocking\":false}],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[],\"criteria\":[{\"id\":\"L1.1\",\"text\":\"format.md settles field order, separator and the empty case\",\"judge\":\"Does format.md name the field order, the separator and what an empty file means?\",\"watch\":[\"format.md\"]}]},{\"id\":\"L2\",\"scale\":3,\"name\":\"Parts\",\"touch\":[\"src/**\"],\"tasks\":[{\"id\":\"T1\",\"goal\":\"add.py appends one note to the notes file\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/add.py\"],\"gives\":\"python src/add.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py add\",\"zeta\":1,\"alpha\":true,\"mood\":\"x\"},{\"id\":\"T2\",\"goal\":\"list.py prints all notes in the file\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/list.py\"],\"gives\":\"python src/list.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py list\"},{\"id\":\"T3\",\"goal\":\"count.py prints the number of notes\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/count.py\"],\"gives\":\"python src/count.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py count\"}],\"criteria\":[{\"id\":\"L2.1\",\"text\":\"what add writes is what list prints and count counts\",\"check\":\"python check.py together\"},{\"id\":\"L2.2\",\"text\":\"all three explain a wrong call in the same way\",\"judge\":\"Call each command without arguments. Do all three name their arguments and end with an error?\",\"watch\":[\"src/**\"]}]}]}", "[\"T1: unknown field alpha, mood, zeta (known: assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, shares, timeout, uses, why_waits, writes)\"]")
+    assert_problems("{\"sharpened\":{\"understood\":\"The user keeps notes in a text file and wants to add, list and count them from the shell with one shared format.\",\"professional\":[\"keep one shared format so the commands cannot drift apart\",\"say what happens with an empty notes list\"],\"raw_material\":[\"format.md\"],\"outside_check\":\"a second reader sees a line added by one command in the output of another\",\"proposals\":[\"search in notes\"]},\"goal\":\"add, list and count work on the same notes file and agree with each other\",\"kind\":\"general\",\"size\":\"standard\",\"rules\":[],\"in_scope\":[\"format.md\",\"check.py\",\"src/**\"],\"out_of_scope\":[\"a graphical interface\"],\"prepared\":[\"format.md\",\"check.py\"],\"ignore\":[],\"read_fully\":[],\"skip_topics\":[],\"why_no_split\":\"L1 only: the format is one decision\",\"questions\":[{\"q\":\"Which language?\",\"status\":\"assumed\",\"answer\":\"Python, it is already there\",\"blocking\":false}],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[],\"criteria\":[{\"id\":\"L1.1\",\"text\":\"format.md settles field order, separator and the empty case\",\"judge\":\"Does format.md name the field order, the separator and what an empty file means?\",\"watch\":[\"format.md\"]}]},{\"id\":\"L2\",\"scale\":3,\"name\":\"Parts\",\"touch\":[\"src/**\"],\"tasks\":[{\"id\":\"T1\",\"goal\":\"add.py appends one note to the notes file\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/add.py\"],\"gives\":\"python src/add.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py add\",\"zeta\":1,\"alpha\":true,\"mood\":\"x\"},{\"id\":\"T2\",\"goal\":\"list.py prints all notes in the file\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/list.py\"],\"gives\":\"python src/list.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py list\"},{\"id\":\"T3\",\"goal\":\"count.py prints the number of notes\",\"needs\":[],\"reads\":[\"format.md\"],\"writes\":[\"src/count.py\"],\"gives\":\"python src/count.py runs and prints one line for the note\",\"assumes\":[\"the file may not exist\"],\"uses\":[],\"shares\":[],\"replaces\":[],\"check\":\"python check.py count\"}],\"criteria\":[{\"id\":\"L2.1\",\"text\":\"what add writes is what list prints and count counts\",\"check\":\"python check.py together\"},{\"id\":\"L2.2\",\"text\":\"all three explain a wrong call in the same way\",\"judge\":\"Call each command without arguments. Do all three name their arguments and end with an error?\",\"watch\":[\"src/**\"]}]}]}", "[\"T1: unknown field alpha, mood, zeta (known: assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, second_look_of, shares, timeout, uses, why_waits, writes)\"]")
 }
 
 test "golden task goal short" {
@@ -1115,13 +1115,6 @@ priv fn opt_i64_eq(v: Option<i64>, want: i64) -> bool {
     }
 }
 
-priv fn opt_bool_eq(v: Option<bool>, want: bool) -> bool {
-    match v {
-        .Some(b) => b == want,
-        .None => false,
-    }
-}
-
 priv fn assert_never(cmd: str, want: bool) {
     assert never_fails(cmd) == want
 }
@@ -1134,7 +1127,6 @@ test "json field and value helpers" {
     assert !has_field(parse_value("{}"), "a")
     assert same_list(object_keys(v) ?? [], ["a", "b", "a", "flag", "none", "list", "obj"])
     assert opt_str_eq(as_str(field(v, "b") ?? std.json.Value.Null), "x")
-    assert opt_bool_eq(as_bool(field(v, "flag") ?? std.json.Value.Null), true)
     assert is_null(field(v, "none") ?? std.json.Value.Null)
     assert !is_null(v)
     assert field(v, "none") is .Some(nv) && is_null(nv)
@@ -1208,7 +1200,7 @@ test "layers_of tasks_of and replaced helpers" {
     assert replaced([]).len() == 0
 }
 
-test "writes_of and touch_of include shares and state allowed" {
+test "writes_of includes shares and state allowed" {
     let task = parse_value(r#"{"id":"T1","writes":["w"],"shares":["s"]}"#)
     let state = parse_value(r#"{"tasks":{"T1":{"allowed":["m1","m2"]},"T2":{"allowed":["x"]}}}"#)
     let none = parse_value("null")
@@ -1216,10 +1208,6 @@ test "writes_of and touch_of include shares and state allowed" {
     assert same_list(writes_of(task, state), ["w", "s", "m1", "m2"])
     assert same_list(writes_of(task, parse_value("{}")), ["w", "s"])
     assert same_list(writes_of(task, parse_value(r#"{"tasks":{"T2":{"allowed":["x"]}}}"#)), ["w", "s"])
-    let layer = parse_value(r#"{"id":"L2","touch":["t"],"tasks":[{"id":"T1","writes":["w"],"shares":["s"]},{"id":"T2","writes":["w2"]}]}"#)
-    assert same_list(touch_of(layer, state), ["t", "w", "s", "m1", "m2", "w2", "x"])
-    assert same_list(touch_of(layer, none), ["t", "w", "s", "w2"])
-    assert same_list(touch_of(parse_value("{}"), none), [])
 }
 
 test "text str_list and distinct helpers" {
@@ -1381,10 +1369,10 @@ test "repr and python text helpers" {
     assert repr_value(parse_value("\"hi\"")) == "'hi'"
     assert repr_value(parse_value("[1, \"a\", true, null]")) == "[1, 'a', True, None]"
     assert repr_value(parse_value("{\"a\":1,\"b\":\"x\"}")) == "{'a': 1, 'b': 'x'}"
-    assert py_str(parse_value("\"hi\"")) == "hi"
-    assert py_str(parse_value("null")) == "None"
+    assert shown_value(parse_value("\"hi\"")) == "hi"
+    assert shown_value(parse_value("null")) == "None"
     assert repr_opt(.None) == "None"
-    assert py_str_opt(.None) == "None"
+    assert shown_opt_value(.None) == "None"
     assert opt_str_eq(as_str(parse_value("\"hi\"")), "hi")
 }
 

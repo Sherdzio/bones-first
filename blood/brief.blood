@@ -18,7 +18,7 @@ You did not write this plan and you will not carry it out. Find what would make 
 8. If a layer has `tasks`, attack the cut:
    - **Hidden links.** Take pairs that run at the same time. Compare `assumes`, `gives` and `reads`: units, formats, names, empty cases, order. Two cards that assume different things are `blocking`.
    - **Missing link.** Would one of them have to guess what another one decides? Then that decision belongs in an earlier layer.
-   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`.
+   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`. A second look (`second_look_of`) waits for its card by design.
    - **Independent items lumped together.** Does one card hold several requests that have nothing to do with each other? More cards at the same time are better, as long as each is worth a handover.
    - **Shared files.** For each entry in `change_the_same_file_at_the_same_time`: do they really change different places, and could both be right alone and wrong together?
    - **Bad size.** Too large for one agent (whole folders in `writes` are a sign, also with `own_lead`), or so small that handing it over costs more than doing it?
@@ -149,9 +149,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
 - Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
-- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
-- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
-- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+BUILD- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
 - `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Talk only when it matters to others. Be exact: what was, what is now, what you need.
@@ -178,6 +176,17 @@ It runs your check, merges your work and tests it together with the others. If i
 If your context is getting full (about 60%): `BONES task handover TASK --note "what is done, what is missing, what I learned"`, then end.
 
 End with at most five lines: what exists now, what you assumed, what you are not sure about, what you noticed outside your task.
+"""
+
+priv const PROMISE_ORDER: str = """
+- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
+"""
+priv const BUILD_ORDER: str = """
+- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
+"""
+priv const SECOND_LOOK_ORDER: str = """
+- Another agent has done this; you did not. Assume its work misses something and find out what, by trying, not by reading. Try every example of the user's words and at least eight cases they do not spell out: other spellings and arguments of the same thing, its neighbours, every other place where the same input is read, changed or written, and what has to stay as it was. Repair what is wrong or missing, with tests where the project has tests. Nothing wrong? Then hand in unchanged and say what you tried.
+- The command in `check` must pass in your copy.
 """
 
 priv const CLAIM_FORM: str = "{\"claims\": [\n  {\"claim\": \"the fact as you use it\", \"status\": \"sourced\", \"source\": \"https://... or path/to/file:12\", \"round\": 1},\n  {\"claim\": \"a conclusion of yours\", \"status\": \"inference\", \"basis\": \"what it follows from\"},\n  {\"claim\": \"something you could not confirm\", \"status\": \"unverified\"}]}"
@@ -380,11 +389,6 @@ priv fn sorted_unique(xs: [str]) -> Vec<str> {
     out
 }
 
-priv fn trim_trailing_ws(s: str) -> str {
-    std.text.trim_end(s)
-}
-
-
 priv fn push_hex4(mut out: std.bytes.Bytes, v: u32) {
     let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
     out.push_byte(digits[((v >> 12) & 15).to_u64()])
@@ -422,7 +426,7 @@ priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
 }
 
-priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
+priv fn push_exponent(mut out: std.bytes.Bytes, s: str) {
     let ep: u64 = s.len()
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -458,7 +462,7 @@ priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
     }
 }
 
-priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
+priv fn push_number(mut out: std.bytes.Bytes, text: str) {
     let has_dot = std.text.contains(text, ".")
     let has_e = std.text.contains(text, "e") || std.text.contains(text, "E")
     if !has_dot && !has_e {
@@ -472,7 +476,7 @@ priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
     let f: f64 = std.num.parse_f64(text) ?? 0.0
     let temp = ""
     std.text.push_f64_shortest(mut temp, f)
-    push_python_exponent(mut out, temp)
+    push_exponent(mut out, temp)
 }
 
 priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
@@ -489,7 +493,7 @@ priv fn encode_pretty_into(mut out: std.bytes.Bytes, v: std.json.Value, depth: u
         } else {
             out.push_str("false")
         },
-        .Number { value } => push_python_number(mut out, value.text),
+        .Number { value } => push_number(mut out, value.text),
         .Str { value } => push_json_string(mut out, value),
         .List { items } => {
             let n: u64 = items.len()
@@ -595,7 +599,7 @@ pub fn role_reference(role: str) -> Option<str> {
     } else if std.text.cmp(role, "diagnose") == .Equal {
         .Some(ROLE_DIAGNOSE.clone())
     } else if std.text.cmp(role, "task") == .Equal {
-        .Some(ROLE_TASK.clone())
+        .Some(ROLE_TASK.replace("BUILD", "${PROMISE_ORDER}\n${BUILD_ORDER}\n"))
     } else {
         .None
     }
@@ -947,39 +951,6 @@ priv fn fail_cycle(e: bones_first.taskgraph.CycleError, next: str) -> bones_firs
     }
 }
 
-priv fn skill_file() -> str needs { std.sys.Env, std.sys.Process } {
-    match std.sys.Env.var("BONES_SKILL") {
-        .Some(v) => if !v.is_empty() {
-            v
-        } else {
-            script_adjacent_skill()
-        },
-        .None => script_adjacent_skill(),
-    }
-}
-
-priv fn script_adjacent_skill() -> str needs { std.sys.Env, std.sys.Process } {
-    let sp = script_file()
-    let flavor = std.path.host_flavor()
-    let d1: str = match try std.path.parent_in(flavor, sp) {
-        .Ok(v) => v,
-        .Err(_) => "".clone(),
-    }
-    let d2: str = if d1.is_empty() {
-        "".clone()
-    } else {
-        match try std.path.parent_in(flavor, d1) {
-            .Ok(v) => v,
-            .Err(_) => "".clone(),
-        }
-    }
-    if d2.is_empty() {
-        "SKILL.md".clone()
-    } else {
-        std.path.join_in(flavor, d2, "SKILL.md")
-    }
-}
-
 pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let s = bones_first.state.state(root)?
     if s.stopped is .Some(_) {
@@ -1145,6 +1116,15 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     (out, held)
 }
 
+priv fn looks_at(ts: [std.json.Value], second: str, first: str) -> bool {
+    for t in ts {
+        if fstr_or(t, "id", "") == second {
+            return fstr_or(t, "second_look_of", "") == first
+        }
+    }
+    false
+}
+
 pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let cut = std.json.object()
     let man = bones_first.io.manifest(root, f_str_list(c, "ignore"))
@@ -1207,11 +1187,17 @@ pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sy
         let needless_list = bones_first.taskgraph.needless(tg)
         let waits_none: Vec<str> = []
         for p in needless_list {
+            if looks_at(ts, p.1, p.0) {
+                continue
+            }
             waits_none.push("${p.1} for ${p.0}")
         }
         let same_file_list = bones_first.taskgraph.same_file(tg)
         let waits_change: Vec<str> = []
         for p in same_file_list {
+            if looks_at(ts, p.1, p.0) {
+                continue
+            }
             waits_change.push("${p.1} for ${p.0}: ${p.2}")
         }
         let whole_folders: Vec<str> = []
@@ -1250,7 +1236,9 @@ pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sy
         }
         let facts = std.json.object()
         facts.push("waves", value_list(waves_vals))
+        let only_look = longest.len() == 2 && looks_at(ts, longest[1], longest[0])
         facts.push("longest_chain", str_list_value(longest))
+        facts.push("chain_is_one_card_and_its_second_look", .Bool(only_look))
         facts.push("never_at_the_same_time", str_list_value(never_same))
         facts.push("waits_without_visible_reason", str_list_value(waits_none))
         facts.push("waits_only_because_both_change_a_file", str_list_value(waits_change))
@@ -1308,11 +1296,11 @@ pub fn show_plan(root: str, c: std.json.Value) -> Vec<str> needs { std.sys.Fs } 
         let waves_joined = join_chars(wave_texts, " | ")
         let head = "  ${lid}: ${mut_n} tasks, up to ${up_to} at the same time, in ${waves.len()} wave(s): ${waves_joined}"
         out.push(head)
-        if mut_wide > top0 {
+        if mut_wide > top0 && top0 < 4 {
             let diff = mut_wide - top0
             out.push("    ${diff} task(s) wait only because of max_parallel (${top0}): raise it now, after the lock it needs a new review")
         }
-        if waves.len() > 1 {
+        if waves.len() > 1 && !ftruthy(x, "chain_is_one_card_and_its_second_look") {
             out.push("    longest chain: ${join_chars(f_str_list(x, "longest_chain"), " -> ")} (more agents cannot make it shorter)")
         }
         for w in f_str_list(x, "waits_without_visible_reason") {
@@ -1442,15 +1430,15 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
             },
             .None => "",
         };
-        let goal = bones_first.contract.py_str_opt(fopt(t, "goal"))
+        let goal = bones_first.contract.shown_opt_value(fopt(t, "goal"))
         let line = "  ${pad_right(tid, 6)} ${shown}${failed}: ${goal}"
         out.push(line)
     }
     for m in bones_first.checks.waiting_for(s, "lead") {
-        let n = bones_first.contract.py_str_opt(fopt(m, "n"))
-        let typ = bones_first.contract.py_str_opt(fopt(m, "type"))
-        let from = bones_first.contract.py_str_opt(fopt(m, "from"))
-        let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+        let n = bones_first.contract.shown_opt_value(fopt(m, "n"))
+        let typ = bones_first.contract.shown_opt_value(fopt(m, "type"))
+        let from = bones_first.contract.shown_opt_value(fopt(m, "from"))
+        let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
         out.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones reply ${n} lead \"...\"")
     }
     let hurt: Vec<str> = []
@@ -1609,7 +1597,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         }
     }
     let out: Vec<str> = []
-    let goal = bones_first.contract.py_str_opt(fopt(c, "goal"))
+    let goal = bones_first.contract.shown_opt_value(fopt(c, "goal"))
     out.push("# ${goal}")
     out.push("")
     let finished: bool = match eff_done {
@@ -1668,7 +1656,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push(head)
         for k in f_list(x, "criteria") {
             let kid = fstr_or(k, "id", "")
-            let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+            let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
             let res: str = ""
             let checkv = fopt(k, "check")
             let has_check: bool = match checkv {
@@ -1676,9 +1664,9 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 .None => false,
             }
             if has_check {
-                let check_text = bones_first.contract.py_str(checkv ?? .Null)
+                let check_text = bones_first.contract.shown_value(checkv ?? .Null)
                 let why: str = match last.lookup_str(kid) {
-                    .Some(r) => bones_first.contract.py_str_opt(fopt(r, "why")),
+                    .Some(r) => bones_first.contract.shown_opt_value(fopt(r, "why")),
                     .None => "not run".clone(),
                 }
                 res.push("`${check_text}` -> ${why}")
@@ -1687,7 +1675,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                     .Some(v) => {
                         let pass_s = if v.pass { "pass" } else { "FAIL" }
                         let by = fstr_or(v.raw, "by", "")
-                        let observed = bones_first.contract.py_str_opt(fopt(v.raw, "observed"))
+                        let observed = bones_first.contract.shown_opt_value(fopt(v.raw, "observed"))
                         let ev = evidence_join(fget(v.raw, "evidence"))
                         let shown = if ev.is_empty() { "".clone() } else { " (${ev})" }
                         res.push("${pass_s} by ${by}: ${observed}${shown}")
@@ -1717,7 +1705,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             let lid = card.0
             let t = card.1
             let tid = fstr_or(t, "id", "")
-            let goal_t = bones_first.contract.py_str_opt(fopt(t, "goal"))
+            let goal_t = bones_first.contract.shown_opt_value(fopt(t, "goal"))
             let needs = join_chars(f_str_list(t, "needs"), ", ")
             let needs_s = if needs.is_empty() { "-".clone() } else { needs }
             let st_s = if bones_first.state.given_up(s, tid) {
@@ -1752,12 +1740,12 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("")
         out.push("## Facts and their sources")
         for x in facts {
-            let claim = bones_first.contract.py_str_opt(fopt(x, "claim"))
+            let claim = bones_first.contract.shown_opt_value(fopt(x, "claim"))
             let status = fstr_or(x, "status", "")
             let rest: str = if std.text.cmp(status, "sourced") == .Equal {
-                bones_first.contract.py_str_opt(fopt(x, "source"))
+                bones_first.contract.shown_opt_value(fopt(x, "source"))
             } else if std.text.cmp(status, "inference") == .Equal {
-                let basis = bones_first.contract.py_str_opt(fopt(x, "basis"))
+                let basis = bones_first.contract.shown_opt_value(fopt(x, "basis"))
                 "follows from ${basis}"
             } else {
                 "not verified".clone()
@@ -1789,23 +1777,26 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("## Repaired check commands")
         for x in s.repaired {
             if fopt(x, "file") is .Some(file) {
-                out.push("- prepared file changed: ${bones_first.contract.py_str(file)}")
+                out.push("- prepared file changed: ${bones_first.contract.shown_value(file)}")
             } else {
                 let id = fstr_or(x, "id", "")
-                let was = bones_first.contract.py_str(fget(x, "was"))
-                let now = bones_first.contract.py_str(fget(x, "now"))
+                let was = bones_first.contract.shown_value(fget(x, "was"))
+                let now = bones_first.contract.shown_value(fget(x, "now"))
                 out.push("- ${id}: was `${was}`, now `${now}`")
             }
         }
     }
     let soft: Vec<str> = []
     if stuck_why is .Some(_) {
-        for x in bones_first.state.layers_of(c) {
+        let man = bones_first.io.manifest(root, f_str_list(c.clone(), "ignore"))
+        for x in bones_first.state.layers_of(c.clone()) {
             if !s.closed.contains_str(fstr_or(x, "id", "")) {
                 for k in f_list(x, "criteria") {
                     let kid = fstr_or(k, "id", "")
-                    let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
-                    soft.push("- open, not proven: ${kid} ${ktext}")
+                    let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
+                    if !bones_first.checks.asked(s.clone(), k.clone()) || std.text.cmp(bones_first.checks.verdict_state(root, s.clone(), k.clone(), man.clone())?, "fresh") != .Equal {
+                        soft.push("- open, not proven: ${kid} ${ktext}")
+                    }
                 }
             }
         }
@@ -1825,8 +1816,8 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     for q in f_list(c, "questions") {
         if std.text.cmp(fstr_or(q, "status", ""), "assumed") == .Equal {
-            let qt = bones_first.contract.py_str_opt(fopt(q, "q"))
-            let ans = bones_first.contract.py_str_opt(fopt(q, "answer"))
+            let qt = bones_first.contract.shown_opt_value(fopt(q, "q"))
+            let ans = bones_first.contract.shown_opt_value(fopt(q, "answer"))
             soft.push("- assumption: ${qt} -> ${ans}")
         }
     }
@@ -1837,7 +1828,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                     .Some(info) => {
                         if std.json.Value.is_object(info) {
                             for x in f_list(info, "unverified") {
-                                soft.push("- unverified claim: ${bones_first.contract.py_str(x)}")
+                                soft.push("- unverified claim: ${bones_first.contract.shown_value(x)}")
                             }
                         }
                     },
@@ -1851,7 +1842,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         for k in f_list(x, "criteria") {
             if ftruthy(k, "judge") {
                 let kid = fstr_or(k, "id", "")
-                let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+                let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
                 soft.push("- judged by eye, not measured: ${kid} ${ktext}")
             }
         }
@@ -1874,7 +1865,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             soft.push("- ${tid} was never handed in: unfinished work is in .bones/work/${tid}")
         }
         for y in tv.kept {
-            soft.push("- ${tid} replaced something others had done in the same file: ${bones_first.contract.py_str(y)}")
+            soft.push("- ${tid} replaced something others had done in the same file: ${bones_first.contract.shown_value(y)}")
         }
     }
     let known: Vec<str> = []
@@ -1925,7 +1916,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         match tv.alone {
             .Some(av) => {
                 if bones_first.contract.truthy(av) {
-                    unreviewed.push("${tid}: ${bones_first.contract.py_str(av)}")
+                    unreviewed.push("${tid}: ${bones_first.contract.shown_value(av)}")
                 }
             },
             .None => {},
@@ -1973,7 +1964,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("")
         out.push("## Proposals beyond the request, not carried out")
         for x in proposals {
-            out.push("- ${bones_first.contract.py_str(x)}")
+            out.push("- ${bones_first.contract.shown_value(x)}")
         }
     }
     if !s.notes.is_empty() {
@@ -1985,34 +1976,34 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     let hist: Vec<str> = []
     for x in s.amends {
-        hist.push("- contract amended: ${bones_first.contract.py_str_opt(fopt(x, "reason"))}")
+        hist.push("- contract amended: ${bones_first.contract.shown_opt_value(fopt(x, "reason"))}")
     }
     for x in s.reopened {
-        let lid = bones_first.contract.py_str_opt(fopt(x, "layer"))
-        let why = bones_first.contract.py_str_opt(fopt(x, "why"))
+        let lid = bones_first.contract.shown_opt_value(fopt(x, "layer"))
+        let why = bones_first.contract.shown_opt_value(fopt(x, "why"))
         hist.push("- ${lid} reopened: ${why}")
     }
     for v in s.failed_verdicts {
-        let crit = bones_first.contract.py_str_opt(fopt(v, "criterion"))
-        let obs = bones_first.contract.py_str_opt(fopt(v, "observed"))
+        let crit = bones_first.contract.shown_opt_value(fopt(v, "criterion"))
+        let obs = bones_first.contract.shown_opt_value(fopt(v, "observed"))
         hist.push("- verdict failed, ${crit}: ${obs}")
     }
     for v in s.overruled {
-        let crit = bones_first.contract.py_str_opt(fopt(v, "criterion"))
-        let over = bones_first.contract.py_str_opt(fopt(v, "overrules"))
+        let crit = bones_first.contract.shown_opt_value(fopt(v, "criterion"))
+        let over = bones_first.contract.shown_opt_value(fopt(v, "overrules"))
         hist.push("- earlier verdict overruled, ${crit}: ${over}")
     }
     for f in s.rejected {
-        let claim = bones_first.contract.py_str_opt(fopt(f, "claim"))
-        let reason = bones_first.contract.py_str_opt(fopt(f, "reason"))
+        let claim = bones_first.contract.shown_opt_value(fopt(f, "claim"))
+        let reason = bones_first.contract.shown_opt_value(fopt(f, "reason"))
         hist.push("- critic's finding rejected: ${claim} (reason: ${reason})")
     }
     for lid in s.analyses.keys_view() {
         match s.analyses.lookup_str(lid) {
             .Some(ds) => {
                 for d in ds {
-                    let cause = bones_first.contract.py_str_opt(fopt(d.raw, "cause"))
-                    let plan = bones_first.contract.py_str_opt(fopt(d.raw, "repair_plan"))
+                    let cause = bones_first.contract.shown_opt_value(fopt(d.raw, "cause"))
+                    let plan = bones_first.contract.shown_opt_value(fopt(d.raw, "repair_plan"))
                     if ftruthy(d.raw, "unproven") {
                         hist.push("- wider search on ${lid}: ended without a proven cause after ${bones_first.state.MAX_ROUNDS} refused answers")
                     } else {
@@ -2024,14 +2015,14 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         }
     }
     for x in s.decisions {
-        let choice = bones_first.contract.py_str_opt(fopt(x, "choice"))
-        let quote = bones_first.contract.py_str_opt(fopt(x, "quote"))
+        let choice = bones_first.contract.shown_opt_value(fopt(x, "choice"))
+        let quote = bones_first.contract.shown_opt_value(fopt(x, "quote"))
         hist.push("- user decided ${choice}: \"${quote}\"")
     }
     for m in s.msgs {
-        let typ = bones_first.contract.py_str_opt(fopt(m, "type"))
-        let from = bones_first.contract.py_str_opt(fopt(m, "from"))
-        let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+        let typ = bones_first.contract.shown_opt_value(fopt(m, "type"))
+        let from = bones_first.contract.shown_opt_value(fopt(m, "from"))
+        let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
         let line = "- ${typ} from ${from}: ${txt}"
         let replies = fget(m, "replies")
         if std.json.Value.is_object(replies) {
@@ -2040,7 +2031,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 line.push(" / ")
                 line.push(w)
                 line.push(": ")
-                line.push(bones_first.contract.py_str(xv))
+                line.push(bones_first.contract.shown_value(xv))
             }
         }
         hist.push(line)
@@ -2071,7 +2062,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
 
 priv fn doubt_line(f: std.json.Value) -> str {
     let severity = fstr_or(f, "severity", "")
-    let claim = bones_first.contract.py_str_opt(fopt(f, "claim"))
+    let claim = bones_first.contract.shown_opt_value(fopt(f, "claim"))
     let task = fstr_or(f, "task", "")
     if task.is_empty() {
         "${severity}: ${claim}"
@@ -2152,18 +2143,6 @@ pub fn comma_u64(n: u64) -> str {
     let out = ""
     push_commas(mut out, "${n}")
     out
-}
-
-fn push_commas_i64(mut out: str, n: i64) {
-    if n < 0 {
-        out.push("-")
-    }
-    let abs: u64 = if n < 0 {
-        (0 - n).to_u64()
-    } else {
-        n.to_u64()
-    }
-    push_commas(mut out, "${abs}")
 }
 
 priv fn split_trim(s: str, sep: str) -> Vec<str> {
@@ -2265,6 +2244,16 @@ priv fn all_fresh_doubts(root: str, s: bones_first.state.State, c: std.json.Valu
         }
     }
     true
+}
+
+priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let o = std.json.object()
+    for k in bones_first.contract.object_keys(v) ?? [] {
+        if std.text.cmp(k, key) != .Equal {
+            o.push(k.clone(), fget(v, k))
+        }
+    }
+    o.finish()
 }
 
 pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
@@ -2375,6 +2364,12 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             data.push("known_doubts_about_the_plan", str_list_value(doubts))
         }
         data.push("do_now", layer_x.clone())
+        if s.whole_failed is .Some(printed) {
+            data.push("failed_before_the_work", .Bool(true))
+            if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
+        }
         let names: Vec<std.json.Value> = []
         for i in (k + 1)..ls.len() {
             names.push(fget(ls[i], "name"))
@@ -2491,6 +2486,24 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             },
             .None => x_opt.clone(),
         }
+        if lid_opt is .Some(_) && nonempty_opt(only.clone()) is .None {
+            if x_filtered is .Some(xv) {
+                let man = bones_first.io.manifest(root, f_str_list(c.clone(), "ignore"))
+                let keep: Vec<std.json.Value> = []
+                let due = false
+                for k in f_list(xv.clone(), "criteria") {
+                    if !bones_first.checks.asked(s.clone(), k.clone()) {
+                        keep.push(k.clone())
+                    } else if std.text.cmp(bones_first.checks.verdict_state(root, s.clone(), k.clone(), man.clone())?, "fresh") != .Equal {
+                        keep.push(k.clone())
+                        due = true
+                    }
+                }
+                if due {
+                    x_filtered = .Some(obj_set(xv, "criteria", value_list(keep)))
+                }
+            }
+        }
         let last: str = if s.order.is_empty() { "".clone() } else { s.order[s.order.len() - 1].clone() }
         let claims = bones_first.state.blocking_doubts(s)
         let doubts_due: bool = !claims.is_empty() && match lid_opt.clone() {
@@ -2536,7 +2549,13 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             data.push("open_blocking_doubts", str_list_value(claims))
         }
         data.push("contract", opt_json(s.locked.clone()))
-        data.push("layer", xv.clone())
+        data.push("layer", without(xv.clone(), "tasks"))
+        if s.whole_failed is .Some(printed) {
+            data.push("failed_before_the_work", .Bool(true))
+            if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
+        }
         for k in f_list(xv.clone(), "criteria") {
             if fopt(k, "result") is .Some(_) {
                 data.push("the_users_own_words", opt_json(s.request.clone()))
@@ -2566,7 +2585,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             for k in f_list(y, "criteria") {
                 let kid = fstr_or(k.clone(), "id", "")
                 if !list_has(ids, kid.clone()) {
-                    let ktext = bones_first.contract.py_str(fget(k, "text"))
+                    let ktext = bones_first.contract.shown_value(fget(k, "text"))
                     let line = "${kid}: ${ktext}"
                     others.push(line)
                 }
@@ -2745,7 +2764,14 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
         }
     }
-    let body = with_final_newline(ROLE_TASK.clone())
+    let order = if fopt(card, "second_look_of") is .Some(_) {
+        SECOND_LOOK_ORDER.clone()
+    } else if fopt(card, "gives") is .Some(_) || !f_str_list(card, "reads").is_empty() {
+        "${PROMISE_ORDER}\n${BUILD_ORDER}"
+    } else {
+        BUILD_ORDER.clone()
+    }
+    let body = with_final_newline(ROLE_TASK.replace("BUILD", "${order}\n"))
     let ts = bones_first.state.tasks_of(bones_first.checks.layer_of(c.clone(), lid.clone()) ?? .Null)
     let tg: Vec<bones_first.taskgraph.Task> = []
     for o in ts {
@@ -2784,8 +2810,11 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             let oo = std.json.object()
             oo.push("id", fget(o.clone(), "id"))
             oo.push("goal", fget(o.clone(), "goal"))
-            oo.push("gives", fget(o.clone(), "gives"))
-            oo.push("assumes", fget(o.clone(), "assumes"))
+            for key in ["gives", "assumes"] {
+                if fopt(o, key) is .Some(v) {
+                    oo.push(key.clone(), v)
+                }
+            }
             oo.push("writes", str_list_value(writes_state))
             oo.push("relation", json_str(rel))
             other_objs.push(oo.finish())
@@ -2862,6 +2891,12 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         data.push("your_part", part)
     }
     data.push("your_task", card_eff.clone())
+    if s.whole_failed is .Some(printed) {
+        data.push("failed_before_the_work", .Bool(true))
+        if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
+    }
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))
     if !f_list(c, "out_of_scope").is_empty() {
@@ -3255,11 +3290,6 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
     }
     RolesOutcome { lines: lines, missing: missing, error: .None }
 }
-
-pub fn roles_file_path() -> Option<str> needs { std.sys.Env } {
-    roles_file()
-}
-
 
 priv fn pairs_has_key(pairs: [(str, str)], key: str) -> bool {
     for p in pairs {
@@ -3676,7 +3706,7 @@ pub struct WaitOptions {
 
 priv fn text_of_field(v: std.json.Value, key: str) -> str {
     let out = ""
-    let o = bones_first.contract.py_str_opt(fopt(v, key))
+    let o = bones_first.contract.shown_opt_value(fopt(v, key))
     out.push(o)
     out
 }
@@ -3999,7 +4029,7 @@ pub fn cmd_inbox(root: str, opts: InboxOptions) -> Vec<str> needs { std.sys.Fs, 
                         let wkey = w.clone()
                         let rv = fget(replies.clone(), wkey.clone())
                         let n_txt = text_of_field(m.clone(), "n")
-                        let x_txt = bones_first.contract.py_str(rv)
+                        let x_txt = bones_first.contract.shown_value(rv)
                         answers.push((n_txt.clone(), wkey.clone(), x_txt.clone()))
                     }
                 }

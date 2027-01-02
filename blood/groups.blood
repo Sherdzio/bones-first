@@ -202,7 +202,7 @@ priv fn merged(answers: [Answer], groups: [Vec<str>], layer: str, contract: str,
             }
         }
         for t in items_of(answers[i].body, "tried_to_break") {
-            let said = bones_first.contract.py_str(t)
+            let said = bones_first.contract.shown_value(t)
             if !has(tried_seen, said) {
                 tried_seen.push(said)
                 tried.push(t.clone())

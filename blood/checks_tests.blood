@@ -97,9 +97,9 @@ test "pure helpers layer asked doubted waiting facts" {
     }
     assert layer_of(c, "L9") is .None
     let facts_c = parse_j("{\"kind\": \"research\", \"rules\": [\"sources\"], \"layers\": [{\"id\": \"L1\", \"criteria\": [{\"id\": \"C1\", \"judge\": \"one\"}, {\"id\": \"C2\", \"judge\": \"two\"}]}, {\"id\": \"L2\", \"criteria\": [{\"id\": \"C3\"}]}]}")?
-    assert facts_criterion(facts_c) == .Some("C2")
+    assert bones_first.state.facts_criterion(facts_c) == .Some("C2")
     let plain_c = parse_j("{\"kind\": \"general\", \"rules\": [], \"layers\": []}")?
-    assert facts_criterion(plain_c) is .None
+    assert bones_first.state.facts_criterion(plain_c) is .None
 
     let s = bones_first.state.State {}
     let k_judge = parse_j("{\"id\": \"J1\", \"judge\": \"truthy\", \"text\": \"x\"}")?

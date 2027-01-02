@@ -18,7 +18,7 @@ With one agent, lead and worker are the same. Critic and verifier are always a f
 
 As many as there are pieces that do not wait for each other. The structure is not chosen from a list of job titles, it follows from the work:
 
-- small task: one agent,
+- small task: two agents, one after the other: one does it, a second one looks again,
 - several independent pieces: one worker each, at the same time ([split.md](split.md)),
 - a piece that is itself too large: its worker becomes a lead and cuts again.
 

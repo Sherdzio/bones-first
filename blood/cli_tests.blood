@@ -65,13 +65,6 @@ priv fn empty_str_vec(o: Option<Vec<str>>) -> bool {
     }
 }
 
-priv fn empty_vecs(o: Option<Vec<Vec<str>>>) -> bool {
-    match o {
-        .Some(v) => v.is_empty(),
-        .None => false,
-    }
-}
-
 priv fn first_set_count(p: ParsedCommand) -> u64 {
     match p.set_values() {
         .Some(v) => v.len(),
@@ -80,8 +73,8 @@ priv fn first_set_count(p: ParsedCommand) -> u64 {
 }
 
 test "top-level help version and command names" {
-    assert VERSION == "2.2.1"
-    assert version_text() == "2.2.1\n"
+    assert VERSION == "2.3.0"
+    assert version_text() == "2.3.0\n"
     let top = help_text()
     assert top.starts_with("usage: bones [-h] [--root ROOT] [--version]\n")
     assert top.contains("bones-first: the big picture first, details later, proof always.")
@@ -108,7 +101,7 @@ test "top-level help version and command names" {
     assert !pv.is_help()
     assert pv.command_name() == "version"
     assert pv.command_kind() is .None
-    assert (pv.output_text() ?? "") == "2.2.1\n"
+    assert (pv.output_text() ?? "") == "2.3.0\n"
     assert pv.root == .None
 
     let ph = ok(["-h"])

@@ -6,7 +6,7 @@ The user chooses, before the first task. Any split works: the script knows roles
 bones roles                                   show the choice
 bones roles --set critic NAME                 the lead starts it as a fresh subagent or chat
 bones roles --set worker NAME "COMMAND"       it has its own command
-bones roles --test                            one short message to every command
+bones roles --test                            one short message to every command; only right after choosing new roles
 ```
 
 A command reads the brief from **standard input**, runs in the project folder without asking questions, and prints its answer. Most command-line agents have such a mode, often called print, exec or headless. For example with Claude Code:

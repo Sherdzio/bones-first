@@ -136,28 +136,10 @@ priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
     .List { items: b }
 }
 
-priv fn jobj_pairs(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let o = std.json.object()
-    for p in pairs {
-        o.push(p.0.clone(), p.1.clone())
-    }
-    o.finish()
-}
-
 priv fn jpairs_str(pairs: [(str, str)]) -> std.json.Value {
     let o = std.json.object()
     for p in pairs {
         o.push(p.0.clone(), .Str(p.1.clone()))
-    }
-    o.finish()
-}
-
-priv fn jmap_str(m: Map<str, str>) -> std.json.Value {
-    let o = std.json.object()
-    let ks = m.keys_view()
-    let vs = m.values_view()
-    for i in 0..ks.len() {
-        o.push(ks[i].clone(), .Str(vs[i].clone()))
     }
     o.finish()
 }
@@ -247,20 +229,6 @@ priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
         .Ok(st) => match st.kind {
             .File => true,
             .Symlink => true,
-            _ => false,
-        },
-        .Err(_) => false,
-    }
-}
-
-priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.lstat(path) {
-        .Ok(st) => match st.kind {
-            .Dir => true,
-            .Symlink => match try std.sys.Fs.list(path) {
-                .Ok(_) => true,
-                .Err(_) => false,
-            },
             _ => false,
         },
         .Err(_) => false,
@@ -379,11 +347,6 @@ priv fn normalize_ws_lower(s: str) -> str {
         }
     }
     out
-}
-
-priv fn char_len_trimmed_ge(s: str, n: u64) -> bool {
-    let t = std.text.trim(s)
-    std.text.char_count(t) >= n && !std.text.starts_with(t, "TODO")
 }
 
 priv fn repr_list(xs: [str]) -> str {
@@ -529,7 +492,7 @@ priv fn opt_json_str(s: Option<str>) -> std.json.Value {
     }
 }
 
-priv fn opt_str_py(s: Option<str>) -> str {
+priv fn shown_option(s: Option<str>) -> str {
     match s {
         .Some(x) => x.clone(),
         .None => "None".clone(),
@@ -542,16 +505,6 @@ priv fn append_all(mut dst: Vec<str>, src: Vec<str>) {
     }
 }
 
-priv fn indexed(xs: Vec<str>, needle: str) -> Option<u64> {
-    for i in 0..xs.len() {
-        if std.text.cmp(xs[i], needle) == .Equal {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-
 pub fn not_independent(s: bones_first.state.State, c: std.json.Value, by: std.json.Value) -> bool {
     let alone: bool = match s.alone {
         .Some(a) => !a.is_empty(),
@@ -560,7 +513,7 @@ pub fn not_independent(s: bones_first.state.State, c: std.json.Value, by: std.js
     if alone {
         return !bones_first.contract.text(by, 2)
     }
-    let by_s = bones_first.contract.py_str(by)
+    let by_s = bones_first.contract.shown_value(by)
     let worker_s = s.worker ?? ""
     let same: bool = std.text.cmp(std.text.lower(std.text.trim(by_s)), std.text.lower(std.text.trim(worker_s))) == .Equal
     let allow: bool = ftruthy(c, "allow_self_review")
@@ -603,7 +556,7 @@ pub fn unreviewed(s: bones_first.state.State) -> Vec<str> {
                         let msg = ""
                         msg.push(k.clone())
                         msg.push(": ")
-                        msg.push(bones_first.contract.py_str(av))
+                        msg.push(bones_first.contract.shown_value(av))
                         out.push(msg)
                     }
                 },
@@ -673,7 +626,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
                     .Ok(b) => b,
                     .Err(std.sys.IoError { kind: k, path: p }) => {
                         let msg = if k is .NotFound {
-                            "cannot read the request: [Errno 2] No such file or directory: '${p}'"
+                            "cannot read the request: no such file: ${p}"
                         } else {
                             "cannot read the request: ${k.message()}: ${p}"
                         }
@@ -1025,7 +978,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
             let status_absent: bool = fopt(f.clone(), "status") is .None
             let status_str: str = if status_absent { "open".clone() } else { fstr_or(f.clone(), "status", "\u{1}") }
             if std.text.cmp(sev.clone(), "minor") != .Equal || (!status_absent && status_str == "rejected") {
-                let claim_s = bones_first.contract.py_str(fget(f.clone(), "claim"))
+                let claim_s = bones_first.contract.shown_value(fget(f.clone(), "claim"))
                 let norm = std.text.lower(std.text.trim(claim_s))
                 if !contains_str(told_now.clone(), norm.clone()) {
                     told_now.push(norm)
@@ -1039,7 +992,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
             let status_str: str = if status_absent { "open".clone() } else { fstr_or(f.clone(), "status", "\u{1}") }
             if std.text.cmp(sev, "blocking") == .Equal && status_str == "open" {
                 let claim_val = fget(f.clone(), "claim")
-                let claim_s = bones_first.contract.py_str(claim_val.clone())
+                let claim_s = bones_first.contract.shown_value(claim_val.clone())
                 let norm = std.text.lower(std.text.trim(claim_s))
                 if !contains_str(told_now.clone(), norm.clone()) {
                     gone.push(claim_s)
@@ -1081,7 +1034,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     rec.push("order_risk", fget(r.clone(), "order_risk"))
     record_cmd(root.clone(), "critic", rec.finish())?
     for f in open_fs.clone() {
-        let line = "  ${fstr_or(f.clone(), "severity", "")}: ${bones_first.contract.py_str(fget(f.clone(), "claim"))}"
+        let line = "  ${fstr_or(f.clone(), "severity", "")}: ${bones_first.contract.shown_value(fget(f.clone(), "claim"))}"
         lines.push(line)
     }
     let n: u64 = s.critic_rounds + 1
@@ -1469,9 +1422,9 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
         }
         let asked_msgs: Vec<str> = []
         for m in bones_first.checks.waiting_for(s.clone(), "lead") {
-            let n_txt = bones_first.contract.py_str(fget(m.clone(), "n"))
-            let from_txt = bones_first.contract.py_str(fget(m.clone(), "from"))
-            let text_txt = bones_first.contract.py_str(fget(m.clone(), "text"))
+            let n_txt = bones_first.contract.shown_value(fget(m.clone(), "n"))
+            let from_txt = bones_first.contract.shown_value(fget(m.clone(), "from"))
+            let text_txt = bones_first.contract.shown_value(fget(m.clone(), "text"))
             asked_msgs.push("message ${n_txt} from ${from_txt}: ${text_txt}")
         }
         if !left.is_empty() || !asked_msgs.is_empty() {
@@ -1716,6 +1669,69 @@ priv fn json_contract_matches(v: std.json.Value, locked: Option<str>) -> bool {
     }
 }
 
+priv struct SentBack {
+    pub task: str
+    pub layer: str
+    pub problems: Vec<str>
+}
+
+priv fn last_card_of(c: std.json.Value, result: str) -> Option<(str, str)> {
+    let replaced: Vec<str> = []
+    for x in bones_first.state.layers_of(c.clone()) {
+        for t in bones_first.state.tasks_of(x) {
+            for r in f_str_list(t, "replaces") {
+                replaced.push(r.clone())
+            }
+        }
+    }
+    let found: Option<(str, str)> = .None
+    for x in bones_first.state.layers_of(c) {
+        let lid = fstr_or(x.clone(), "id", "")
+        for t in bones_first.state.tasks_of(x) {
+            let tid = fstr_or(t.clone(), "id", "")
+            if !contains_str(replaced.clone(), tid.clone()) && contains_str(bones_first.measure.card_results(t), result.clone()) {
+                found = .Some((lid.clone(), tid))
+            }
+        }
+    }
+    found
+}
+
+priv fn send_back(s: bones_first.state.State, c: std.json.Value, k: std.json.Value, cid: str, observed: str, mut sent: Vec<SentBack>) -> bool {
+    let result: str = match fstr(k.clone(), "result") {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let (lid, tid) = match last_card_of(c, result) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let done: bool = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
+        .None => false,
+    }
+    if !done {
+        return false
+    }
+    let said = truncate_chars("${cid} (${fstr_or(k, "text", "")}): the verifier saw: ${observed}", 900)
+    for i in 0..sent.len() {
+        if std.text.cmp(sent[i].task, tid) == .Equal {
+            let problems = sent[i].problems.clone()
+            problems.push(said)
+            let keep: Vec<SentBack> = []
+            for j in 0..sent.len() {
+                keep.push(if i == j { SentBack { task: tid.clone(), layer: lid.clone(), problems: problems.clone() } } else { sent[j].clone() })
+            }
+            sent = keep
+            return true
+        }
+    }
+    let problems: Vec<str> = []
+    problems.push(said)
+    sent.push(SentBack { task: tid, layer: lid, problems: problems })
+    true
+}
+
 priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
@@ -1748,7 +1764,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     }
     let e: Vec<str> = []
     if !json_contract_matches(r.clone(), s.locked.clone()) {
-        e.push("verdict is about another version of the contract (now ${opt_str_py(s.locked.clone())})")
+        e.push("verdict is about another version of the contract (now ${shown_option(s.locked.clone())})")
     }
     if not_independent(s.clone(), c.clone(), fget(r.clone(), "by")) {
         e.push("by: the verifier must not be the worker".clone())
@@ -1852,6 +1868,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     }
     let judged_display = repr_list(sorted_strings(mut_judged_keys))
     let out_vals: Vec<std.json.Value> = []
+    let sent: Vec<SentBack> = []
     for v in vs.clone() {
         let cid_val = fget(v.clone(), "criterion")
         let cid_opt = bones_first.contract.as_str(cid_val.clone())
@@ -1867,7 +1884,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             .None => {}
         }
         if !mut_valid_cid {
-            let shown = bones_first.contract.py_str(cid_val.clone())
+            let shown = bones_first.contract.shown_value(cid_val.clone())
             e.push("${shown}: not a judged criterion of ${lid} (have ${judged_display})")
             continue
         }
@@ -1988,6 +2005,11 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             ov.push("doubt", jbool(true))
         }
         ov.push("overrules", over_val)
+        if !pass_true && !doubt {
+            if send_back(s.clone(), c.clone(), judged_k.clone(), cid.clone(), fstr_or(v.clone(), "observed", ""), mut sent) {
+                ov.push("sent_back", jbool(true))
+            }
+        }
         out_vals.push(ov.finish())
     }
     if !e.is_empty() {
@@ -1998,7 +2020,39 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     rec.push("by", fget(r.clone(), "by"))
     rec.push("verdicts", jlist_values(out_vals.clone()))
     rec.push("tried_to_break", fget(r.clone(), "tried_to_break"))
+    let failed: u64 = 0
+    let routed: u64 = 0
+    for ov in out_vals.clone() {
+        if !ftruthy(ov.clone(), "pass") {
+            failed += 1
+            if ftruthy(ov, "sent_back") {
+                routed += 1
+            }
+        }
+    }
+    let only_cards: bool = failed > 0 && failed == routed
+    if only_cards {
+        let from = sent[0].layer.clone()
+        for x in sent.clone() {
+            if order_position(ids.clone(), x.layer.clone()) < order_position(ids.clone(), from.clone()) {
+                from = x.layer.clone()
+            }
+        }
+        rec.push("reopen", .Str(from))
+    }
     record_cmd(root.clone(), "verdict", rec.finish())?
+    for x in sent.clone() {
+        let why = std.text.join(x.problems.clone(), "; ")
+        let lost = std.json.object()
+        lost.push("task", .Str(x.task.clone()))
+        lost.push("layer", .Str(x.layer.clone()))
+        lost.push("problems", jlist_str(x.problems.clone()))
+        record_cmd(root.clone(), "task_fail", lost.finish())?
+        let again = std.json.object()
+        again.push("task", .Str(x.task.clone()))
+        again.push("why", .Str(why))
+        record_cmd(root.clone(), "task_again", again.finish())?
+    }
     let bad: Vec<std.json.Value> = []
     for ov in out_vals.clone() {
         if !ftruthy(ov.clone(), "pass") {
@@ -2027,6 +2081,19 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             msg.push(fstr_or(b.clone(), "observed", ""))
             problems.push(msg)
         }
+        let back: Vec<str> = []
+        for x in sent.clone() {
+            let tried: u64 = match s2.tasks.lookup_str(x.task.clone()) {
+                .Some(tv) => tv.fails,
+                .None => 0,
+            }
+            if bones_first.state.given_up(s2, x.task.clone()) {
+                lines.push("${x.task} has failed ${tried} times and is given up; the others go on.")
+            } else {
+                lines.push("${x.task} is open again with what the verifier saw (failed attempt ${tried} of ${bones_first.tasks.MAX_ROUNDS}).")
+                back.push(x.task.clone())
+            }
+        }
         let stuck_next = bones_first.state.stuck(s2)
         let next: str = match stuck_next {
             .Some(x) => x.clone(),
@@ -2037,7 +2104,15 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
                 } else {
                     ""
                 }
-                "${base}${suffix}, then ask for a new verdict"
+                if !only_cards {
+                    "${base}${suffix}, then ask for a new verdict"
+                } else if bones_first.state.unfinished(s2, c.clone()) is .Some(_) {
+                    bones_first.state.UNFINISHED_NEXT.clone()
+                } else if bones_first.brief.via_command("worker") || back.is_empty() {
+                    "bones spawn".clone()
+                } else {
+                    "bones task start ${std.text.join(back, " ")}"
+                }
             },
         }
         fail state_error(problems, next, false)
@@ -2341,14 +2416,6 @@ priv fn re_push_node(mut p: ReParser, node: ReNode) -> u64 {
 priv fn re_fail(mut p: ReParser, msg: str) {
     if p.err is .None {
         p.err = .Some(msg.clone())
-    }
-}
-
-priv fn re_char_at(p: ReParser, at: u64) -> u32 {
-    if at < p.pat.len() {
-        p.pat[at]
-    } else {
-        0xffffffff
     }
 }
 
@@ -2962,10 +3029,6 @@ priv fn re_is_word(c: u32) -> bool {
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
 }
 
-priv fn re_is_space(c: u32) -> bool {
-    (c >= 9 && c <= 13) || c == 32
-}
-
 priv fn re_in_ranges(c: u32, ranges: [(u32, u32)]) -> bool {
     for r in ranges {
         if c >= r.0 && c <= r.1 {
@@ -3289,7 +3352,7 @@ priv fn judge_diagnosis(root: str, opts: bones_first.cli.FileOptions, s: bones_f
         .None => false,
     }
     if !layer_ok || !contract_ok {
-        e.push("diagnosis must be about layer ${lid} and contract ${opt_str_py(s.locked.clone())}")
+        e.push("diagnosis must be about layer ${lid} and contract ${shown_option(s.locked.clone())}")
     }
     if not_independent(s.clone(), c.clone(), fget(r.clone(), "critic")) {
         e.push("critic: name who searched together with the worker; it must not be the worker".clone())
@@ -3396,7 +3459,7 @@ priv fn judge_diagnosis(root: str, opts: bones_first.cli.FileOptions, s: bones_f
     for d in before.clone() {
         for x in f_list(d.raw.clone(), "looked_at") {
             let w_val = fget(x, "where")
-            let norm = std.text.lower(std.text.trim(bones_first.contract.py_str(w_val)))
+            let norm = std.text.lower(std.text.trim(bones_first.contract.shown_value(w_val)))
             if !contains_str(seen_where.clone(), norm.clone()) {
                 seen_where.push(norm)
             }
@@ -3419,14 +3482,14 @@ priv fn judge_diagnosis(root: str, opts: bones_first.cli.FileOptions, s: bones_f
         .Some(v) => v,
         .None => jstr(""),
     }
-    let cause_norm = normalize_ws_lower(bones_first.contract.py_str(cause_default))
+    let cause_norm = normalize_ws_lower(bones_first.contract.shown_value(cause_default))
     let mut_same_cause: bool = false
     for d in before.clone() {
         let old_cause_val = match fopt(d.raw.clone(), "cause") {
             .Some(v) => v,
             .None => jstr(""),
         }
-        if std.text.cmp(normalize_ws_lower(bones_first.contract.py_str(old_cause_val)), cause_norm.clone()) == .Equal {
+        if std.text.cmp(normalize_ws_lower(bones_first.contract.shown_value(old_cause_val)), cause_norm.clone()) == .Equal {
             mut_same_cause = true
             break
         }
@@ -3522,7 +3585,7 @@ pub fn cmd_diagnose(root: str, opts: bones_first.cli.FileOptions) -> CommandResu
 }
 
 
-priv fn win_contains_ws(s: str) -> bool {
+priv fn windows_needs_quotes(s: str) -> bool {
     for c in s.chars() {
         let cp: u32 = c.to_u64().to_u32()
         if cp == 32 || cp == 9 {
@@ -3532,14 +3595,14 @@ priv fn win_contains_ws(s: str) -> bool {
     false
 }
 
-priv fn win_list2cmdline(words: [str]) -> str {
+priv fn windows_join(words: [str]) -> str {
     let out = ""
     for idx in 0..words.len() {
         if idx > 0 {
             out.push(" ")
         }
         let arg = words[idx].clone()
-        let needquote: bool = arg.is_empty() || win_contains_ws(arg.clone())
+        let needquote: bool = arg.is_empty() || windows_needs_quotes(arg.clone())
         if needquote {
             out.push("\"")
         }
@@ -3578,7 +3641,7 @@ priv fn win_list2cmdline(words: [str]) -> str {
     out
 }
 
-priv fn shlex_safe(s: str) -> bool {
+priv fn shell_safe(s: str) -> bool {
     if s.is_empty() {
         return false
     }
@@ -3594,8 +3657,8 @@ priv fn shlex_safe(s: str) -> bool {
     true
 }
 
-priv fn shlex_quote(s: str) -> str {
-    if shlex_safe(s.clone()) {
+priv fn shell_quote(s: str) -> str {
+    if shell_safe(s.clone()) {
         return s.clone()
     }
     let out = "'"
@@ -3610,13 +3673,13 @@ priv fn shlex_quote(s: str) -> str {
     out
 }
 
-priv fn shlex_join(words: [str]) -> str {
+priv fn shell_join(words: [str]) -> str {
     let out = ""
     for i in 0..words.len() {
         if i > 0 {
             out.push(" ")
         }
-        out.push(shlex_quote(words[i].clone()))
+        out.push(shell_quote(words[i].clone()))
     }
     out
 }
@@ -3640,9 +3703,9 @@ priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec
     let cmd: str = if words.len() == 1 {
         words[0].clone()
     } else if std.sys.host_is_windows() {
-        win_list2cmdline(words.clone())
+        windows_join(words.clone())
     } else {
-        shlex_join(words.clone())
+        shell_join(words.clone())
     }
     let timeout_s: u64 = if opts.timeout > 0 {
         opts.timeout.to_u64()
@@ -4025,7 +4088,7 @@ priv fn cmd_cover_impl(root: str, opts: bones_first.cli.CoverOptions, mut lines:
     }
     if opts.hashes {
         for fv in rf {
-            let f = bones_first.contract.as_str(fv.clone()) ?? bones_first.contract.py_str(fv.clone())
+            let f = bones_first.contract.as_str(fv.clone()) ?? bones_first.contract.shown_value(fv.clone())
             let mut_h = "not found".clone()
             match bones_first.io.inside(root.clone(), f.clone()) {
                 .Some(fp) => if path_is_file(fp.clone()) {
@@ -4327,7 +4390,7 @@ priv fn hook_load_waiting(root: str) -> Result<bool, bones_first.state.StateErro
     .Ok(paused || done)
 }
 
-priv fn count_py_lines_text(text: str) -> u64 {
+priv fn count_lines_text(text: str) -> u64 {
     if text.is_empty() {
         return 0
     }
@@ -4382,7 +4445,7 @@ pub fn cmd_hook_stop(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env
         .Ok(t) => t,
         .Err(_) => return failed_after([], st_one("log.jsonl is not valid UTF-8", "check .bones/log.jsonl")),
     }
-    let n = count_py_lines_text(log_text)
+    let n = count_lines_text(log_text)
     let memo = bones_first.io.P(root.clone(), ["hook.json"])
     if path_is_file(memo.clone()) {
         match try bones_first.io.read_json(memo.clone(), "hook memo") {

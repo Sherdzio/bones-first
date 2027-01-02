@@ -1,6 +1,6 @@
 namespace bones_first.brief_tests
 
-priv const CONTRACT_BASIC: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","worker_touched.txt"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[{"q":"Which timezone should timestamps use?","answer":"UTC","status":"assumed"}],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":["add a dark mode"]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"python -c \"print('ok')\""},{"id":"L1.2","text":"the report page reads well","judge":"Does the page make the report clear?","watch":["app.py"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","judge":"Does the guide name each case?","watch":["docs/**"]}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"uses":["browser"],"check":"python -c \"print('ok')\""},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/**"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"python -c \"print('ok')\""}]},{"id":"L3","scale":5,"name":"Polish","touch":[],"criteria":[{"id":"L3.1","text":"the final command passes","check":"python -c \"print('ok')\""}]}]}"#
+priv const CONTRACT_BASIC: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**","worker_touched.txt"],"out_of_scope":["billing system","mobile app"],"ignore":[".bones/**"],"read_fully":[],"skip_topics":["performance tuning","packaging"],"max_unverified_share":0.2,"questions":[{"q":"Which timezone should timestamps use?","answer":"UTC","status":"assumed"}],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels","no broken links"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the report","proposals":["add a dark mode"]},"why_no_split":"the page and its guide have no independent parts, one agent does both","prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"cd . && echo ok"},{"id":"L1.2","text":"the report page reads well","judge":"Does the page make the report clear?","watch":["app.py"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","judge":"Does the guide name each case?","watch":["docs/**"]}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"uses":["browser"],"check":"cd . && echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/**"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"cd . && echo ok"}]},{"id":"L3","scale":5,"name":"Polish","touch":[],"criteria":[{"id":"L3.1","text":"the final command passes","check":"cd . && echo ok"}]}]}"#
 
 priv fn parse_j(s: str) -> std.json.Value {
     std.json.Value.parse(s) ?? std.json.Value.Null
@@ -155,7 +155,7 @@ priv fn task_contract() -> std.json.Value {
             t.push("gives", .Str("the result of task T11 for the report".clone()))
             t.push("assumes", vec_strings(["the report page keeps unique11.txt separate".clone()]))
             t.push("uses", vec_strings([]))
-            t.push("check", .Str("python -c \"print('ok')\"".clone()))
+            t.push("check", .Str("cd . && echo ok".clone()))
         } else {
             t.push("goal", .Str("task ${id} changes its own file for the report page".clone()))
             if i == 5 {
@@ -176,7 +176,7 @@ priv fn task_contract() -> std.json.Value {
             t.push("gives", .Str("the result of task ${id} for the report".clone()))
             t.push("assumes", vec_strings(["the report page uses shared.txt".clone()]))
             t.push("uses", vec_strings([]))
-            t.push("check", .Str("python -c \"print('ok')\"".clone()))
+            t.push("check", .Str("cd . && echo ok".clone()))
             if i == 2 {
                 t.push("needs", vec_strings(["T1".clone()]))
                 t.push("why_waits", .Str("it uses the file produced by T1".clone()))
@@ -204,7 +204,7 @@ priv fn task_contract() -> std.json.Value {
     let l1k = std.json.object()
     l1k.push("id", .Str("L1.1".clone()))
     l1k.push("text", .Str("the page renders the report heading".clone()))
-    l1k.push("check", .Str("python -c \"print('ok')\"".clone()))
+    l1k.push("check", .Str("cd . && echo ok".clone()))
     l1.push("criteria", vec_values([l1k.finish()]))
     layers.push(l1.finish())
     let l2 = std.json.object()
@@ -228,7 +228,7 @@ priv fn task_contract() -> std.json.Value {
     let l3k = std.json.object()
     l3k.push("id", .Str("L3.1".clone()))
     l3k.push("text", .Str("the final command passes".clone()))
-    l3k.push("check", .Str("python -c \"print('ok')\"".clone()))
+    l3k.push("check", .Str("cd . && echo ok".clone()))
     l3.push("criteria", vec_values([l3k.finish()]))
     layers.push(l3.finish())
     let c = std.json.object()
@@ -258,11 +258,11 @@ priv fn write_roles(root: str, worker_cmd: str, critic_cmd: str) needs { std.sys
     roles.push("worker", worker.finish())
     let verifier = std.json.object()
     verifier.push("name", .Str("Vera".clone()))
-    verifier.push("command", .Str("echo ok".clone()))
+    verifier.push("command", .Str("cd . && echo ok".clone()))
     roles.push("verifier", verifier.finish())
     let diagnose = std.json.object()
     diagnose.push("name", .Str("Doc".clone()))
-    diagnose.push("command", .Str("echo ok".clone()))
+    diagnose.push("command", .Str("cd . && echo ok".clone()))
     roles.push("diagnose", diagnose.finish())
     json_file(root, "roles.json", roles.finish())?
 }
@@ -429,7 +429,7 @@ test "critic brief report and refusal paths" {
         let rep = read_file(path.clone())?
         assert std.text.starts_with(rep.clone(), "# The report page renders every listed case correctly\n\nStatus: NOT finished\n")
         assert std.text.contains(rep.clone(), "**L1 Frame** - open")
-        assert std.text.contains(rep.clone(), "- L1.1 the page renders the report heading: `python -c \"print('ok')\"` -> not run")
+        assert std.text.contains(rep.clone(), "- L1.1 the page renders the report heading: `cd . && echo ok` -> not run")
         assert std.text.contains(rep.clone(), "- L1.2 the report page reads well: no verdict")
         assert std.text.contains(rep.clone(), "| Task | Layer | After | State | Failed attempts | Files |")
         assert std.text.contains(rep.clone(), "| T1 app.py renders the report heading correctly | L2 | - | open | 0 | - |")
@@ -579,7 +579,7 @@ test "verifier brief filters claims doubts failed_before and all layers" {
         let roles_path = join_path(root.clone(), "roles.json")
         std.sys.Env.Test.set("BONES_ROLES", roles_path)
         std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
-        let c = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"research","size":"standard","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"sharpened":{},"why_no_split":"one page","layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page is clear","judge":"Is it clear?","watch":["app.py"]},{"id":"L1.2","text":"command passes","check":"python -c \"print('ok')\""}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"other check passes","check":"python -c \"print('ok')\""}]}]}"#)
+        let c = parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"research","size":"standard","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"sharpened":{},"why_no_split":"one page","layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page is clear","judge":"Is it clear?","watch":["app.py"]},{"id":"L1.2","text":"command passes","check":"cd . && echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"other check passes","check":"cd . && echo ok"}]}]}"#)
         fixture_with(root.clone(), c.clone(), "Please research the report page and cite every source used in the guide")?
         lock_contract(root.clone(), c.clone())?
         json_file(root.clone(), ".bones/claims.json", parse_j(r#"{"claims":[{"claim":"The report is read by internal staff daily","status":"sourced","source":"https://example.test/report"},{"claim":"Dark mode was requested last year","status":"unverified"}]}"#))?
@@ -781,7 +781,7 @@ test "task brief plans and task table" {
             }
         }
         assert mut_waits && mut_ready && mut_next
-        let rt_contract = parse_j(r#"{"layers":[{"id":"L1","tasks":[{"id":"T1","goal":"g1","reads":[],"writes":["a1"],"gives":"g1 result","assumes":["a1"],"check":"echo ok"},{"id":"T2","goal":"g2","reads":[],"writes":["a2"],"gives":"g2 result","assumes":["a2"],"check":"echo ok"},{"id":"T3","goal":"g3","reads":[],"writes":["a3"],"gives":"g3 result","assumes":["a3"],"check":"echo ok"},{"id":"T4","goal":"g4","reads":[],"writes":["a4"],"gives":"g4 result","assumes":["a4"],"check":"echo ok"},{"id":"T5","goal":"g5","reads":[],"writes":["a5"],"gives":"g5 result","assumes":["a5"],"check":"echo ok"}]}]}"#)
+        let rt_contract = parse_j(r#"{"layers":[{"id":"L1","tasks":[{"id":"T1","goal":"g1","reads":[],"writes":["a1"],"gives":"g1 result","assumes":["a1"],"check":"cd . && echo ok"},{"id":"T2","goal":"g2","reads":[],"writes":["a2"],"gives":"g2 result","assumes":["a2"],"check":"cd . && echo ok"},{"id":"T3","goal":"g3","reads":[],"writes":["a3"],"gives":"g3 result","assumes":["a3"],"check":"cd . && echo ok"},{"id":"T4","goal":"g4","reads":[],"writes":["a4"],"gives":"g4 result","assumes":["a4"],"check":"cd . && echo ok"},{"id":"T5","goal":"g5","reads":[],"writes":["a5"],"gives":"g5 result","assumes":["a5"],"check":"cd . && echo ok"}]}]}"#)
         let rt_state = bones_first.state.State {}
         rt_state.order.push("L1".clone())
         let rt_pair = bones_first.brief.ready_tasks(rt_state, rt_contract)?
@@ -1094,8 +1094,8 @@ priv fn last_asked(log: [std.json.Value]) -> Option<str> {
                 .Some(s) => if s == "asked" {
                     match bones_first.contract.field(e, "data") {
                         .Some(d) => {
-                            let role = bones_first.contract.py_str(bones_first.contract.field(d.clone(), "role") ?? .Null)
-                            let name = bones_first.contract.py_str(bones_first.contract.field(d, "name") ?? .Null)
+                            let role = bones_first.contract.shown_value(bones_first.contract.field(d.clone(), "role") ?? .Null)
+                            let name = bones_first.contract.shown_value(bones_first.contract.field(d, "name") ?? .Null)
                             out = .Some("${role}/${name}")
                         },
                         .None => {},
@@ -1109,17 +1109,8 @@ priv fn last_asked(log: [std.json.Value]) -> Option<str> {
     out
 }
 
-priv fn vec_to_list(xs: [str]) -> Vec<str> {
-    let out: Vec<str> = []
-    for x in xs {
-        out.push(x.clone())
-    }
-    out
-}
-
-
 priv fn msg_contract() -> std.json.Value {
-    parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"small","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"check":"echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/guide.md"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"echo ok"}]}]}"#)
+    parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"small","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"cd . && echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"cd . && echo ok"}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"check":"cd . && echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/guide.md"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"cd . && echo ok"}]}]}"#)
 }
 
 priv fn msg_fixture(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
@@ -1151,7 +1142,7 @@ test "tell validates recipients and records messages" {
         assert same_list(l4, ["Sent to T2, lead. Each has to answer before handing in."])
         let log = bones_first.io.load_log(root.clone())?
         let last = log[log.len() - 1].clone()
-        assert bones_first.contract.py_str(bones_first.contract.field(last.clone(), "type") ?? .Null) == "tell"
+        assert bones_first.contract.shown_value(bones_first.contract.field(last.clone(), "type") ?? .Null) == "tell"
         let ld = bones_first.contract.field(last, "data") ?? .Null
         assert text_has(ld.clone(), "from", "T1")
         assert text_has(ld, "to", "T2")

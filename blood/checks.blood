@@ -407,10 +407,14 @@ pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> Crit
     criterion_outcome(k, keep_root, cmd, timeout, run_res.0, run_res.1)?
 }
 
-priv fn cpu_guess() -> u64 needs { std.sys.Env } {
-    match std.sys.Env.var("NUMBER_OF_PROCESSORS") {
-        .Some(v) => std.num.parse_u64(v) ?? 1,
-        .None => 1,
+pub fn processors() -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } {
+    if std.sys.Env.var("NUMBER_OF_PROCESSORS") is .Some(v) {
+        return std.num.parse_u64(std.text.trim(v)) ?? 1
+    }
+    let noenv: [(str, Option<str>)] = []
+    match try bones_first.io.run_command("getconf _NPROCESSORS_ONLN", ".", 10, .None, noenv) {
+        .Ok(res) => std.num.parse_u64(std.text.trim(res.1)) ?? 1,
+        .Err(_) => 1,
     }
 }
 
@@ -420,7 +424,7 @@ pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionRes
     if n == 0 {
         return out
     }
-    let cpus: u64 = cpu_guess()
+    let cpus: u64 = processors()
     let base: u64 = if cpus > TOGETHER { cpus } else { TOGETHER }
     let capped: u64 = if base > 8 { 8 } else { base }
     let many: u64 = if capped > n { n } else { capped }
@@ -457,10 +461,6 @@ pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionRes
     out
 }
 
-
-pub fn facts_criterion(c: std.json.Value) -> Option<str> {
-    bones_first.state.facts_criterion(c)
-}
 
 pub fn baseline(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     bones_first.state.baseline(root, c)?
@@ -612,7 +612,9 @@ pub fn verdict_state(root: str, s: bones_first.state.State, k: std.json.Value, m
         .None => "missing",
         .Some(v) => {
             let vraw = v.raw.clone()
-            if !v.pass {
+            if ftruthy(vraw.clone(), "sent_back") {
+                "stale"
+            } else if !v.pass {
                 let actual: str = fstr_or(vraw, "watch", "")
                 let expected = seen_by(root, s, k, man)?
                 if std.text.cmp(actual, expected) == .Equal {

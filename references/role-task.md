@@ -8,6 +8,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
+- A card with `second_look_of` gets this instead of the two lines above: another agent has done this; you did not. Assume its work misses something and find out what, by trying, not by reading. Try every example of the user's words and at least eight cases they do not spell out. Repair what is wrong or missing. Nothing wrong? Then hand in unchanged and say what you tried.
 - If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
 - `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 

@@ -118,6 +118,7 @@ pub struct State {
     pub broken: Vec<str> = []
     pub facts: Option<str> = .None
     pub look_first: bool = false
+    pub whole_failed: Option<str> = .None
 }
 
 
@@ -351,10 +352,6 @@ pub fn replaced(ts: [std.json.Value]) -> std.Set<str> {
     bones_first.contract.replaced(ts)
 }
 
-pub fn plain(p: str) -> str {
-    bones_first.contract.plain(p)
-}
-
 pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
     let out: Vec<str> = []
     for x in f_str_list(t, "writes") {
@@ -365,9 +362,11 @@ pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
     }
     if s is .Some(st) {
         if fstr(t, "id") is .Some(tid) {
-            if st.tasks.lookup_str(tid) is .Some(ts) {
-                for a in ts.allowed {
-                    out.push(a.clone())
+            for id in [tid.clone(), fstr_or(t, "second_look_of", "")] {
+                if st.tasks.lookup_str(id) is .Some(ts) {
+                    for a in ts.allowed {
+                        out.push(a.clone())
+                    }
                 }
             }
         }
@@ -491,6 +490,28 @@ priv fn forget(mut s: State, layer: str) {
         }
     }
     s.done = .None
+}
+
+priv fn open_from(mut s: State, layer: str) {
+    let from = false
+    let lids: Vec<str> = []
+    for lid in s.order {
+        if std.text.cmp(lid, layer) == .Equal {
+            from = true
+        }
+        if from {
+            lids.push(lid.clone())
+        }
+    }
+    for lid in lids {
+        let accepted: bool = match s.closed.lookup_str(lid.clone()) {
+            .Some(cd) => cd.quote is .Some(_),
+            .None => false,
+        }
+        if !accepted {
+            let _ = s.closed.shift_remove(lid)
+        }
+    }
 }
 
 priv fn fail_layer(mut s: State, layer: str) {
@@ -624,6 +645,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                 }
             }
             s.rejected = rej
+        } else if std.text.cmp(t, "whole_check") == .Equal {
+            s.whole_failed = if ftruthy(d, "ok") { .None } else { .Some(fstr_or(d, "printed", "")) }
         } else if std.text.cmp(t, "lock") == .Equal {
             let defs: Map<str, str> = f_str_map(d, "defs")
             let keep: Vec<str> = []
@@ -865,8 +888,13 @@ pub fn replay(log: [std.json.Value]) -> State {
                         s.failed_verdicts.push(v.clone())
                     }
                 }
-                fail_layer(mut s, layer.clone())
-                forget(mut s, layer.clone())
+                let back = fstr_or(d, "reopen", "")
+                if back.is_empty() {
+                    fail_layer(mut s, layer.clone())
+                    forget(mut s, layer.clone())
+                } else {
+                    open_from(mut s, back.clone())
+                }
                 let bad_keys: Vec<str> = []
                 for bk in bad.keys_view() {
                     bad_keys.push(bk.clone())
@@ -879,7 +907,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                         s.verdicts.insert(crit, vd)
                     }
                 }
-                s.repair = .Some(layer)
+                s.repair = if back.is_empty() { .Some(layer) } else { .None }
+                s.done = .None
             }
         } else if std.text.cmp(t, "close") == .Equal {
             let lid = fstr_or(d, "layer", "")
@@ -1867,10 +1896,6 @@ priv fn via_impl(role: str, alone: bool) -> str needs { std.sys.Env, std.sys.Fs 
     } else {
         ""
     }
-}
-
-pub fn via(role: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    via_impl(role, false)
 }
 
 pub fn via_for(s: State, role: str) -> str needs { std.sys.Env, std.sys.Fs } {

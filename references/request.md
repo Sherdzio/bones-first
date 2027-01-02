@@ -28,7 +28,7 @@ Example. Request: *"make the export faster, it takes forever"*
 "sharpened": {
   "understood": "People wait for the monthly CSV export and think it hangs. They need the file in a time they accept, with the same content as today.",
   "professional": ["measure where the time goes before changing anything", "compare the new file with the old one byte by byte"],
-  "raw_material": ["src/export.py", "the largest real month in data/", "a profile of one run"],
+  "raw_material": ["src/export.sh", "the largest real month in data/", "a profile of one run"],
   "outside_check": "the old and the new export of the largest month are identical, and the time is measured by the same command",
   "proposals": ["a progress bar", "exports at night"]
 }

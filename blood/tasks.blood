@@ -108,29 +108,6 @@ priv fn f_str_list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
-priv fn f_is_null(v: std.json.Value, key: str) -> bool {
-    match fopt(v, key) {
-        .Some(x) => bones_first.contract.is_null(x),
-        .None => false,
-    }
-}
-
-priv fn f_str_option(v: std.json.Value, key: str) -> Option<Option<str>> {
-    match fopt(v, key) {
-        .Some(x) => {
-            if bones_first.contract.is_null(x) {
-                .Some(.None)
-            } else {
-                match bones_first.contract.as_str(x) {
-                    .Some(s) => .Some(.Some(s)),
-                    .None => .None,
-                }
-            }
-        }
-        .None => .None,
-    }
-}
-
 priv fn jstr(s: str) -> std.json.Value {
     .Str(s.clone())
 }
@@ -154,26 +131,10 @@ priv fn jlist_str(items: [str]) -> std.json.Value {
     .List { items: b }
 }
 
-priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
-    let b: buf<std.json.Value> = std.buf.new()
-    for x in items {
-        b.push(x.clone())
-    }
-    .List { items: b }
-}
-
 priv fn jobj_pairs(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
     let o = std.json.object()
     for p in pairs {
         o.push(p.0.clone(), p.1.clone())
-    }
-    o.finish()
-}
-
-priv fn jpairs_str(pairs: [(str, str)]) -> std.json.Value {
-    let o = std.json.object()
-    for p in pairs {
-        o.push(p.0.clone(), .Str(p.1.clone()))
     }
     o.finish()
 }
@@ -392,43 +353,6 @@ priv fn write_bytes(path: str, data: [u8]) needs { std.sys.Fs } fails { bones_fi
         .Ok(_) => {}
         .Err(e) => fail st_err("cannot write ${path}: ${e.kind.message()}", "check the folder and rights"),
     }
-}
-
-priv fn hash_bytes(path: str, data: [u8]) -> str {
-    let norm: Vec<u8> = []
-    let has_nul: bool = false
-    for i in 0..data.len() {
-        if data[i] == 0 {
-            has_nul = true
-        }
-    }
-    if has_nul {
-        bytes_hash_prefix(data)
-    } else {
-        let i: u64 = 0
-        while i < data.len() {
-            if i + 1 < data.len() && data[i] == 13 && data[i + 1] == 10 {
-                norm.push_byte(10)
-                i += 2
-            } else {
-                norm.push_byte(data[i])
-                i += 1
-            }
-        }
-        bytes_hash_prefix(norm)
-    }
-}
-
-priv fn bytes_hash_prefix(data: [u8]) -> str {
-    let d = std.crypto.sha256(data)
-    let alphabet = "0123456789abcdef"
-    let out = ""
-    for i in 0..8 {
-        let b: u8 = d[i]
-        out.push_byte(alphabet.byte((b >> 4).to_u64()))
-        out.push_byte(alphabet.byte((b & 15).to_u64()))
-    }
-    out
 }
 
 priv fn read_json_stop(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
@@ -831,10 +755,6 @@ pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
 
 pub fn merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     begin_merging(root)?
-}
-
-pub fn end_merging(move lock: bones_first.io.Lock) needs { std.sys.Fs } {
-    bones_first.io.unlock(move lock)
 }
 
 pub fn begin_merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
@@ -1268,10 +1188,6 @@ pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs 
 
 priv fn ignore_of(c: std.json.Value) -> Vec<str> {
     f_str_list(c, "ignore")
-}
-
-pub fn manifest_map_of(root: str, ignore: [str]) -> Map<str, str> needs { std.sys.Fs } {
-    manifest_map(root, ignore)
 }
 
 priv fn json_pairs_map(pairs: Vec<(str, str)>) -> std.json.Value {
@@ -1804,16 +1720,6 @@ priv fn parent_rel(rel: str) -> str {
 }
 
 
-priv fn list_remove_str(xs: Vec<str>, want: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for x in xs {
-        if x != want {
-            out.push(x.clone())
-        }
-    }
-    out
-}
-
 priv fn normalize_eol_bytes(data: [u8], crlf: bool) -> Vec<u8> {
     let lf: Vec<u8> = []
     let i: u64 = 0
@@ -2183,10 +2089,6 @@ pub fn me(root: str) -> str {
     "bones --root \"${root}\""
 }
 
-pub fn prompt_line(root: str, tid: str) -> str {
-    "  Run `${me(root)} brief task ${tid}` and do exactly what it says."
-}
-
 priv fn sorted_unique_strs(a: Vec<str>, b: Vec<str>, c: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for x in a {
@@ -2440,7 +2342,10 @@ priv fn finish_merge(
         ask_sync(news, mine.clone(), tid.clone())?
     }
     let weak: Option<std.json.Value> = .None
-    if before {
+    let whole = fstr_or(c, "whole_check", "")
+    if fopt(t, "second_look_of") is .Some(_) || (!whole.is_empty() && fstr_or(t, "check", "") == whole) {
+        weak = .Some(j_bool(false))
+    } else if before {
         weak = x.weak.clone()
     } else if !slow {
         let rw = prove(t.clone(), root.clone(), .None)?
@@ -2915,7 +2820,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             }
         }
     }
-    if mine.is_empty() && !before {
+    if mine.is_empty() && !before && fopt(t, "second_look_of") is .None {
         let base_files = bones_first.state.baseline(root, c.clone())?
         let diff = bones_first.io.changed(map_to_pairs(base_files), map_to_pairs(now.clone()))
         let mut_changed = false
@@ -3173,7 +3078,11 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
     }
     let (s_final, c_final) = load_tasks(root)?
     let ready = ready_tasks(s_final.clone(), c_final.clone())?.0
-    let line = "${tid} is done and merged: ${mine_cur.len()} file(s)."
+    let line = if mine_cur.is_empty() && fopt(t_cur, "second_look_of") is .Some(_) {
+        "${tid} is done: the second look changed nothing."
+    } else {
+        "${tid} is done and merged: ${mine_cur.len()} file(s)."
+    }
     if !free.is_empty() {
         line.push(" Not on its card, but free: ${join_strings(free.clone(), ", ")}.")
     }
@@ -3370,233 +3279,6 @@ pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids
 }
 
 
-pub const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
-
-pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
-    let ign = ignore_of(c.clone())
-    let man = manifest_map(root.clone(), ign.clone())
-    let man_keys = man.keys_view()
-    let man_pairs = map_to_pairs(man.clone())
-    let read_fully = f_str_list(c.clone(), "read_fully")
-    let out = std.json.object()
-    for x in bones_first.state.layers_of(c.clone()) {
-        let ts_json = bones_first.state.tasks_of(x.clone())
-        if ts_json.is_empty() {
-            continue
-        }
-        let lid = fstr_or(x.clone(), "id", "")
-        let ts: Vec<bones_first.taskgraph.Task> = []
-        for t in ts_json {
-            ts.push(to_task(t.clone()))
-        }
-        let waves_val: std.json.Value = match bones_first.taskgraph.waves(ts.clone()) {
-            .Ok(ws) => {
-                let wl: Vec<std.json.Value> = []
-                for w in ws {
-                    wl.push(jlist_str(w.clone()))
-                }
-                jlist_values(wl)
-            }
-            .Err(_) => jlist_values([]),
-        }
-        let chain_val: std.json.Value = match bones_first.taskgraph.longest_chain(ts.clone()) {
-            .Ok(ch) => jlist_str(ch),
-            .Err(_) => jlist_str([]),
-        }
-        let never: Vec<str> = []
-        match bones_first.taskgraph.pairs(ts.clone()) {
-            .Ok(ps) => {
-                for p in ps {
-                    let a = p.0.clone()
-                    let b = p.1.clone()
-                    let shared_uses: std.Set<str> = std.Set.new()
-                    for u in a.uses {
-                        if list_contains(b.uses, u.clone()) {
-                            let _ = shared_uses.insert(u.clone())
-                        }
-                    }
-                    let us: Vec<str> = shared_uses.items()
-                    us.sort_by { q, r => std.text.cmp(q, r) }
-                    for u in us {
-                        never.push("${a.id} and ${b.id} share ${u}")
-                    }
-                }
-            }
-            .Err(_) => {}
-        }
-        let needless_msgs: Vec<str> = []
-        for p in bones_first.taskgraph.needless(ts.clone()) {
-            needless_msgs.push("${p.1} for ${p.0}")
-        }
-        let same_msgs: Vec<str> = []
-        for p in bones_first.taskgraph.same_file(ts.clone()) {
-            same_msgs.push("${p.1} for ${p.0}: ${p.2}")
-        }
-        let folders: Vec<str> = []
-        for t in ts_json {
-            let tid = fstr_or(t.clone(), "id", "")
-            for p in f_str_list(t.clone(), "writes") {
-                let count: u64 = 0
-                for f in man_keys {
-                    if bones_first.io.matches(f.clone(), [p.clone()]) {
-                        count += 1
-                    }
-                }
-                if count > 5 {
-                    folders.push("${tid} may change ${p} (${count} files)")
-                }
-            }
-        }
-        let reads_other: std.Set<str> = std.Set.new()
-        match bones_first.taskgraph.pairs(ts.clone()) {
-            .Ok(ps) => {
-                for p in ps {
-                    let a = p.0.clone()
-                    let b = p.1.clone()
-                    let pairs = [(a.clone(), b.clone()), (b.clone(), a.clone())]
-                    for xy in pairs {
-                        let x = xy.0.clone()
-                        let y = xy.1.clone()
-                        for f in x.shares {
-                            if bones_first.io.matches(f.clone(), y.reads.clone()) && !list_contains(y.shares, f.clone()) {
-                                let _ = reads_other.insert("${y.id} reads ${f}, which ${x.id} shares")
-                            }
-                        }
-                    }
-                }
-            }
-            .Err(_) => {}
-        }
-        let reads_sorted: Vec<str> = reads_other.items()
-        reads_sorted.sort_by { q, r => std.text.cmp(q, r) }
-        let estimated = std.json.object()
-        for t in ts_json {
-            let tid = fstr_or(t.clone(), "id", "")
-            let patterns: Vec<str> = []
-            for p in f_str_list(t.clone(), "reads") {
-                patterns.push(p.clone())
-            }
-            for p in bones_first.state.writes_of(t.clone(), .None) {
-                patterns.push(p.clone())
-            }
-            let n = bones_first.evidence.size_of(root.clone(), patterns, man_pairs.clone(), read_fully.clone())
-            estimated.push(tid, std.json.Value.from_u64(n))
-        }
-        let same_shared: std.Set<str> = std.Set.new()
-        match bones_first.taskgraph.pairs(ts.clone()) {
-            .Ok(ps) => {
-                for p in ps {
-                    let a = p.0.clone()
-                    let b = p.1.clone()
-                    for f in a.shares {
-                        if list_contains(b.shares, f.clone()) {
-                            let names: Vec<str> = []
-                            for t in ts_json {
-                                if list_contains(f_str_list(t.clone(), "shares"), f.clone()) {
-                                    names.push(fstr_or(t.clone(), "id", ""))
-                                }
-                            }
-                            let _ = same_shared.insert("${join_strings(names, ", ")}: ${f}")
-                        }
-                    }
-                }
-            }
-            .Err(_) => {}
-        }
-        let same_shared_sorted: Vec<str> = same_shared.items()
-        same_shared_sorted.sort_by { q, r => std.text.cmp(q, r) }
-        let facts = jobj_pairs([
-            ("waves", waves_val),
-            ("longest_chain", chain_val),
-            ("never_at_the_same_time", jlist_str(never)),
-            ("waits_without_visible_reason", jlist_str(needless_msgs)),
-            ("waits_only_because_both_change_a_file", jlist_str(same_msgs)),
-            ("whole_folders", jlist_str(folders)),
-            ("reads_a_file_others_change_at_the_same_time", jlist_str(reads_sorted)),
-            ("estimated_tokens", estimated.finish()),
-            ("change_the_same_file_at_the_same_time", jlist_str(same_shared_sorted)),
-        ])
-        out.push(lid, facts)
-    }
-    out.finish()
-}
-
-pub fn show_plan(root: str, c: std.json.Value) needs { std.sys.Fs, std.sys.Stdio } fails { bones_first.state.StateError } {
-    let facts = plan_facts(root, c.clone())
-    let max_par = f_u64(c.clone(), "max_parallel") ?? MAX_PARALLEL
-    match facts {
-        .Object { keys: ls, values: vs } => {
-            for i in 0..ls.len() {
-                let lid = std.buf.get(ls, i)
-                let x = std.buf.get(vs, i)
-                let waves = match bones_first.contract.list_items(fget(x.clone(), "waves")) {
-                    .Some(ws) => ws,
-                    .None => [],
-                }
-                let total: u64 = 0
-                let wide: u64 = 0
-                let wave_texts: Vec<str> = []
-                for w in waves {
-                    let items = match bones_first.contract.list_items(w.clone()) {
-                        .Some(v) => v,
-                        .None => [],
-                    }
-                    total += items.len()
-                    if items.len() > wide {
-                        wide = items.len()
-                    }
-                    let ids: Vec<str> = []
-                    for it in items {
-                        if bones_first.contract.as_str(it) is .Some(idv) {
-                            ids.push(idv.clone())
-                        }
-                    }
-                    wave_texts.push(join_strings(ids, " "))
-                }
-                let top = if wide < max_par { wide } else { max_par }
-                let line = "  ${lid}: ${total} tasks, up to ${top} at the same time, in ${waves.len()} wave(s): ${join_strings(wave_texts, " | ")}\n"
-                write_stdout(line)?
-                if wide > max_par {
-                    let m = "    ${wide - max_par} task(s) wait only because of max_parallel (${max_par}): raise it now, after the lock it needs a new review\n"
-                    write_stdout(m)?
-                }
-                let chain = f_str_list(x.clone(), "longest_chain")
-                if waves.len() > 1 {
-                    let m2 = "    longest chain: ${join_strings(chain, " -> ")} (more agents cannot make it shorter)\n"
-                    write_stdout(m2)?
-                }
-                for w in f_str_list(x.clone(), "waits_without_visible_reason") {
-                    let m3 = "    is this wait needed? ${w}: they share no file\n"
-                    write_stdout(m3)?
-                }
-                for w in f_str_list(x.clone(), "waits_only_because_both_change_a_file") {
-                    let m4 = "    is this wait needed? ${w}. If they change different places: shares instead of needs\n"
-                    write_stdout(m4)?
-                }
-                for w in f_str_list(x.clone(), "whole_folders") {
-                    let m5 = "    ${w}: name the files it needs, the folder keeps others away from all of them\n"
-                    write_stdout(m5)?
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-pub fn spawning(root: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
-    let path = bones_first.io.P(root, ["spawn.lock"])
-    match try bones_first.io.try_lock(path) {
-        .Ok(found) => match found {
-            .Some(lock) => {
-                bones_first.io.unlock(move lock)
-                false
-            }
-            .None => true,
-        },
-        .Err(e) => fail err_from_io(e, "wait and try again"),
-    }
-}
-
 pub fn role_entry(role: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let path = match bones_first.state.roles_path() {
         .Some(p) => p,
@@ -3709,183 +3391,6 @@ pub fn role_config(role: str) -> (str, str, Vec<(str, Option<str>)>) needs { std
     }
     (name, command, env_pairs)
 }
-
-pub fn via_command(role: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    match try role_entry(role) {
-        .Ok(r) => match fopt(r, "command") {
-            .Some(v) => if bones_first.contract.is_null(v) { false } else { !bones_first.contract.py_str(v).is_empty() },
-            .None => false,
-        },
-        .Err(_) => false,
-    }
-}
-
-priv fn pad_right(s: str, width: u64) -> str {
-    let out = s.clone()
-    while out.len() < width {
-        out.push_byte(' ')
-    }
-    out
-}
-
-pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
-    let cur = bones_first.state.current(s.clone())
-    let ts: Vec<std.json.Value> = match cur {
-        .Some(lid) => match layer_of(c.clone(), lid) {
-            .Some(x) => bones_first.state.tasks_of(x),
-            .None => {
-                let empty: Vec<std.json.Value> = []
-                empty
-            },
-        },
-        .None => {
-            let empty: Vec<std.json.Value> = []
-            empty
-        },
-    }
-    if ts.is_empty() {
-        fail st_err("this layer has no tasks", "bones status")
-    }
-    let (ready, held) = ready_tasks(s.clone(), c.clone())?
-    for t in ts {
-        let tid = fstr_or(t.clone(), "id", "")
-        let x = match s.tasks.lookup_str(tid.clone()) {
-            .Some(tv) => tv,
-            .None => bones_first.state.TaskState { state: "open".clone() },
-        };
-        let mut_st = if x.state.is_empty() { "open".clone() } else { x.state.clone() }
-        let extra = if list_contains(ready, tid.clone()) {
-            "ready".clone()
-        } else if list_contains(held, tid.clone()) {
-            "waits for a free place or resource".clone()
-        } else {
-            let waiting: Vec<str> = []
-            for n in f_str_list(t.clone(), "needs") {
-                let ns = match s.tasks.lookup_str(n.clone()) {
-                    .Some(tv) => tv.state.clone(),
-                    .None => "open".clone(),
-                }
-                if ns != "done" {
-                    waiting.push(n.clone())
-                }
-            }
-            "waits for ${join_strings(waiting, ", ")}"
-        }
-        if mut_st == "running" && x.left {
-            mut_st = "handed over, needs a fresh worker".clone()
-        } else if mut_st == "running" && ftruthy(t.clone(), "own_lead") {
-            let inner_log = bones_first.io.P(W(root, [tid.clone()]), ["log.jsonl"])
-            if path_is_file(inner_log) {
-                match try bones_first.state.state(W(root, [tid.clone()])) {
-                    .Ok(si) => {
-                        let plan = if si.done is .Some(_) {
-                            "finished".clone()
-                        } else if si.escalated is .Some(_) {
-                            "unfinished".clone()
-                        } else if si.locked is .Some(_) {
-                            let cur_inner = bones_first.state.current(si.clone()) ?? ""
-                            "at ${cur_inner}"
-                        } else {
-                            "being made".clone()
-                        }
-                        mut_st.push(": its own plan is ${plan}")
-                    }
-                    .Err(_) => {}
-                }
-            }
-        }
-        let shown = if mut_st != "open" { mut_st.clone() } else { extra.clone() }
-        let failed = if x.fails > 0 { ", failed ${x.fails}x" } else { "" }
-        let goal = fstr_or(t.clone(), "goal", "")
-        let line = "  ${pad_right(tid.clone(), 6)} ${shown}${failed}: ${goal}\n"
-        write_stdout(line)?
-    }
-    for m in bones_first.checks.waiting_for(s.clone(), "lead".clone()) {
-        let n = f_u64(m.clone(), "n") ?? 0
-        let typ = fstr_or(m.clone(), "type", "")
-        let from = fstr_or(m.clone(), "from", "")
-        let text_msg = fstr_or(m.clone(), "text", "")
-        let line = "  message ${n}, ${typ} from ${from}: ${text_msg}  -> bones reply ${n} lead \"...\"\n"
-        write_stdout(line)?
-    }
-    let hurt: Vec<str> = []
-    for k in s.broken {
-        if s.tasks.lookup_str(k.clone()) is .Some(tv) {
-            if tv.state == "done" {
-                hurt.push(k.clone())
-            }
-        }
-    }
-    if !hurt.is_empty() {
-        let m = "NEXT: bones task again ${hurt[0]} --why \"its check fails in the project and holds up the others\"\n"
-        write_stdout(m)?
-        return
-    }
-    let running: Vec<str> = []
-    for t in ts {
-        let tid = fstr_or(t.clone(), "id", "")
-        if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
-            if tv.state == "running" {
-                running.push(tid.clone())
-            }
-        }
-    }
-    let has_worker_cmd = via_command("worker".clone())
-    let waiting_lead = !bones_first.checks.waiting_for(s.clone(), "lead".clone()).is_empty()
-    let is_spawning = spawning(root.clone())?
-    if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) && waiting_lead && !is_spawning {
-        write_stdout("NEXT: answer the messages to you, then bones spawn\n")?
-    } else if has_worker_cmd && (!ready.is_empty() || !running.is_empty()) {
-        if is_spawning {
-            write_stdout("NEXT: bones wait (spawn is at work); answer questions, then wait again\n")?
-        } else {
-            write_stdout("NEXT: bones spawn (in the background if your shell stops long commands)\n")?
-        }
-    } else if !ready.is_empty() {
-        let prefix = if waiting_lead { "NEXT: answer the messages to you, then " } else { "NEXT: " }
-        let m = "${prefix}bones task start ${join_strings(ready, " ")}\n"
-        write_stdout(m)?
-        if !running.is_empty() {
-            write_stdout("  (at work: ${join_strings(running, ", ")})\n")?
-        }
-    } else if any_left(s.clone(), running.clone()) {
-        write_stdout("NEXT: start a fresh worker for each task that was handed over; it goes on in the same copy:\n")?
-        for tid in running {
-            if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
-                if tv.left {
-                    let m = "${prompt_line(root.clone(), tid.clone())}\n"
-                    write_stdout(m)?
-                }
-            }
-        }
-    } else if !running.is_empty() {
-        let m = "NEXT: answer open messages, then bones wait, again and again until ${join_strings(running.clone(), ", ")} hand in; meanwhile change nothing in their files. If a worker has ended without handing in, start a fresh one, it goes on in the same copy:\n"
-        write_stdout(m)?
-        for tid in running {
-            let m2 = "${prompt_line(root.clone(), tid.clone())}\n"
-            write_stdout(m2)?
-        }
-    } else if waiting_lead {
-        write_stdout("NEXT: answer the messages to you, then bones check\n")?
-    } else if s.repair == cur {
-        let m = "NEXT: every task is done, but the layer is not right yet: ${REPAIR}\n"
-        write_stdout(m)?
-    } else {
-        write_stdout("NEXT: every task is done. bones check\n")?
-    }
-}
-
-priv fn any_left(s: bones_first.state.State, running: [str]) -> bool {
-    for tid in running {
-        if s.tasks.lookup_str(tid.clone()) is .Some(tv) {
-            if tv.left {
-                return true
-            }
-        }
-    }
-    false
-}
-
 
 pub fn card_digest(t: std.json.Value) -> str {
     match t {

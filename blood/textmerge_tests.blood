@@ -233,7 +233,7 @@ test "no trailing newline is preserved" {
     assert_file_golden("one\ntwo\nthree", "one\nMINE\nthree", "one\nTHEIRS\nthree", ("yours", "theirs"), "one\n<<<<<<< yours\nMINE\n======= and here the other version\nTHEIRS\n>>>>>>> theirs\nthree", 1)
 }
 
-test "golden line vectors from python" {
+test "golden line golden vectors" {
     let base: Vec<str> = ["a\n", "b\n", "c\n", "d\n", "e\n"]
     let mine: Vec<str> = ["a\n", "B\n", "c\n", "d\n", "e\n"]
     let theirs: Vec<str> = ["a\n", "b\n", "c\n", "D\n", "e\n"]
@@ -297,7 +297,7 @@ test "golden line vectors from python" {
     assert_line_golden(base12, mine12, theirs12, ("yours", "theirs"), "\nb\n", 0)
 }
 
-test "golden file vectors from python" {
+test "golden file golden vectors" {
     assert_file_golden("a\r\nb\r\nc", "A\r\nb\r\nc", "a\r\nb\r\nC", ("yours", "theirs"), "A\r\nb\r\nC", 0)
     assert_file_golden("a\nb\nc\n", "A\nb\nc\n", "a\r\nb\r\nC\r\n", ("yours", "theirs"), "A\r\nb\r\nC\r\n", 0)
     assert_file_golden("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\nb\nC\n", ("yours", "theirs"), "A\nb\nC\n", 0)
@@ -404,7 +404,7 @@ priv fn lines_over_limit() -> Vec<u8> {
     std.bytes.of_str(s)
 }
 
-test "random differential golden vectors from python" {
+test "random differential golden golden vectors" {
     let b: Vec<str> = ["0\n", "0\n", "2\n", "1\n", "1\n", "1\n", "0\n", "4\n", "0\n", "4\n"]
     let m: Vec<str> = ["0\n", "0\n", "2\n", "m4\n", "m4\n", "1\n", "1\n", "1\n", "m1\n", "m1\n", "0\n", "4\n"]
     let t: Vec<str> = ["t1\n", "t1\n", "0\n", "2\n", "t3\n", "t3\n", "1\n", "1\n", "0\n", "4\n", "0\n", "4\n"]
@@ -447,7 +447,7 @@ test "random differential golden vectors from python" {
     assert_line_golden(b, m, t, ("yours", "theirs"), "m0\n0\nt5\n", 0)
 }
 
-test "random differential file golden vectors from python" {
+test "random differential file golden golden vectors" {
     assert_file_golden("1\r\n0\r\n2\r\n3\r\n", "1\r\nm4\r\nm4\r\n0\r\n2\r\n3\r\n", "2\r\n3\r\n", ("yours", "theirs"), "<<<<<<< yours\r\n1\r\nm4\r\nm4\r\n0\r\n======= and here the other version\r\n>>>>>>> theirs\r\n2\r\n3\r\n", 1)
     assert_file_golden("1\n1\n1\n0\n0\n1\n4\n3\n", "1\n1\n1\n0\n0\n1\n4\n3\n", "1\n1\n1\n0\n0\n1\n4\n3\n", ("yours", "theirs"), "1\n1\n1\n0\n0\n1\n4\n3\n", 0)
     assert_file_golden("0\r\n4\r\n3\r\n", "0\r\n4\r\n3\r\n", "0\r\n4\r\n3\r\n", ("yours", "theirs"), "0\r\n4\r\n3\r\n", 0)
@@ -460,7 +460,7 @@ test "random differential file golden vectors from python" {
     assert_file_golden("1\n4\n", "1\n4\n", "1\n4\n", ("yours", "theirs"), "1\n4\n", 0)
 }
 
-test "large deep Myers edits match python golden" {
+test "large deep Myers edits match golden" {
     let base: Vec<str> = []
     for i in 0..600 {
         let line = "v"

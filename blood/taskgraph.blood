@@ -119,25 +119,6 @@ priv fn lex(pattern: str) -> std.Vec<Token> {
     out
 }
 
-priv fn token_text(t: Token) -> str {
-    match t {
-        .SlashGlob => "**/",
-        .InSlash => "in/",
-        .GlobStar => "**",
-        .Star => "*",
-        .Question => "?",
-        .Char { cp } => std.text.from_scalar(cp),
-    }
-}
-
-pub fn tokens(pattern: str) -> std.Vec<str> {
-    let out: std.Vec<str> = []
-    for t in lex(pattern) {
-        out.push(token_text(t))
-    }
-    out
-}
-
 priv fn fixed(pattern: str) -> str {
     let p = normalize(pattern)
     for i in 0..p.len() {

@@ -9,7 +9,9 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 ## How
 
-`bones plan` writes the first draft: one card per result (`result` says which; the worker sees that request as `your_part`, and all of the user's words); a file that several results name goes into `shares`. Fill in each `check` (`whole_check` is allowed when there is nothing narrower), then join or split.
+`bones plan` writes the first draft: per result a card (`result` says which; the worker sees that request as `your_part`, and all of the user's words) and its **second look** (`S1`, `second_look_of`, `needs` and `replaces` T1, same `result`, `writes`, `shares`, `check`); a file that several results name goes into `shares`. `check` is `whole_check`; name a narrower one where the whole takes long. Join or split cards together with their second looks. Cards with `result` need no `gives` or `assumes`, and none of them goes without a second look.
+
+A second look is a fresh agent that assumes the work misses something, tries it and repairs; it may hand in unchanged. When the verifier fails a request criterion, the program opens the last card of that result again with what was seen: three failed attempts per card, then it is given up.
 
 1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Empty files the skeleton needs belong into `touch` of the skeleton as well, otherwise they count as early work of the later layer. Everything a task would otherwise have to guess belongs there.
 2. Cut the next layer where the fewest things cross the line: by result (export, search, chapter 3), not by job title (design, coding, testing).
@@ -19,12 +21,12 @@ Do not cut when a part would have to guess what another one decides, or when han
 {"id": "T2",
  "goal": "the API returns every report of a month",
  "needs": [],
- "reads": ["docs/format.md", "src/db.py"],
- "writes": ["src/api/**", "tests/test_api.py"],
+ "reads": ["docs/format.md", "src/db.sh"],
+ "writes": ["src/api/**", "tests/api_test.sh"],
  "gives": "GET /reports?month=YYYY-MM returns a JSON list as described in docs/format.md; an empty month gives []",
  "assumes": ["dates are UTC", "amounts are whole cents"],
  "uses": ["test database"],
- "check": "python -m pytest tests/test_api.py"}
+ "check": "sh tests/api_test.sh"}
 ```
 
 | Field | Meaning |
@@ -44,7 +46,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 4. Give the layer a criterion that tests **all parts together**. Tasks prove the parts, only this proves the whole.
 5. `bones status` shows the waves and the longest chain. More agents do not shorten that chain, a format settled earlier does.
 
-**Searching, checking, reading a lot?** One agent overlooks things, and no command can show what is missing. Plan a second wave: fresh readers for the same material who first look themselves and only then compare (`needs` and `replaces` the first).
+**Searching, checking, reading a lot?** One agent overlooks things, and no command can show what is missing. `plan` adds the second wave for cards with `result`; for others add it yourself: fresh readers for the same material who first look themselves and only then compare (`needs` and `replaces` the first).
 
 ## When two tasks may run at the same time
 

@@ -2,6 +2,7 @@
 
 Others work on other tasks of the same project right now. You cannot see their unfinished work, and they cannot see yours.
 
+- `the_users_own_words` decide what is wanted; your card only says which part is yours (`your_part`). An example in a request is an example: do the same for the forms close to it.
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
 - Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.

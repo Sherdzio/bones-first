@@ -1,15 +1,18 @@
 namespace bones_first.measure
 
-pub const NEXT_LIST: str = "list every separate result the user asked for and the files each will change, looking into the project only as far as that needs, then bones plan"
+pub const NEXT_LIST: str = "list in results what the user asked for (several requests -> one result each; one large thing -> its big parts) and the files each will change, looking into the project only as far as that needs, then bones plan"
 
-pub const NEXT_AUTO: str = "fill in .bones/contract.json: every separate result the user asked for, the files each will change, whole_check; then bones plan"
+pub const NEXT_AUTO: str = "fill in .bones/contract.json: results (several requests -> one result each; one large thing -> its big parts), the files each will change, whole_check; then bones plan"
+
+pub const ONE_LARGE: str = "one large thing: list its parts that can be built side by side (for example frontend, backend, import) as results, and keep the decision they share as the frame"
 
 pub const AUTO_PROBLEM: str = "size is auto: list every result with the files it will change, then bones plan"
 
 pub const JUDGE_REQUEST: str = "Do what a user would do with this result, in his own words as given. Try every example of the request and at least five cases the request does not spell out: other spellings and arguments of the same thing, its neighbours, every other place where the same input is read, changed or written. Does each behave as the request means it, and does what has to stay still work?"
 
 priv const MAX_RESULTS: u64 = 200
-priv const SMALL_LIMIT: u64 = 3
+priv const SMALL_RESULTS: u64 = 3
+pub const SMALL_FILES: u64 = 8
 priv const GOAL_CHARS: u64 = 15
 
 priv struct Result1 {
@@ -97,8 +100,20 @@ pub fn no_frame(c: std.json.Value) -> bool {
     }
 }
 
-pub fn one_result(c: std.json.Value) -> bool {
-    items_of(c, "results").len() == 1
+pub fn has_results(c: std.json.Value) -> bool {
+    !items_of(c, "results").is_empty()
+}
+
+pub fn card_results(card: std.json.Value) -> Vec<str> {
+    let raw = field_or_null(card, "result")
+    if bones_first.contract.as_str(raw) is .Some(one) {
+        return [one]
+    }
+    let out: Vec<str> = []
+    for x in bones_first.contract.list_items(raw) ?? [] {
+        out.push(bones_first.contract.as_str(x) ?? "")
+    }
+    out
 }
 
 pub fn only_proof(c: std.json.Value, layer: std.json.Value) -> bool {
@@ -203,6 +218,22 @@ pub fn result_problems(c: std.json.Value) -> Vec<str> {
     }
     let asked: Vec<str> = []
     for x in bones_first.contract.layers_of(c) {
+        for t in items_of(x, "tasks") {
+            if !bones_first.contract.has_field(t, "result") {
+                continue
+            }
+            let named = card_results(t)
+            let unknown = for rid in named {
+                if !has(ids, rid) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if named.is_empty() || unknown {
+                e.push("${str_of(t, "id")}: result names no entry of results")
+            }
+        }
         for k in items_of(x, "criteria") {
             if !bones_first.contract.has_field(k, "result") {
                 continue
@@ -248,7 +279,7 @@ pub fn auto_contract(goal: str, kind: str, skip: [str]) -> std.json.Value {
     sharpened.push("understood", jtext("TODO"))
     let first = std.json.object()
     first.push("id", jtext("R1"))
-    first.push("what", jtext("TODO: one separate thing the user asked for, in his words"))
+    first.push("what", jtext("TODO: one thing the user asked for, in his words (several requests -> one result each; one large thing -> its big parts)"))
     first.push("files", jtexts(["TODO: files that will change for it"]))
     let results: Vec<std.json.Value> = []
     results.push(first.finish())
@@ -295,14 +326,31 @@ priv fn all_files(rs: [Result1]) -> Vec<str> {
     out
 }
 
-pub fn is_small(results: u64, files: u64) -> bool {
-    results == 1 || (files <= SMALL_LIMIT && results <= SMALL_LIMIT)
+pub fn is_small(results: u64, files: u64, tokens: u64, limit: u64) -> bool {
+    results <= SMALL_RESULTS && files <= SMALL_FILES && tokens <= limit / 2
 }
 
-priv fn measure(root: str, rs: [Result1]) -> Measure needs { std.sys.Fs } {
+priv fn names_many(root: str, file: str) -> bool needs { std.sys.Fs } {
+    if file.ends_with("/") || file.contains("*") || file.contains("?") || file.contains("[") {
+        return true
+    }
+    match try std.sys.Fs.list(std.path.join_in(std.path.host_flavor(), root, file)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn measure(root: str, rs: [Result1], limit: u64) -> Measure needs { std.sys.Fs } {
     let files = all_files(rs)
     let tokens = bones_first.evidence.size_of_tree(root, files, [])
-    let small = is_small(rs.len(), files.len())
+    let many = for f in files {
+        if names_many(root, f) {
+            break true
+        }
+    } else {
+        false
+    }
+    let small = !many && is_small(rs.len(), files.len(), tokens, limit)
     Measure { results: rs.len(), files, tokens, small }
 }
 
@@ -394,6 +442,7 @@ priv fn card(n: u64, r: Result1, rs: [Result1]) -> std.json.Value {
     if !shared.is_empty() {
         t.push("shares", jtexts(shared))
     }
+    t.push("result", jtext(r.id))
     t.push("gives", jtext("${r.what} works as the user's words say"))
     t.push("assumes", jtexts(["nothing beyond the user's words"]))
     t.push("check", jtext("TODO: the command that shows this one is done"))
@@ -466,7 +515,14 @@ priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.En
         fail refuse(problems, "fix .bones/contract.json, then bones plan")
     }
     let rs = read_results(c)
-    let m = measure(root, rs)
+    let limit: u64 = match bones_first.contract.as_int(field_or_null(c, "context_limit")) {
+        .Some(n) => if n > 0 { n.to_u64() } else { bones_first.evidence.current_user_limit() },
+        .None => bones_first.evidence.current_user_limit(),
+    }
+    let m = measure(root, rs, limit)
+    if !m.small && rs.len() == 1 {
+        fail refuse([ONE_LARGE], "fix .bones/contract.json, then bones plan")
+    }
     let next = written(c, rs, m.small)
     let path = bones_first.io.P(root, ["contract.json"])
     match try bones_first.io.write_json(path, next) {

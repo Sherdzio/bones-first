@@ -894,7 +894,9 @@ pub fn rules_of(c: std.json.Value) -> std.Set<str> {
     if kind == "research" {
         out.insert("sources")
     } else if kind == "code" && !small {
-        out.insert("conflicts")
+        if !bones_first.measure.no_frame(c) {
+            out.insert("conflicts")
+        }
         out.insert("must_fail")
     }
     match field(c, "rules") {
@@ -1242,12 +1244,12 @@ priv fn is_reserved(name: str) -> bool {
 priv fn is_card_field(k: str) -> bool {
     k == "assumes" || k == "check" || k == "expect" || k == "gives" || k == "goal" || k == "id"
         || k == "must_fail" || k == "name" || k == "needs" || k == "note" || k == "own_lead"
-        || k == "reads" || k == "replaces" || k == "shares" || k == "timeout" || k == "uses"
+        || k == "reads" || k == "replaces" || k == "result" || k == "shares" || k == "timeout" || k == "uses"
         || k == "why_waits" || k == "writes"
 }
 
 priv fn card_fields_sorted() -> str {
-    "assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, shares, timeout, uses, why_waits, writes"
+    "assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, shares, timeout, uses, why_waits, writes"
 }
 
 priv fn field_list_valid(v: std.json.Value, key: str) -> bool {

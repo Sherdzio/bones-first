@@ -181,7 +181,8 @@ test "init auto writes only the fields of the measurement and asks for the resul
         let root: str = t.path()
         let res = start(root, "code")?
         assert res.error is .None
-        assert res.lines[res.lines.len() - 1] == "NEXT: list every separate result the user asked for and the files each will change, looking into the project only as far as that needs, then bones plan"
+        assert res.lines[res.lines.len() - 1] == "NEXT: ${bones_first.measure.NEXT_LIST}"
+        assert bones_first.measure.NEXT_LIST.contains("several requests -> one result each; one large thing -> its big parts")
         let c = contract(root)?
         let keys = bones_first.contract.object_keys(c.clone()) ?? []
         assert std.text.join(keys, " ") == "sharpened goal kind size rules out_of_scope questions skip_topics results whole_check"
@@ -250,7 +251,7 @@ test "plan refuses what is not ready and says where" {
     }
 }
 
-test "one result is small even with many files and may change them all" {
+test "one result is small up to eight files and may change them all" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-one")?
         defer std.test.TempDir.close_quiet(move t)
@@ -310,15 +311,16 @@ test "few files and few results are small, and without whole_check the request i
         assert s_of(k[0].clone(), "id") == "L1.1" && s_of(k[0].clone(), "text") == "list" && s_of(k[2].clone(), "id") == "L1.3"
         assert bones_first.contract.contract_problems(c, REQUEST).is_empty()
         assert bones_first.commands_core.cmd_lock(root.clone()).error is .None
-        for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt"] {
             put_text(root, f, "changed\n")?
         }
         let dry = bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: true })
-        assert has_part(problems_of(dry.clone()), "4 files changed: too big for size small") || has_part(dry.lines.clone(), "4 files changed: too big for size small")
-        assert !bones_first.measure.is_small(4, 3)
-        assert !bones_first.measure.is_small(3, 4)
-        assert bones_first.measure.is_small(1, 40)
-        assert bones_first.measure.is_small(3, 3)
+        assert has_part(problems_of(dry.clone()), "9 files changed: too big for size small") || has_part(dry.lines.clone(), "9 files changed: too big for size small")
+        assert !bones_first.measure.is_small(4, 3, 10, 100000)
+        assert !bones_first.measure.is_small(1, 9, 10, 100000)
+        assert !bones_first.measure.is_small(2, 2, 50001, 100000)
+        assert bones_first.measure.is_small(1, 8, 10, 100000)
+        assert bones_first.measure.is_small(3, 8, 50000, 100000)
     }
 }
 
@@ -427,5 +429,56 @@ test "a list of thirty results gives thirty cards, thirty request criteria" {
         let last = l_of(layers[2].clone(), "criteria")
         assert last.len() == 30 && s_of(last[29].clone(), "id") == "L3.30"
         assert bones_first.contract.contract_problems(filled(c), REQUEST).is_empty()
+    }
+}
+
+test "plan refuses one large thing listed as one result" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-large")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "big.txt", std.text.repeat("word ", 60000))?
+        put_text(root, "web/page.txt", "x\n")?
+        let _ = start(root, "general")?
+        for files in [["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt"].to_vec(), ["src/**"].to_vec(), ["web"].to_vec(), ["docs/"].to_vec()] {
+            let one: Vec<std.json.Value> = []
+            one.push(entry("R1", "build the whole notes application", files.view_of()))
+            fill(root, one, "")?
+            let res = bones_first.measure.cmd_plan(root.clone())
+            assert problems_of(res.clone())[0] == bones_first.measure.ONE_LARGE
+            assert next_of(res) == "fix .bones/contract.json, then bones plan"
+        }
+        let heavy: Vec<std.json.Value> = []
+        heavy.push(entry("R1", "build the whole notes application", ["big.txt"]))
+        fill(root, heavy, "")?
+        save(root, with(contract(root)?, "context_limit", std.json.Value.from_u64(20000)))?
+        assert problems_of(bones_first.measure.cmd_plan(root.clone()))[0] == bones_first.measure.ONE_LARGE
+        assert s_of(contract(root)?, "size") == "auto"
+    }
+}
+
+test "cards know their result, workers see the users words and a list without frame needs no conflict check" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-words")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "code")?
+        fill(root, four(), "")?
+        save(root, with(contract(root)?, "frame", .Str("".clone())))?
+        assert bones_first.measure.cmd_plan(root.clone()).error is .None
+        let done = filled(contract(root)?)
+        assert s_of(l_of(l_of(done.clone(), "layers")[0].clone(), "tasks")[1].clone(), "result") == "R2"
+        assert !bones_first.contract.rules_of(done.clone()).contains_str("conflicts")
+        assert bones_first.contract.rules_of(done.clone()).contains_str("must_fail")
+        assert bones_first.contract.rules_of(with(done.clone(), "frame", .Str("a format".clone()))).contains_str("conflicts")
+
+        let l = l_of(done.clone(), "layers")[0].clone()
+        let cards = l_of(l.clone(), "tasks")
+        let joined = with(cards[0].clone(), "result", parse_j(r#"["R1","R2"]"#))
+        let stray = with(cards[1].clone(), "result", .Str("R9".clone()))
+        let bad = with(l, "tasks", list_value([joined, stray, cards[2].clone(), cards[3].clone()]))
+        let p = bones_first.contract.contract_problems(with(done, "layers", list_value([bad, l_of(done, "layers")[1].clone()])), REQUEST)
+        assert has_part(p.clone(), "T2: result names no entry of results")
+        assert !has_part(p, "T1: result")
     }
 }

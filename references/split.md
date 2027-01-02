@@ -9,7 +9,7 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 ## How
 
-`bones plan` writes the first draft: one card per result; a file that several results name goes into `shares`. Fill in each `check` (`whole_check` is allowed when there is nothing narrower), then join or split.
+`bones plan` writes the first draft: one card per result (`result` says which; the worker sees that request as `your_part`, and all of the user's words); a file that several results name goes into `shares`. Fill in each `check` (`whole_check` is allowed when there is nothing narrower), then join or split.
 
 1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Empty files the skeleton needs belong into `touch` of the skeleton as well, otherwise they count as early work of the later layer. Everything a task would otherwise have to guess belongs there.
 2. Cut the next layer where the fewest things cross the line: by result (export, search, chapter 3), not by job title (design, coding, testing).
@@ -58,7 +58,7 @@ The critic checks what a script cannot see: whether they assume the same.
 
 **A file everybody needs to change** is no reason to queue. If each one touches a different place, put it into `shares` of each. If they would touch the same lines (one long list, one version number), give it one owner: a last task that puts it together, or an earlier layer that prepares a place for each part.
 
-**Several requests at once** (a list of bugs, chapters, records) are usually as many independent tasks. Start from one card per item and join only those that really need each other's result or would change the same lines.
+**Several requests at once** (a list of bugs, chapters, records) -> one result each, usually as many independent tasks. **One large thing** -> its big parts as results (frontend, backend, import), the decision they share as the frame; `plan` refuses a large thing listed as one. Start from one card per item and join only those that really need each other's result or would change the same lines.
 
 ## Running it
 

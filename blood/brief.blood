@@ -54,6 +54,7 @@ priv const ROLE_WORKER: str = """
 
 Do exactly one layer: `do_now`. The layers above it are not your concern yet, even if they look easy.
 
+- `the_users_own_words` decide what is wanted; the layer only says which part is due now. An example in a request is an example: do the same for the forms close to it.
 - Read what exists before you change it.
 - Change only files listed in `may_change`, and only as much as this layer needs.
 - Do the whole piece yourself, including its checks. Do not hand half of it on.
@@ -142,6 +143,7 @@ priv const ROLE_TASK: str = """
 
 Others work on other tasks of the same project right now. You cannot see their unfinished work, and they cannot see yours.
 
+- `the_users_own_words` decide what is wanted; your card only says which part is yours (`your_part`). An example in a request is an example: do the same for the forms close to it.
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
 - Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
@@ -2351,6 +2353,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         let layer_x = ls[k].clone()
         data.push("goal", fget(c.clone(), "goal"))
+        data.push("the_users_own_words", opt_json(s.request.clone()))
         let doubts = doubt_lines(s, c, .None)
         if !doubts.is_empty() {
             data.push("known_doubts_about_the_plan", str_list_value(doubts))
@@ -2653,6 +2656,26 @@ pub fn cmd_brief(root: str, role: str, layer: Option<str>, task: Option<str>, on
 }
 
 
+priv fn your_part(c: std.json.Value, card: std.json.Value) -> Option<std.json.Value> {
+    let ids = bones_first.measure.card_results(card)
+    let parts: Vec<std.json.Value> = []
+    for r in f_list(c, "results") {
+        if list_has(ids, fstr_or(r, "id", "")) {
+            let o = std.json.object()
+            o.push("id", fget(r, "id"))
+            o.push("what", fget(r, "what"))
+            parts.push(o.finish())
+        }
+    }
+    if parts.is_empty() {
+        .None
+    } else if parts.len() == 1 {
+        .Some(parts[0].clone())
+    } else {
+        .Some(value_list(parts))
+    }
+}
+
 pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     let tid_v: str = match nonempty_opt(tid.clone()) {
         .Some(v) => v,
@@ -2798,6 +2821,10 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     }
     let data = std.json.object()
     data.push("goal_of_the_whole", fget(c.clone(), "goal"))
+    data.push("the_users_own_words", opt_json(s.request.clone()))
+    if your_part(c, card_eff) is .Some(part) {
+        data.push("your_part", part)
+    }
     data.push("your_task", card_eff.clone())
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))

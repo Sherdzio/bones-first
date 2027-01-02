@@ -1,6 +1,6 @@
 ---
 name: bones-first
-description: Keeps an agent honest on any multi-step task - code, research, writing, planning, operations. Sharpens a rough request, puts the big picture before the details, cuts large work into tasks that agents do in parallel without collisions, and lets nothing count as done without proof. A small script enforces it: an independent critic before the work, checks, an independent verifier after it, a proven cause after three failures. Use when a task has several steps or is too large for one agent, when quality matters more than speed, when work must be verified, when an agent skips steps, polishes details too early, goes in circles or says "done" without evidence. Not for one-line answers or trivial edits.
+description: "Keeps an agent honest on any multi-step task - code, research, writing, planning, operations. Sharpens a rough request, puts the big picture before the details, cuts large work into tasks that agents do in parallel without collisions, and lets nothing count as done without proof. A small script enforces it: an independent critic before the work, checks, an independent verifier after it, a proven cause after three failures. Use when a task has several steps or is too large for one agent, when quality matters more than speed, when work must be verified, when an agent skips steps, polishes details too early, goes in circles or says 'done' without evidence. Not for one-line answers or trivial edits."
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Blood 0.0.25+ and the native `bones` binary built from `blood/` (see README). No network at runtime.
 metadata:
@@ -37,15 +37,15 @@ A role with its own command: `bones ask critic|worker|verifier|diagnose` sends t
 
 ## 1. Plan: `.bones/contract.json`
 
-The user gives a vision. Understanding it, planning and splitting are **your** job: never tell the user to phrase it better or to ask for agents.
+Understanding the request, planning and splitting are **your** job: never tell the user to phrase it better or to ask for agents.
 
-**Measure first.** Fill in `understood`, `goal`, `whole_check` (the command that proves the whole project, or `""`) and `results`: one entry per separate thing the user asked for, in his words, with the files it will change. Look into the project only as far as that needs. No shared decision or format behind the results? Set `"frame": ""`. Then `bones plan`. One result, or at most 3 results in 3 files, is small: one layer, no critic. Anything else gets one task per result. Either way the user's words become a question for the verifier. Tell the user in two or three sentences what you understood and go on.
+**Measure first.** Fill in `understood`, `goal`, `whole_check` (the command that proves the whole project, or `""`) and `results`, with the files each changes: several requests -> one result each, in his words; one large thing -> its big parts. Look into the project only as far as that needs. No shared decision or format behind the results? Set `"frame": ""`. Then `bones plan`. At most 3 results in 8 files, cheap to read, are small: one layer, no critic. Anything else gets one task per result. Either way the user's words become a question for the verifier. Tell the user in two or three sentences what you understood and go on.
 
 **Then edit the draft.** Replace every TODO; join or split cards. Every criterion has one kind of proof: `check`, a command that ends with exit code 0 (prefer this), or `judge`, a question for the verifier plus `watch`, the files it depends on. Words such as "good" or "works properly" are refused. Files only the checks need go into `prepared`, as does a format all parts rest on; the lock freezes them. Put into `questions` what you assumed: nobody answers after the start. Fields: [references/contract.md](references/contract.md). Order of layers: [references/order.md](references/order.md). Cards: [references/split.md](references/split.md).
 
 ## 2. Conflicts, critic, lock
 
-- With kind `code` (not on small tasks): look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan.
+- Kind `code`, unless small or `"frame": ""`: look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan.
 - Try each `check` command once. "The file is not there yet" is fine; a command that can never run is not.
 - `bones brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones critic FILE`.
 - Only `blocking` findings send the plan back; after two reviews you lock anyway.

@@ -50,7 +50,7 @@ Where the folder goes:
 ## How it works
 
 1. **Measure:** the agent lists what you asked for and the files each thing will change.
-2. **Cut:** a small job stays in one layer; a larger one becomes one task per result, in layers.
+2. **Cut:** a small job stays in one layer; a larger one becomes tasks of one to four results each, in layers.
 3. **Critic:** a fresh agent attacks a larger plan, at most twice; only blocking findings send it back.
 4. **Lock:** the goal and what counts as proof are frozen.
 5. **Work:** tasks that do not wait for each other run in parallel, each in its own copy of the project.

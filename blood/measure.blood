@@ -18,6 +18,8 @@ priv const GOAL_CHARS: u64 = 15
 priv const WHOLE_LIMIT: u64 = 600
 priv const WHOLE_SLOW: u64 = 60
 priv const WAVE_LEAST: u64 = 4
+priv const SINGLE_CARDS: u64 = 8
+priv const MOST_ON_A_CARD: u64 = 4
 priv const WAVE_MOST: u64 = 32
 priv const TODO_CHECK: str = "TODO: the command that shows this one is done"
 
@@ -448,7 +450,7 @@ priv fn pair_of(n: u64, parts: [Result1], rs: [Result1], whole: str) -> Vec<std.
     let own: Vec<str> = []
     let shared: Vec<str> = []
     for f in all_files(parts) {
-        if parts.len() == 1 && named_by(rs, f) > 1 {
+        if named_by(rs, f) > named_by(parts, f) {
             shared.push(f.clone())
         } else {
             own.push(f.clone())
@@ -505,6 +507,57 @@ priv fn small_layers(rs: [Result1], whole: str) -> Vec<std.json.Value> {
     out
 }
 
+pub fn on_a_card(results: u64) -> u64 {
+    std.num.clamp((results + SINGLE_CARDS - 1) / SINGLE_CARDS, 1, MOST_ON_A_CARD)
+}
+
+priv fn common(parts: [Result1], r: Result1) -> u64 {
+    let n: u64 = 0
+    for f in r.files {
+        if named_by(parts, f) > 0 {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn bundles(rs: [Result1]) -> Vec<Vec<Result1>> {
+    let most = on_a_card(rs.len())
+    let taken: Vec<bool> = []
+    for _ in rs {
+        taken.push(false)
+    }
+    let out: Vec<Vec<Result1>> = []
+    for first in 0..rs.len() {
+        if taken[first] {
+            continue
+        }
+        taken[first] = true
+        let parts: Vec<Result1> = [rs[first].clone()]
+        while parts.len() < most {
+            let best: Option<u64> = .None
+            for i in first..rs.len() {
+                let better = match best {
+                    .Some(b) => common(parts, rs[i]) > common(parts, rs[b]),
+                    .None => true,
+                }
+                if !taken[i] && better {
+                    best = .Some(i)
+                }
+            }
+            match best {
+                .Some(b) => {
+                    taken[b] = true
+                    parts.push(rs[b].clone())
+                },
+                .None => break,
+            }
+        }
+        out.push(parts)
+    }
+    out
+}
+
 priv fn split_layers(rs: [Result1], whole: str, frame: bool) -> Vec<std.json.Value> {
     let none: Vec<std.json.Value> = []
     let out: Vec<std.json.Value> = []
@@ -514,8 +567,9 @@ priv fn split_layers(rs: [Result1], whole: str, frame: bool) -> Vec<std.json.Val
         out.push(layer_value("L1", 1, "Frame", none, first))
     }
     let cards: Vec<std.json.Value> = []
-    for i in 0..rs.len() {
-        for x in pair_of(i + 1, [rs[i].clone()], rs, whole) {
+    let groups = bundles(rs)
+    for i in 0..groups.len() {
+        for x in pair_of(i + 1, groups[i], rs, whole) {
             cards.push(x.clone())
         }
     }
@@ -534,7 +588,7 @@ priv fn written(c: std.json.Value, rs: [Result1], small: bool, processors: u64) 
     let whole = std.text.trim(str_of(c, "whole_check")).clone()
     let next = with_field(c, "size", jtext(if small { "small" } else { "standard" }))
     next = with_field(next, "in_scope", jtexts(all_files(rs)))
-    let wave: u64 = if small { 1 } else { rs.len() }
+    let wave: u64 = if small { 1 } else { bundles(rs).len() }
     let most: u64 = std.num.clamp(processors * 4, WAVE_LEAST, WAVE_MOST)
     next = with_field(next, "max_parallel", std.json.Value.from_u64(std.num.min(most, wave)))
     if small {
@@ -621,7 +675,7 @@ priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.En
     }
     let m = measure(root, rs, limit)
     if !m.small && rs.len() == 1 {
-        fail refuse([ONE_LARGE], "fix .bones/contract.json, then bones plan")
+        fail refuse([ONE_LARGE, measured_line(m)], "fix .bones/contract.json, then bones plan")
     }
     let next = written(c, rs, m.small, bones_first.checks.processors())
     let path = bones_first.io.P(root, ["contract.json"])

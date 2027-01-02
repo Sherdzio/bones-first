@@ -71,10 +71,10 @@ Finished layers that break again three times start a search too. A search means:
 
 ## 5. Finish and report
 
-`bones finish` writes `.bones/REPORT.md`. Then tell the user, briefly and in their language:
+`bones finish` writes `.bones/REPORT.md`; `bones gate` says whether it counts as a pass. Then tell the user briefly, in their language:
 1. the result,
 2. the proof for each criterion,
-3. everything under **Not proven**, word for word,
+3. all under **Not proven**, word for word,
 4. what you noticed but did not change.
 
 ## Rules
@@ -82,8 +82,8 @@ Finished layers that break again three times start a search too. A search means:
 - Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict in another name. No fresh context to be had: `bones alone --why "..."`; the work goes on and ends unfinished. Only the user may allow you to review yourself: `"allow_self_review": true`.
 - Never weaken a check to pass it.
 - `decide` records a later message of the **user**, never your own.
-- If the user is wrong about a fact, say so and give the source.
-- Facts carry a source; conclusions are marked as conclusions, the rest is marked as unverified. Never invent a source.
+- If the user is wrong on a fact, say so, with the source.
+- Facts carry a source; conclusions are marked as conclusions, the rest as unverified. Never invent a source.
 - "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones cover`.
 - "Go deeper" means new sources and a new angle (`round: 2` in the claims), not the same answer in longer form.
 - Topics the user never wants to hear about unless he asks: `bones roles --skip "TOPIC" ...` puts them into every new task. Do not choose any yourself. A concrete, severe danger still gets one sentence.
@@ -92,7 +92,7 @@ Finished layers that break again three times start a search too. A search means:
 
 `bones run COMMAND` shows only the telling lines; search the rest with `bones out N --grep WORD`. Do many small steps in one script. More: [references/tokens.md](references/tokens.md).
 
-A fresh subagent that can run commands needs no pasted brief: tell it to run `bones --root PROJECT brief critic` (or `brief verifier --only L3.1`) and to do what it says.
+A subagent that runs commands needs no pasted brief: let it run `bones --root PROJECT brief critic` (or `brief verifier --only L3.1`) and obey.
 
 ## Several agents
 

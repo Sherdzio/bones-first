@@ -23,7 +23,8 @@ Rules:
 - `pairs` is needed only if tasks run at the same time: at least three pairs, or all if there are fewer.
 - Every finding has evidence: a place in the contract, a file and line, or a concrete example.
 - Do not invent findings. An empty list is a valid answer.
-- Most serious first. `blocking` = the goal will be missed. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- One pass, at most ten findings, the gravest first. `blocking` only when the goal will be missed and nobody later would notice; only that sends the plan back. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- A finding about one task names it: `"task": "T3"`. What stays open is shown to those who do the work.
 - Topics listed in `skip_topics` are out, unless you see one concrete, severe danger.
 
 Answer with this JSON and nothing else:

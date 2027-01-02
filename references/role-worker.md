@@ -8,5 +8,6 @@ Do exactly one layer: `do_now`. The layers above it are not your concern yet, ev
 - Rehearse with `bones check --dry`.
 - Do not judge your own work and do not weaken a criterion.
 - `known_causes` were proven after earlier failures. Do not repeat what failed.
+- `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Answer with: what you changed (files), what the rehearsal printed, what you are not sure about, what you noticed outside the task.

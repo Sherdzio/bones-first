@@ -8,6 +8,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
 - If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+- `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Talk only when it matters to others. Be exact: what was, what is now, what you need.
 

@@ -1032,6 +1032,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     rec.push("open", std.json.Value.from_u64(blocking))
     rec.push("findings", jlist_values(mut_fs.clone()))
     rec.push("order_risk", fget(r.clone(), "order_risk"))
+    rec.push("answer", .Str(bones_first.io.digest(r)))
     record_cmd(root.clone(), "critic", rec.finish())?
     for f in open_fs.clone() {
         let line = "  ${fstr_or(f.clone(), "severity", "")}: ${bones_first.contract.shown_value(fget(f.clone(), "claim"))}"
@@ -1762,11 +1763,11 @@ priv fn send_back(s: bones_first.state.State, c: std.json.Value, k: std.json.Val
         .Some(x) => x,
         .None => return false,
     }
-    let done: bool = match s.tasks.lookup_str(tid.clone()) {
-        .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
+    let handed_in: bool = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => std.text.cmp(tv.state, "done") == .Equal || tv.returned,
         .None => false,
     }
-    if !done {
+    if !handed_in {
         return false
     }
     let said = truncate_chars("${cid} (${fstr_or(k, "text", "")}): the verifier saw: ${observed}", 900)
@@ -1788,7 +1789,19 @@ priv fn send_back(s: bones_first.state.State, c: std.json.Value, k: std.json.Val
     true
 }
 
+priv fn recorded_after(before: std.json.Value, seen: std.json.Value) -> bool {
+    match bones_first.contract.as_int(fget(seen, "at")) {
+        .Some(at) => (bones_first.contract.as_int(fget(before, "n")) ?? 0) > at,
+        .None => false,
+    }
+}
+
 priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+    let lock = match try bones_first.io.log_lock(root, "verdict.lock", 60_000) {
+        .Ok(l) => l,
+        .Err(e) => fail io_write_error(e, "submit the verdict again"),
+    }
+    defer bones_first.io.unlock(move lock)
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = bones_first.state.with_doubts(s, loaded.1)
@@ -1812,7 +1825,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
         .Some(cur) => {
             let il = order_position(ids.clone(), lid.clone())
             let ic = order_position(ids.clone(), cur.clone())
-            if il > ic {
+            if il > ic && !s.opened.contains_str(lid) {
                 fail st_one("${lid} cannot be judged before ${cur} is closed", "finish ${cur} first")
             }
         },
@@ -2022,7 +2035,10 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
                 }
             }
         }
-        let now: str = if doubt {
+        let seen = fget(r, "seen")
+        let now: str = if fstr(fget(seen, "watch"), cid) is .Some(h) {
+            h
+        } else if doubt {
             bones_first.checks.doubted(s.clone(), c.clone(), here.clone(), judged_k.clone(), man.clone())
         } else {
             bones_first.checks.seen_by(root.clone(), s.clone(), judged_k.clone(), man.clone())?
@@ -2031,6 +2047,10 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             s.doubts.lookup_str(cid.clone())
         } else {
             s.last_failed.lookup_str(cid.clone())
+        }
+        if pass_true && old_opt is .Some(before) && recorded_after(before, seen) {
+            lines.push("${cid}: another answer failed it after this one was asked; that failure stands.")
+            continue
         }
         let why_val = fget(v.clone(), "overrules")
         let mut_old_present: bool = false
@@ -2087,7 +2107,8 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
         }
     }
     let only_cards: bool = failed > 0 && failed == routed
-    if only_cards {
+    let late: bool = bones_first.state.is_later(s, lid)
+    if only_cards || (late && !sent.is_empty()) {
         let from = sent[0].layer.clone()
         for x in sent.clone() {
             if order_position(ids.clone(), x.layer.clone()) < order_position(ids.clone(), from.clone()) {
@@ -2096,18 +2117,44 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
         }
         rec.push("reopen", .Str(from))
     }
+    if s.last_failed.keys_view().len() > 0 {
+        for k in s.last_failed.keys_view() {
+            if s.last_failed.lookup_str(k) is .Some(before) && fstr_or(before, "layer", "") == lid && recorded_after(before, fget(r, "seen")) {
+                rec.push("same_round", jbool(true))
+                break
+            }
+        }
+    }
+    if fstr(r, "answer") is .Some(answer) {
+        rec.push("answer", .Str(answer))
+    }
     record_cmd(root.clone(), "verdict", rec.finish())?
     for x in sent.clone() {
-        let why = std.text.join(x.problems.clone(), "; ")
-        let lost = std.json.object()
-        lost.push("task", .Str(x.task.clone()))
-        lost.push("layer", .Str(x.layer.clone()))
-        lost.push("problems", jlist_str(x.problems.clone()))
-        record_cmd(root.clone(), "task_fail", lost.finish())?
-        let again = std.json.object()
-        again.push("task", .Str(x.task.clone()))
-        again.push("why", .Str(why))
-        record_cmd(root.clone(), "task_again", again.finish())?
+        let before: bones_first.state.TaskState = s.tasks.lookup_str(x.task) ?? bones_first.state.TaskState {}
+        if !before.faulted {
+            let lost = std.json.object()
+            lost.push("task", .Str(x.task.clone()))
+            lost.push("layer", .Str(x.layer.clone()))
+            lost.push("problems", jlist_str(x.problems.clone()))
+            record_cmd(root.clone(), "task_fail", lost.finish())?
+        }
+        if before.state == "running" {
+            let told = std.json.object()
+            told.push("from", .Str("lead".clone()))
+            told.push("type", .Str("change".clone()))
+            told.push("text", .Str("The verifier also found: ${std.text.join(x.problems.clone(), "; ")}"))
+            told.push("to", jlist_str([x.task.clone()]))
+            record_cmd(root.clone(), "tell", told.finish())?
+        } else {
+            let whys: Vec<str> = if before.state == "done" { [] } else { before.why.clone() }
+            for p in x.problems {
+                whys.push(p.clone())
+            }
+            let again = std.json.object()
+            again.push("task", .Str(x.task.clone()))
+            again.push("why", .Str(std.text.join(whys, "; ")))
+            record_cmd(root.clone(), "task_again", again.finish())?
+        }
     }
     let bad: Vec<std.json.Value> = []
     for ov in out_vals.clone() {
@@ -2143,8 +2190,11 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
                 .Some(tv) => tv.fails,
                 .None => 0,
             }
+            let before: bones_first.state.TaskState = s.tasks.lookup_str(x.task) ?? bones_first.state.TaskState {}
             if bones_first.state.given_up(s2, x.task.clone()) {
                 lines.push("${x.task} has failed ${tried} times and is given up; the others go on.")
+            } else if before.state == "running" {
+                lines.push("${x.task} is already at work and got this as a message (failed attempt ${tried} of ${bones_first.tasks.MAX_ROUNDS}).")
             } else {
                 lines.push("${x.task} is open again with what the verifier saw (failed attempt ${tried} of ${bones_first.tasks.MAX_ROUNDS}).")
                 back.push(x.task.clone())
@@ -2160,10 +2210,15 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
                 } else {
                     ""
                 }
-                if !only_cards {
+                let running = sent.len() > 0 && back.is_empty() && s.tasks.lookup_str(sent[0].task) is .Some(tv) && tv.state == "running"
+                if !only_cards && late {
+                    "${base}${suffix} once ${cur_opt ?? ""} is closed, then ask for a new verdict"
+                } else if !only_cards {
                     "${base}${suffix}, then ask for a new verdict"
                 } else if bones_first.state.unfinished(s2, c.clone()) is .Some(_) {
                     bones_first.state.UNFINISHED_NEXT.clone()
+                } else if running {
+                    "bones wait".clone()
                 } else if bones_first.brief.via_command("worker") || back.is_empty() {
                     "bones spawn".clone()
                 } else {
@@ -2174,7 +2229,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
         fail state_error(problems, next, false)
     }
     lines.push("Verdict accepted for ${lid}.")
-    let next_cmd: str = if cur_opt is .Some(_) { "check".clone() } else { "finish".clone() }
+    let next_cmd: str = if late { "status".clone() } else if cur_opt is .Some(_) { "check".clone() } else { "finish".clone() }
     lines.push("NEXT: bones ${next_cmd}")
 }
 
@@ -2238,7 +2293,8 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
     if !std.json.Value.is_object(given.clone()) {
         fail st_one("verdict must be a JSON object", "bones brief verifier")
     }
-    let r = fold_doubts(s.clone(), given)?
+    let answer = bones_first.io.digest(given)
+    let r = object_set(fold_doubts(s.clone(), given)?, "answer", .Str(answer))
     let c = bones_first.state.with_doubts(s, c)
     let owner: Map<str, str> = Map.new()
     for x in bones_first.state.layers_of(c.clone()) {
@@ -2266,7 +2322,8 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
                         match owner.lookup_str(cs.clone()) {
                             .Some(own) => {
                                 if !is_str_value(fget(r.clone(), "layer"), own.clone())
-                                    && s.closed.contains_str(own.clone()) && !contains_str(low.clone(), own.clone()) {
+                                    && (s.closed.contains_str(own) || (s.opened.contains_str(own) && order_position(s.order, own) < order_position(s.order, fstr_or(r, "layer", ""))))
+                                    && !contains_str(low.clone(), own.clone()) {
                                     low.push(own)
                                 }
                             },
@@ -2300,37 +2357,34 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
             }
             sorted_low = rebuilt
         }
-        if !sorted_low.is_empty() {
-            let low0 = sorted_low[0].clone()
+        let parts: Vec<std.json.Value> = []
+        for low_id in sorted_low {
             let keep: Vec<std.json.Value> = []
-            for v in vs.clone() {
-                match fstr(v.clone(), "criterion") {
-                    .Some(cs) => match owner.lookup_str(cs) {
-                        .Some(own) => if std.text.cmp(own, low0.clone()) == .Equal && is_bool_false(v.clone(), "pass") {
-                            keep.push(v.clone())
-                        },
-                        .None => {}
-                    },
-                    .None => {}
+            for v in vs {
+                if fstr(v, "criterion") is .Some(cs) && owner.lookup_str(cs) is .Some(own) && own == low_id && is_bool_false(v, "pass") {
+                    keep.push(v.clone())
                 }
             }
-            let repl: Vec<(str, std.json.Value)> = [("layer".clone(), .Str(low0.clone())), ("verdicts".clone(), jlist_values(keep))]
-            let r2 = object_replace_many(r.clone(), repl)
-            let res = submit_verdict(root.clone(), r2)
-            append_all(mut lines, res.lines.clone())
-            match res.error {
-                .Some(e) => fail e,
-                .None => return,
+            parts.push(object_replace_many(r, [("layer".clone(), .Str(low_id.clone())), ("verdicts".clone(), jlist_values(keep))]))
+        }
+        if sorted_low.is_empty() {
+            parts.push(r.clone())
+        } else {
+            let own_layer: Vec<std.json.Value> = []
+            for v in vs {
+                if fstr(v, "criterion") is .Some(cs) && owner.lookup_str(cs) is .Some(own) && is_str_value(fget(r, "layer"), own) {
+                    own_layer.push(v.clone())
+                }
+            }
+            if !own_layer.is_empty() {
+                parts.push(object_replace_many(r, [("verdicts".clone(), jlist_values(own_layer))]))
             }
         }
-        let res = submit_verdict(root.clone(), r.clone())
-        append_all(mut lines, res.lines.clone())
-        match res.error {
-            .Some(e) => fail e,
-            .None => return,
-        }
+        submit_parts(root, parts, mut lines)?
+        return
     }
-    if bones_first.state.current(s.clone()) is .Some(_) {
+    let unopened: bool = bones_first.state.current(s) is .Some(_) && !all_opened(s)
+    if unopened {
         fail st_one("layer \"all\" is for the end, when every layer is closed", "bones brief verifier")
     }
     let vsv = fget(r.clone(), "verdicts")
@@ -2370,6 +2424,7 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
             }
         }
     }
+    let parts: Vec<std.json.Value> = []
     for lid in s.order.clone() {
         let keep: Vec<std.json.Value> = []
         for v in vs_list.clone() {
@@ -2401,13 +2456,37 @@ priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines
             continue
         }
         let repl: Vec<(str, std.json.Value)> = [("layer".clone(), .Str(lid.clone())), ("verdicts".clone(), jlist_values(keep))]
-        let part = object_replace_many(r.clone(), repl)
-        let res = submit_verdict(root.clone(), part)
-        append_all(mut lines, res.lines.clone())
-        match res.error {
-            .Some(e) => fail e,
-            .None => {}
+        parts.push(object_replace_many(r.clone(), repl))
+    }
+    submit_parts(root, parts, mut lines)?
+}
+
+priv fn all_opened(s: bones_first.state.State) -> bool {
+    for lid in s.order {
+        if !s.opened.contains_str(lid) {
+            return false
         }
+    }
+    true
+}
+
+priv fn submit_parts(root: str, parts: [std.json.Value], mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
+    let problems: Vec<str> = []
+    let next = ""
+    let user = false
+    for part in parts {
+        let res = submit_verdict(root, part.clone())
+        append_all(mut lines, res.lines.clone())
+        if res.error is .Some(e) {
+            for p in e.problems {
+                problems.push(p.clone())
+            }
+            next = e.next.clone()
+            user = e.user
+        }
+    }
+    if !problems.is_empty() {
+        fail state_error(problems, next, user)
     }
 }
 
@@ -3364,14 +3443,17 @@ priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut line
     }
     match try judge_diagnosis(root.clone(), opts, s.clone(), c, lid.clone(), mut lines) {
         .Ok(_) => {},
-        .Err(e) => fail refused_search(root, s, lid, e)?,
+        .Err(e) => fail refused_search(root, opts.file, s, lid, e)?,
     }
 }
 
-priv fn refused_search(root: str, s: bones_first.state.State, lid: str, e: bones_first.state.StateError) -> bones_first.state.StateError needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { bones_first.state.StateError } {
+priv fn refused_search(root: str, file: str, s: bones_first.state.State, lid: str, e: bones_first.state.StateError) -> bones_first.state.StateError needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { bones_first.state.StateError } {
     let rec = std.json.object()
     rec.push("layer", .Str(lid.clone()))
     rec.push("problems", jlist_str(e.problems.clone()))
+    if (try bones_first.io.read_json(file, "diagnosis")) is .Ok(r) {
+        rec.push("answer", .Str(bones_first.io.digest(r)))
+    }
     record_cmd(root.clone(), "diagnose_refused", rec.finish())?
     let (now, _) = bones_first.state.load(root)?
     let problems = e.problems.clone()
@@ -3623,6 +3705,7 @@ priv fn judge_diagnosis(root: str, opts: bones_first.cli.FileOptions, s: bones_f
     rec.push("looked_at", fget(r.clone(), "looked_at"))
     rec.push("proof", pr.clone())
     rec.push("repair_plan", fget(r.clone(), "repair_plan"))
+    rec.push("answer", .Str(bones_first.io.digest(r)))
     record_cmd(root.clone(), "diagnose", rec.finish())?
     bones_first.checks.save_mark(root.clone(), c.clone(), bones_first.state.current(s.clone()))?
     let mut_n_before: u64 = before.len()

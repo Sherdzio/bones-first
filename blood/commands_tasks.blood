@@ -367,7 +367,79 @@ priv fn wants_verdict(root: str, s: bones_first.state.State, cur: str, x: std.js
 }
 
 
+priv fn kept_replies(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let (s, c) = bones_first.state.load(root)?
+    let rdir = bones_first.io.P(root, ["replies"])
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(rdir)) is .Ok(entries) {
+        for e in entries {
+            if e.name.ends_with(".json") {
+                names.push(e.name.clone())
+            }
+        }
+    }
+    let out: Vec<str> = []
+    if names.is_empty() || s.stopped is .Some(_) {
+        return out
+    }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let log = match try bones_first.io.load_log(root) {
+        .Ok(v) => v,
+        .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
+    }
+    let contract: str = s.locked ?? bones_first.io.digest(c)
+    for name in names {
+        let path = bones_first.io.P(root, ["replies", name.clone()])
+        let r = match try bones_first.io.read_json(path, "reply") {
+            .Ok(v) => v,
+            .Err(_) => continue,
+        }
+        if fopt(r, "seen") is .None || fstr_or(r, "contract", "") != contract || bones_first.state.recorded(log, bones_first.io.digest(r)) {
+            continue
+        }
+        let role: str = if fopt(r, "verdicts") is .Some(_) {
+            if s.locked is .None { continue }
+            "verdict"
+        } else if fopt(r, "findings") is .Some(_) {
+            if s.locked is .Some(_) { continue }
+            "critic"
+        } else if fopt(r, "cause") is .Some(_) {
+            if !opt_eq_str(s.diagnose, fstr_or(r, "layer", "")) { continue }
+            "diagnose"
+        } else {
+            continue
+        }
+        out.push("KEPT, never recorded: bones ${role} ${path}")
+    }
+    out
+}
+
 pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+    let out = status_lines(root)?
+    let kept = kept_replies(root)?
+    if kept.is_empty() {
+        return out
+    }
+    let lines: Vec<str> = []
+    let placed = false
+    for line in out.lines {
+        if !placed && line.starts_with("NEXT:") {
+            for k in kept {
+                lines.push(k.clone())
+            }
+            placed = true
+        }
+        lines.push(line.clone())
+    }
+    if !placed {
+        for k in kept {
+            lines.push(k.clone())
+        }
+    }
+    CommandOutput { lines, stderr_lines: out.stderr_lines.clone(), then_status: out.then_status, exit_code: out.exit_code }
+}
+
+priv fn status_lines(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1

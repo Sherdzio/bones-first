@@ -406,6 +406,17 @@ priv fn wrap_ask_error(role: str, path: str, result: bones_first.commands_core.C
     }
 }
 
+priv fn was_recorded(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let answer = match try bones_first.io.read_json(path, "reply") {
+        .Ok(v) => bones_first.io.digest(v),
+        .Err(_) => return false,
+    }
+    match try bones_first.io.load_log(root) {
+        .Ok(log) => bones_first.state.recorded(log, answer),
+        .Err(_) => false,
+    }
+}
+
 priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     let role = opts.role.clone()
     let ask_opts = bones_first.brief.AskOptions {
@@ -468,6 +479,9 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
             }
             let path = res.reply_path ?? "".clone()
             let submission = ask_submit(root.clone(), role.clone(), path.clone())
+            if submission.error is .Some(e) && !is_incomplete_review_next(e.next.clone()) && !was_recorded(root, path) {
+                submission.lines.push("The answer is kept in ${path}; to submit it later: bones ${bones_first.brief.submit_verb(role)} ${path}")
+            }
             let wrapped = wrap_ask_error(role, path, submission)
             process_core(root, wrapped)
         },

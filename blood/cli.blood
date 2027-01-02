@@ -1,6 +1,6 @@
 namespace bones_first.cli
 
-pub const VERSION: str = "2.2.1"
+pub const VERSION: str = "2.3.0"
 
 @derive(Copy, Eq)
 pub enum Command {
@@ -262,7 +262,7 @@ pub fn help_for_name(name: str) -> Option<str> {
 }
 
 pub fn version_text() -> str {
-    "2.2.1\n"
+    "2.3.0\n"
 }
 
 pub fn command_names() -> Vec<str> {
@@ -1101,7 +1101,7 @@ priv fn is_negative_number(s: str) -> bool {
     true
 }
 
-priv fn parse_py_int(s: str) -> Option<i64> {
+priv fn parse_int_arg(s: str) -> Option<i64> {
     let t = std.text.trim(s)
     let n = t.len()
     if n == 0 {
@@ -1399,7 +1399,7 @@ priv fn check_choice(ctx: ParserCtx, action: Action, raw: str) -> Result<(), Par
 
 priv fn convert_value(ctx: ParserCtx, action: Action, raw: str) -> Result<RawValue, ParseError> {
     let value: RawValue = if action.int_type {
-        match parse_py_int(raw) {
+        match parse_int_arg(raw) {
             .Some(n) => RawValue.IntVal(n),
             .None => {
                 let msg = "argument ${action.display}: invalid int value: ${repr_str(raw)}"

@@ -4,7 +4,7 @@ description: "Keeps an agent honest on any multi-step task - code, research, wri
 license: MIT
 compatibility: Any agent or model that can run shell commands. Needs Blood 0.0.25+ and the native `bones` binary built from `blood/` (see README). No network at runtime.
 metadata:
-  version: "2.2.1"
+  version: "2.3.0"
 ---
 
 # bones-first

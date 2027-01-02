@@ -175,7 +175,7 @@ priv fn value_truthy_opt(opt: Option<std.json.Value>) -> bool {
     }
 }
 
-priv fn py_opt_str(opt: Option<str>) -> str {
+priv fn shown_opt_str(opt: Option<str>) -> str {
     match opt {
         .Some(s) => s.clone(),
         .None => "None".clone(),
@@ -195,7 +195,7 @@ priv fn unreviewed(s: bones_first.state.State) -> Vec<str> {
         if s.tasks.lookup_str(k.clone()) is .Some(tv) {
             match tv.alone {
                 .Some(av) => if bones_first.contract.truthy(av.clone()) {
-                    out.push("${k}: ${bones_first.contract.py_str(av)}")
+                    out.push("${k}: ${bones_first.contract.shown_value(av)}")
                 },
                 .None => {},
             }
@@ -390,8 +390,8 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
         } else {
             "".clone()
         }
-        let scale_txt = bones_first.contract.py_str_opt(fopt(x.clone(), "scale"))
-        let name_txt = bones_first.contract.py_str_opt(fopt(x, "name"))
+        let scale_txt = bones_first.contract.shown_opt_value(fopt(x.clone(), "scale"))
+        let name_txt = bones_first.contract.shown_opt_value(fopt(x, "name"))
         lines.push("[${mark}] ${lid} scale ${scale_txt}: ${name_txt}${how}")
     }
     let locked_same = match s.locked.clone() {
@@ -538,11 +538,11 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
     }
     let x_opt: Option<std.json.Value> = bones_first.checks.layer_of(c.clone(), cur.clone())
     let x = x_opt ?? std.json.object().finish()
-    let x_name = bones_first.contract.py_str_opt(fopt(x.clone(), "name"))
+    let x_name = bones_first.contract.shown_opt_value(fopt(x.clone(), "name"))
     lines.push("STATE: working on ${cur} (${x_name}), ${bones_first.state.attempts(s.clone(), cur.clone())}")
     for k in flist(x.clone(), "criteria") {
-        let kid = bones_first.contract.py_str_opt(fopt(k.clone(), "id"))
-        let ktxt = bones_first.contract.py_str_opt(fopt(k, "text"))
+        let kid = bones_first.contract.shown_opt_value(fopt(k.clone(), "id"))
+        let ktxt = bones_first.contract.shown_opt_value(fopt(k, "text"))
         lines.push("  must be true: ${kid} ${ktxt}")
     }
     let all_layers = bones_first.state.layers_of(c.clone())
@@ -557,7 +557,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
     let start_idx = if s.order.is_empty() { all_layers.len() } else { order_idx + 1 }
     if start_idx < all_layers.len() {
         for i in start_idx..all_layers.len() {
-            later.push(bones_first.contract.py_str_opt(fopt(all_layers[i].clone(), "name")))
+            later.push(bones_first.contract.shown_opt_value(fopt(all_layers[i].clone(), "name")))
         }
     }
     if !later.is_empty() {
@@ -613,10 +613,10 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
     if ts.is_empty() {
         let lead_msgs = bones_first.checks.waiting_for(s.clone(), "lead".clone())
         for m in lead_msgs.clone() {
-            let n = bones_first.contract.py_str_opt(fopt(m.clone(), "n"))
-            let typ = bones_first.contract.py_str_opt(fopt(m.clone(), "type"))
-            let from = bones_first.contract.py_str_opt(fopt(m.clone(), "from"))
-            let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+            let n = bones_first.contract.shown_opt_value(fopt(m.clone(), "n"))
+            let typ = bones_first.contract.shown_opt_value(fopt(m.clone(), "type"))
+            let from = bones_first.contract.shown_opt_value(fopt(m.clone(), "from"))
+            let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
             lines.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones reply ${n} lead \"...\"")
         }
         if !lead_msgs.is_empty() {
@@ -825,7 +825,7 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         let nxt: str = if lid_closed {
             "bones reopen ${lid} --why \"...\""
         } else {
-            "finish ${py_opt_str(cur_opt)} first"
+            "finish ${shown_opt_str(cur_opt)} first"
         }
         fail st_err("${tid} belongs to ${lid}, which is not the open layer", nxt)
     }
@@ -1412,9 +1412,9 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     }
     let asked: Vec<str> = []
     for m in bones_first.checks.waiting_for(s.clone(), "lead".clone()) {
-        let n = bones_first.contract.py_str_opt(fopt(m.clone(), "n"))
-        let who = bones_first.contract.py_str_opt(fopt(m.clone(), "from"))
-        let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+        let n = bones_first.contract.shown_opt_value(fopt(m.clone(), "n"))
+        let who = bones_first.contract.shown_opt_value(fopt(m.clone(), "from"))
+        let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
         asked.push("message ${n} from ${who}: ${txt}")
     }
     if !asked.is_empty() {

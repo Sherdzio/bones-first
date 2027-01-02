@@ -417,7 +417,7 @@ priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
 }
 
-priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
+priv fn push_exponent(mut out: std.bytes.Bytes, s: str) {
     let ep: u64 = s.len()
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -453,7 +453,7 @@ priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
     }
 }
 
-priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
+priv fn push_number(mut out: std.bytes.Bytes, text: str) {
     let has_dot = std.text.contains(text, ".")
     let has_e = std.text.contains(text, "e") || std.text.contains(text, "E")
     if !has_dot && !has_e {
@@ -467,7 +467,7 @@ priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
     let f: f64 = std.num.parse_f64(text) ?? 0.0
     let temp = ""
     std.text.push_f64_shortest(mut temp, f)
-    push_python_exponent(mut out, temp)
+    push_exponent(mut out, temp)
 }
 
 priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
@@ -484,7 +484,7 @@ priv fn encode_pretty_into(mut out: std.bytes.Bytes, v: std.json.Value, depth: u
         } else {
             out.push_str("false")
         },
-        .Number { value } => push_python_number(mut out, value.text),
+        .Number { value } => push_number(mut out, value.text),
         .Str { value } => push_json_string(mut out, value),
         .List { items } => {
             let n: u64 = items.len()
@@ -1404,15 +1404,15 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
             },
             .None => "",
         };
-        let goal = bones_first.contract.py_str_opt(fopt(t, "goal"))
+        let goal = bones_first.contract.shown_opt_value(fopt(t, "goal"))
         let line = "  ${pad_right(tid, 6)} ${shown}${failed}: ${goal}"
         out.push(line)
     }
     for m in bones_first.checks.waiting_for(s, "lead") {
-        let n = bones_first.contract.py_str_opt(fopt(m, "n"))
-        let typ = bones_first.contract.py_str_opt(fopt(m, "type"))
-        let from = bones_first.contract.py_str_opt(fopt(m, "from"))
-        let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+        let n = bones_first.contract.shown_opt_value(fopt(m, "n"))
+        let typ = bones_first.contract.shown_opt_value(fopt(m, "type"))
+        let from = bones_first.contract.shown_opt_value(fopt(m, "from"))
+        let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
         out.push("  message ${n}, ${typ} from ${from}: ${txt}  -> bones reply ${n} lead \"...\"")
     }
     let hurt: Vec<str> = []
@@ -1571,7 +1571,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         }
     }
     let out: Vec<str> = []
-    let goal = bones_first.contract.py_str_opt(fopt(c, "goal"))
+    let goal = bones_first.contract.shown_opt_value(fopt(c, "goal"))
     out.push("# ${goal}")
     out.push("")
     let finished: bool = match eff_done {
@@ -1630,7 +1630,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push(head)
         for k in f_list(x, "criteria") {
             let kid = fstr_or(k, "id", "")
-            let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+            let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
             let res: str = ""
             let checkv = fopt(k, "check")
             let has_check: bool = match checkv {
@@ -1638,9 +1638,9 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 .None => false,
             }
             if has_check {
-                let check_text = bones_first.contract.py_str(checkv ?? .Null)
+                let check_text = bones_first.contract.shown_value(checkv ?? .Null)
                 let why: str = match last.lookup_str(kid) {
-                    .Some(r) => bones_first.contract.py_str_opt(fopt(r, "why")),
+                    .Some(r) => bones_first.contract.shown_opt_value(fopt(r, "why")),
                     .None => "not run".clone(),
                 }
                 res.push("`${check_text}` -> ${why}")
@@ -1649,7 +1649,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                     .Some(v) => {
                         let pass_s = if v.pass { "pass" } else { "FAIL" }
                         let by = fstr_or(v.raw, "by", "")
-                        let observed = bones_first.contract.py_str_opt(fopt(v.raw, "observed"))
+                        let observed = bones_first.contract.shown_opt_value(fopt(v.raw, "observed"))
                         let ev = evidence_join(fget(v.raw, "evidence"))
                         let shown = if ev.is_empty() { "".clone() } else { " (${ev})" }
                         res.push("${pass_s} by ${by}: ${observed}${shown}")
@@ -1679,7 +1679,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             let lid = card.0
             let t = card.1
             let tid = fstr_or(t, "id", "")
-            let goal_t = bones_first.contract.py_str_opt(fopt(t, "goal"))
+            let goal_t = bones_first.contract.shown_opt_value(fopt(t, "goal"))
             let needs = join_chars(f_str_list(t, "needs"), ", ")
             let needs_s = if needs.is_empty() { "-".clone() } else { needs }
             let st_s = if bones_first.state.given_up(s, tid) {
@@ -1714,12 +1714,12 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("")
         out.push("## Facts and their sources")
         for x in facts {
-            let claim = bones_first.contract.py_str_opt(fopt(x, "claim"))
+            let claim = bones_first.contract.shown_opt_value(fopt(x, "claim"))
             let status = fstr_or(x, "status", "")
             let rest: str = if std.text.cmp(status, "sourced") == .Equal {
-                bones_first.contract.py_str_opt(fopt(x, "source"))
+                bones_first.contract.shown_opt_value(fopt(x, "source"))
             } else if std.text.cmp(status, "inference") == .Equal {
-                let basis = bones_first.contract.py_str_opt(fopt(x, "basis"))
+                let basis = bones_first.contract.shown_opt_value(fopt(x, "basis"))
                 "follows from ${basis}"
             } else {
                 "not verified".clone()
@@ -1751,11 +1751,11 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("## Repaired check commands")
         for x in s.repaired {
             if fopt(x, "file") is .Some(file) {
-                out.push("- prepared file changed: ${bones_first.contract.py_str(file)}")
+                out.push("- prepared file changed: ${bones_first.contract.shown_value(file)}")
             } else {
                 let id = fstr_or(x, "id", "")
-                let was = bones_first.contract.py_str(fget(x, "was"))
-                let now = bones_first.contract.py_str(fget(x, "now"))
+                let was = bones_first.contract.shown_value(fget(x, "was"))
+                let now = bones_first.contract.shown_value(fget(x, "now"))
                 out.push("- ${id}: was `${was}`, now `${now}`")
             }
         }
@@ -1766,7 +1766,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             if !s.closed.contains_str(fstr_or(x, "id", "")) {
                 for k in f_list(x, "criteria") {
                     let kid = fstr_or(k, "id", "")
-                    let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+                    let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
                     soft.push("- open, not proven: ${kid} ${ktext}")
                 }
             }
@@ -1787,8 +1787,8 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     for q in f_list(c, "questions") {
         if std.text.cmp(fstr_or(q, "status", ""), "assumed") == .Equal {
-            let qt = bones_first.contract.py_str_opt(fopt(q, "q"))
-            let ans = bones_first.contract.py_str_opt(fopt(q, "answer"))
+            let qt = bones_first.contract.shown_opt_value(fopt(q, "q"))
+            let ans = bones_first.contract.shown_opt_value(fopt(q, "answer"))
             soft.push("- assumption: ${qt} -> ${ans}")
         }
     }
@@ -1799,7 +1799,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                     .Some(info) => {
                         if std.json.Value.is_object(info) {
                             for x in f_list(info, "unverified") {
-                                soft.push("- unverified claim: ${bones_first.contract.py_str(x)}")
+                                soft.push("- unverified claim: ${bones_first.contract.shown_value(x)}")
                             }
                         }
                     },
@@ -1813,7 +1813,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         for k in f_list(x, "criteria") {
             if ftruthy(k, "judge") {
                 let kid = fstr_or(k, "id", "")
-                let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+                let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
                 soft.push("- judged by eye, not measured: ${kid} ${ktext}")
             }
         }
@@ -1836,7 +1836,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             soft.push("- ${tid} was never handed in: unfinished work is in .bones/work/${tid}")
         }
         for y in tv.kept {
-            soft.push("- ${tid} replaced something others had done in the same file: ${bones_first.contract.py_str(y)}")
+            soft.push("- ${tid} replaced something others had done in the same file: ${bones_first.contract.shown_value(y)}")
         }
     }
     let known: Vec<str> = []
@@ -1887,7 +1887,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         match tv.alone {
             .Some(av) => {
                 if bones_first.contract.truthy(av) {
-                    unreviewed.push("${tid}: ${bones_first.contract.py_str(av)}")
+                    unreviewed.push("${tid}: ${bones_first.contract.shown_value(av)}")
                 }
             },
             .None => {},
@@ -1935,7 +1935,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("")
         out.push("## Proposals beyond the request, not carried out")
         for x in proposals {
-            out.push("- ${bones_first.contract.py_str(x)}")
+            out.push("- ${bones_first.contract.shown_value(x)}")
         }
     }
     if !s.notes.is_empty() {
@@ -1947,34 +1947,34 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     let hist: Vec<str> = []
     for x in s.amends {
-        hist.push("- contract amended: ${bones_first.contract.py_str_opt(fopt(x, "reason"))}")
+        hist.push("- contract amended: ${bones_first.contract.shown_opt_value(fopt(x, "reason"))}")
     }
     for x in s.reopened {
-        let lid = bones_first.contract.py_str_opt(fopt(x, "layer"))
-        let why = bones_first.contract.py_str_opt(fopt(x, "why"))
+        let lid = bones_first.contract.shown_opt_value(fopt(x, "layer"))
+        let why = bones_first.contract.shown_opt_value(fopt(x, "why"))
         hist.push("- ${lid} reopened: ${why}")
     }
     for v in s.failed_verdicts {
-        let crit = bones_first.contract.py_str_opt(fopt(v, "criterion"))
-        let obs = bones_first.contract.py_str_opt(fopt(v, "observed"))
+        let crit = bones_first.contract.shown_opt_value(fopt(v, "criterion"))
+        let obs = bones_first.contract.shown_opt_value(fopt(v, "observed"))
         hist.push("- verdict failed, ${crit}: ${obs}")
     }
     for v in s.overruled {
-        let crit = bones_first.contract.py_str_opt(fopt(v, "criterion"))
-        let over = bones_first.contract.py_str_opt(fopt(v, "overrules"))
+        let crit = bones_first.contract.shown_opt_value(fopt(v, "criterion"))
+        let over = bones_first.contract.shown_opt_value(fopt(v, "overrules"))
         hist.push("- earlier verdict overruled, ${crit}: ${over}")
     }
     for f in s.rejected {
-        let claim = bones_first.contract.py_str_opt(fopt(f, "claim"))
-        let reason = bones_first.contract.py_str_opt(fopt(f, "reason"))
+        let claim = bones_first.contract.shown_opt_value(fopt(f, "claim"))
+        let reason = bones_first.contract.shown_opt_value(fopt(f, "reason"))
         hist.push("- critic's finding rejected: ${claim} (reason: ${reason})")
     }
     for lid in s.analyses.keys_view() {
         match s.analyses.lookup_str(lid) {
             .Some(ds) => {
                 for d in ds {
-                    let cause = bones_first.contract.py_str_opt(fopt(d.raw, "cause"))
-                    let plan = bones_first.contract.py_str_opt(fopt(d.raw, "repair_plan"))
+                    let cause = bones_first.contract.shown_opt_value(fopt(d.raw, "cause"))
+                    let plan = bones_first.contract.shown_opt_value(fopt(d.raw, "repair_plan"))
                     if ftruthy(d.raw, "unproven") {
                         hist.push("- wider search on ${lid}: ended without a proven cause after ${bones_first.state.MAX_ROUNDS} refused answers")
                     } else {
@@ -1986,14 +1986,14 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         }
     }
     for x in s.decisions {
-        let choice = bones_first.contract.py_str_opt(fopt(x, "choice"))
-        let quote = bones_first.contract.py_str_opt(fopt(x, "quote"))
+        let choice = bones_first.contract.shown_opt_value(fopt(x, "choice"))
+        let quote = bones_first.contract.shown_opt_value(fopt(x, "quote"))
         hist.push("- user decided ${choice}: \"${quote}\"")
     }
     for m in s.msgs {
-        let typ = bones_first.contract.py_str_opt(fopt(m, "type"))
-        let from = bones_first.contract.py_str_opt(fopt(m, "from"))
-        let txt = bones_first.contract.py_str_opt(fopt(m, "text"))
+        let typ = bones_first.contract.shown_opt_value(fopt(m, "type"))
+        let from = bones_first.contract.shown_opt_value(fopt(m, "from"))
+        let txt = bones_first.contract.shown_opt_value(fopt(m, "text"))
         let line = "- ${typ} from ${from}: ${txt}"
         let replies = fget(m, "replies")
         if std.json.Value.is_object(replies) {
@@ -2002,7 +2002,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 line.push(" / ")
                 line.push(w)
                 line.push(": ")
-                line.push(bones_first.contract.py_str(xv))
+                line.push(bones_first.contract.shown_value(xv))
             }
         }
         hist.push(line)
@@ -2033,7 +2033,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
 
 priv fn doubt_line(f: std.json.Value) -> str {
     let severity = fstr_or(f, "severity", "")
-    let claim = bones_first.contract.py_str_opt(fopt(f, "claim"))
+    let claim = bones_first.contract.shown_opt_value(fopt(f, "claim"))
     let task = fstr_or(f, "task", "")
     if task.is_empty() {
         "${severity}: ${claim}"
@@ -2516,7 +2516,7 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             for k in f_list(y, "criteria") {
                 let kid = fstr_or(k.clone(), "id", "")
                 if !list_has(ids, kid.clone()) {
-                    let ktext = bones_first.contract.py_str(fget(k, "text"))
+                    let ktext = bones_first.contract.shown_value(fget(k, "text"))
                     let line = "${kid}: ${ktext}"
                     others.push(line)
                 }
@@ -3621,7 +3621,7 @@ pub struct WaitOptions {
 
 priv fn text_of_field(v: std.json.Value, key: str) -> str {
     let out = ""
-    let o = bones_first.contract.py_str_opt(fopt(v, key))
+    let o = bones_first.contract.shown_opt_value(fopt(v, key))
     out.push(o)
     out
 }
@@ -3944,7 +3944,7 @@ pub fn cmd_inbox(root: str, opts: InboxOptions) -> Vec<str> needs { std.sys.Fs, 
                         let wkey = w.clone()
                         let rv = fget(replies.clone(), wkey.clone())
                         let n_txt = text_of_field(m.clone(), "n")
-                        let x_txt = bones_first.contract.py_str(rv)
+                        let x_txt = bones_first.contract.shown_value(rv)
                         answers.push((n_txt.clone(), wkey.clone(), x_txt.clone()))
                     }
                 }

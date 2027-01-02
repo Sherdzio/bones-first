@@ -94,7 +94,7 @@ priv fn log_once(root: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { 
     true
 }
 
-test "digest matches python golden values" {
+test "digest matches the golden values" {
     let v0 = std.json.Value.parse("{\"b\": 1, \"a\": [true, null, \"x\"], \"c\": {\"z\": 2, \"y\": 3}}")?
     assert digest(v0) == "d3c7c219f797f32c"
     let v1 = std.json.Value.parse("{\"msg\": \"héllo 😀\\n\\t\", \"n\": -12, \"f\": 1.5}")?
@@ -181,7 +181,7 @@ test "file_hash text CRLF binary and quick_hash" {
     }
 }
 
-test "glob matching follows python rules" {
+test "glob matching follows the golden rules" {
     assert !glob_match("src/a.py", "*.py")
     assert glob_match("src/a.py", "src/*.py")
     assert glob_match("src/a.py", "**/*.py")

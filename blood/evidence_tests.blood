@@ -67,8 +67,8 @@ priv fn claims_items_from_array(root: str, array_json: str) -> std.Vec<std.json.
 priv fn summary(items: std.Vec<std.json.Value>) -> std.Vec<str> {
     let out: std.Vec<str> = []
     for x in items {
-        let from = bones_first.contract.py_str_opt(bones_first.contract.field(x, "from"))
-        let claim = bones_first.contract.py_str_opt(bones_first.contract.field(x, "claim"))
+        let from = bones_first.contract.shown_opt_value(bones_first.contract.field(x, "from"))
+        let claim = bones_first.contract.shown_opt_value(bones_first.contract.field(x, "claim"))
         out.push("${from}:${claim}")
     }
     out
@@ -83,7 +83,7 @@ priv fn info_ok(info: ClaimsInfo, claims: u64, bad: u64, unv: [str]) -> bool {
         return false
     }
     for i in 0..unv.len() {
-        if bones_first.contract.py_str(info.unverified[i]) != unv[i] {
+        if bones_first.contract.shown_value(info.unverified[i]) != unv[i] {
             return false
         }
     }
@@ -283,7 +283,7 @@ test "conflict_problems reads file and reports exact problems in order" {
     }
 }
 
-test "ref_problem bad_source and bad_refs match python" {
+test "ref_problem bad_source and bad_refs follow the golden values" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("bones-ev-refs")?
         defer std.test.TempDir.close_quiet(move t)

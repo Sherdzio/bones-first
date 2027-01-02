@@ -71,13 +71,13 @@ priv fn value_is_str_eq(v: std.json.Value, want: str) -> bool {
     }
 }
 
-priv fn field_py_str(v: std.json.Value, key: str) -> str {
-    bones_first.contract.py_str_opt(bones_first.contract.field(v, key))
+priv fn field_shown(v: std.json.Value, key: str) -> str {
+    bones_first.contract.shown_opt_value(bones_first.contract.field(v, key))
 }
 
 priv fn field_str_default(v: std.json.Value, key: str, fallback: str) -> str {
     if bones_first.contract.has_field(v, key) {
-        bones_first.contract.py_str(bones_first.contract.field(v, key) ?? std.json.Value.Null)
+        bones_first.contract.shown_value(bones_first.contract.field(v, key) ?? std.json.Value.Null)
     } else {
         fallback.clone()
     }
@@ -118,7 +118,7 @@ priv fn field_number_or(v: std.json.Value, key: str, fallback: f64) -> f64 {
     }
 }
 
-priv fn read_json_py(path: str, what: str) -> Result<std.json.Value, bones_first.io.Error> needs { std.sys.Fs } {
+priv fn read_json_value(path: str, what: str) -> Result<std.json.Value, bones_first.io.Error> needs { std.sys.Fs } {
     match try bones_first.io.read_json(path, what) {
         .Ok(v) => .Ok(v),
         .Err(e) => {
@@ -314,7 +314,7 @@ pub fn size_problems_with_limit(root: str, c: std.json.Value, top: u64) -> std.V
     for x in bones_first.contract.layers_of(c) {
         let tasks = bones_first.contract.tasks_of(x)
         for t in tasks {
-            let tid = field_py_str(t, "id")
+            let tid = field_shown(t, "id")
             let reads = field_strings(t, "reads")
             let may = bones_first.contract.writes_of(t, std.json.Value.Null)
             let patterns: std.Vec<str> = []
@@ -344,7 +344,7 @@ pub fn size_problems_with_limit(root: str, c: std.json.Value, top: u64) -> std.V
             let patterns = field_strings(x, "touch")
             let n: u64 = size_of(root, patterns, man, full)
             if n > lim {
-                let lid = field_py_str(x, "id")
+                let lid = field_shown(x, "id")
                 let msg = "${lid}: about ${format_commas(n)} tokens for one agent, the limit is ${format_commas(lim)}: cut it into tasks, or name in touch only the files it really changes"
                 e.push(msg)
             }
@@ -409,7 +409,7 @@ priv fn item_area_eq(items: [std.json.Value], want: str) -> bool {
 
 pub fn conflict_problems(root: str) -> Result<std.Vec<str>, bones_first.io.Error> needs { std.sys.Fs } {
     let path = bones_first.io.P(root, ["conflicts.json"])
-    let data = match read_json_py(path, "conflict check") {
+    let data = match read_json_value(path, "conflict check") {
         .Ok(v) => v,
         .Err(e) => return .Err(e),
     }
@@ -435,7 +435,7 @@ pub fn conflict_problems(root: str) -> Result<std.Vec<str>, bones_first.io.Error
         }
     }
     for x in items {
-        let a = field_py_str(x, "area")
+        let a = field_shown(x, "area")
         let result_val = bones_first.contract.field(x, "result") ?? std.json.Value.Null
         let is_n_a = value_is_str_eq(result_val, "n/a")
         let is_clear = value_is_str_eq(result_val, "clear")
@@ -755,7 +755,7 @@ priv fn list_of_objects(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
 }
 
 pub fn claims_in(path: str) -> Result<std.Vec<std.json.Value>, bones_first.io.Error> needs { std.sys.Fs } {
-    let data = match read_json_py(path, "claims") {
+    let data = match read_json_value(path, "claims") {
         .Ok(v) => v,
         .Err(e) => return .Err(e),
     };
@@ -934,9 +934,9 @@ priv fn original_round(x: std.json.Value) -> Option<i64> {
 priv fn claim_label(x: std.json.Value, index: u64) -> str {
     let n = "claim ${index}"
     if field_truthy(x, "from") {
-        let from_str = bones_first.contract.py_str_opt(bones_first.contract.field(x, "from"))
+        let from_str = bones_first.contract.shown_opt_value(bones_first.contract.field(x, "from"))
         let claim_val = bones_first.contract.field(x, "claim") ?? std.json.Value.Null
-        let claim_str = bones_first.contract.py_str(claim_val)
+        let claim_str = bones_first.contract.shown_value(claim_val)
         let short = truncate_chars(claim_str, 60)
         n.push(" (${from_str}: ${bones_first.contract.repr_str(short)})")
     }
@@ -1154,7 +1154,7 @@ pub fn coverage_report(root: str, c: std.json.Value) -> Result<std.Vec<str>, bon
         return .Ok([])
     }
     let cov_path = bones_first.io.P(root, ["coverage.json"])
-    let data = match read_json_py(cov_path, "reading log") {
+    let data = match read_json_value(cov_path, "reading log") {
         .Ok(v) => v,
         .Err(e) => return .Err(e),
     };

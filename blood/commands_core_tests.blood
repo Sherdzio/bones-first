@@ -201,7 +201,7 @@ test "init small standard request file and role errors" {
         assert log.len() == 1
         let d = fget(log[0].clone(), "data")
         assert fstr_or(d.clone(), "worker", "") == "Ada"
-        assert fstr_or(d.clone(), "version", "") == "2.2.1"
+        assert fstr_or(d.clone(), "version", "") == "2.3.0"
         assert fstr_or(d.clone(), "baseline", "") == "44136fa355b3678a"
         assert fstr_or(d.clone(), "request", "") == "Please create a small file with a greeting"
 
@@ -781,7 +781,7 @@ test "diagnose bad proof failure and accepted" {
             "refused answer 1 of 3 in this search".clone(),
         ], "complete the diagnosis and submit it again", false)
 
-        let bad_proof = parse_j("{\"command\":\"python -c \\\"print('proof-ok')\\\"\",\"expect\":\"absent\"}")
+        let bad_proof = parse_j("{\"command\":\"cd . && echo proof-ok\",\"expect\":\"absent\"}")
         write_json_file(root.clone(), "diagproof.json", diagnosis_obj(dg.clone(), bad_proof))?
         std.sys.Stdio.Capture.clear_stdout()
         let res2 = bones_first.commands_core.cmd_diagnose(root.clone(), bones_first.cli.FileOptions { file: join_path(root.clone(), "diagproof.json") })
@@ -846,7 +846,7 @@ test "run and out golden cases" {
 
         let res2 = bones_first.commands_core.cmd_run(root.clone(), bones_first.cli.RunOptions {
             timeout: 900,
-            command: if std.sys.host_is_windows() { ["python".clone(), "-c".clone(), "import sys; print(\"bad\"); sys.exit(4)".clone()] } else { ["sh".clone(), "-c".clone(), "echo \"bad\"; exit 4".clone()] },
+            command: if std.sys.host_is_windows() { ["cmd".clone(), "/c".clone(), "echo bad& exit /b 4".clone()] } else { ["sh".clone(), "-c".clone(), "echo \"bad\"; exit 4".clone()] },
         })
         assert res2.error is .None
         assert res2.exit_code == 4

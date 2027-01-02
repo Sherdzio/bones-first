@@ -107,7 +107,7 @@ priv fn push_json_string(mut out: std.bytes.Bytes, s: str, ascii_only: bool) {
     out.push_byte('"')
 }
 
-priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
+priv fn push_exponent(mut out: std.bytes.Bytes, s: str) {
     let ep: u64 = s.len()
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -143,7 +143,7 @@ priv fn push_python_exponent(mut out: std.bytes.Bytes, s: str) {
     }
 }
 
-priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
+priv fn push_number(mut out: std.bytes.Bytes, text: str) {
     let has_dot = std.text.contains(text, ".")
     let has_e = std.text.contains(text, "e") || std.text.contains(text, "E")
     if !has_dot && !has_e {
@@ -157,7 +157,7 @@ priv fn push_python_number(mut out: std.bytes.Bytes, text: str) {
     let f: f64 = std.num.parse_f64(text) ?? 0.0
     let temp = ""
     std.text.push_f64_shortest(mut temp, f)
-    push_python_exponent(mut out, temp)
+    push_exponent(mut out, temp)
 }
 
 priv fn encode_value_into(mut out: std.bytes.Bytes, v: std.json.Value, sorted: bool, pretty: bool, depth: u64, ascii_only: bool) {
@@ -173,7 +173,7 @@ priv fn encode_value_into(mut out: std.bytes.Bytes, v: std.json.Value, sorted: b
             }
         }
         .Number(num) => {
-            push_python_number(mut out, num.text)
+            push_number(mut out, num.text)
         }
         .Str(s) => {
             push_json_string(mut out, s, ascii_only)

@@ -1369,10 +1369,10 @@ test "repr and python text helpers" {
     assert repr_value(parse_value("\"hi\"")) == "'hi'"
     assert repr_value(parse_value("[1, \"a\", true, null]")) == "[1, 'a', True, None]"
     assert repr_value(parse_value("{\"a\":1,\"b\":\"x\"}")) == "{'a': 1, 'b': 'x'}"
-    assert py_str(parse_value("\"hi\"")) == "hi"
-    assert py_str(parse_value("null")) == "None"
+    assert shown_value(parse_value("\"hi\"")) == "hi"
+    assert shown_value(parse_value("null")) == "None"
     assert repr_opt(.None) == "None"
-    assert py_str_opt(.None) == "None"
+    assert shown_opt_value(.None) == "None"
     assert opt_str_eq(as_str(parse_value("\"hi\"")), "hi")
 }
 

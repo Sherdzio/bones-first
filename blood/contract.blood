@@ -444,7 +444,7 @@ priv fn number_repr(text: str) -> str {
     out
 }
 
-pub fn py_str(v: std.json.Value) -> str {
+pub fn shown_value(v: std.json.Value) -> str {
     match v {
         .Null => "None",
         .Bool { value } => if value { "True" } else { "False" },
@@ -513,9 +513,9 @@ pub fn repr_opt(v: Option<std.json.Value>) -> str {
     }
 }
 
-pub fn py_str_opt(v: Option<std.json.Value>) -> str {
+pub fn shown_opt_value(v: Option<std.json.Value>) -> str {
     match v {
-        .Some(x) => py_str(x),
+        .Some(x) => shown_value(x),
         .None => "None",
     }
 }
@@ -1351,7 +1351,7 @@ priv fn join_needs_str(v: std.json.Value) -> str {
         .Some(items) => {
             let parts: std.Vec<str> = []
             for item in items {
-                parts.push(py_str(item))
+                parts.push(shown_value(item))
             }
             std.text.join(parts, ", ")
         },
@@ -1365,7 +1365,7 @@ priv fn join_needs_str(v: std.json.Value) -> str {
             },
             .None => match object_keys(v) {
                 .Some(ks) => std.text.join(ks, ", "),
-                .None => py_str(v),
+                .None => shown_value(v),
             },
         },
     }
@@ -1384,7 +1384,7 @@ priv fn task_from_json(t: std.json.Value) -> bones_first.taskgraph.Task {
 }
 
 pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> {
-    let lid = py_str_opt(field(x, "id"))
+    let lid = shown_opt_value(field(x, "id"))
     let ts: std.Vec<std.json.Value> = match field(x, "tasks") {
         .Some(tv) => match list_of_objects(tv) {
             .Some(items) => items,
@@ -1484,7 +1484,7 @@ pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> 
         for msg in move cmsgs {
             e.push(msg)
         }
-        let check_text = py_str_opt(field(t, "check"))
+        let check_text = shown_opt_value(field(t, "check"))
         if check_uses_bones(check_text) {
             e.push("${tid}: check uses a file in .bones/, which the worker's own copy does not have: put it into a normal project folder and name that in prepared")
         }
@@ -1773,7 +1773,7 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
     let whole: std.Vec<str> = []
     for i in 1..ls.len() {
         if tasks_of(ls[i]).is_empty() {
-            whole.push(py_str_opt(field(ls[i], "id")))
+            whole.push(shown_opt_value(field(ls[i], "id")))
         }
     }
     if !small && !whole.is_empty() && !text(field_value(c, "why_no_split"), 25) {
@@ -1919,8 +1919,8 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
                     if !field_truthy(t, "needs") && !text(field_value(t, "why_waits"), 20) {
                         let reads = field_str_list(t, "reads")
                         if bones_first.taskgraph.shared(made, reads) is .None {
-                            let tid = py_str_opt(field(t, "id"))
-                            let lid = py_str_opt(field(x, "id"))
+                            let tid = shown_opt_value(field(t, "id"))
+                            let lid = shown_opt_value(field(x, "id"))
                             e.push("${tid}: it reads nothing that ${lid} makes, so why does it wait for that layer? Give it a card in ${lid}, or say in why_waits which result it uses")
                         }
                     }

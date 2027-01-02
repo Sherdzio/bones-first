@@ -3300,7 +3300,8 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
                 }
                 if bones_first.io.matches(low.clone(), whole.map { p => std.text.lower(p) }) {
                     let wide = wider_entry(whole, low.clone())
-                    if own_layer && wide is .None {
+                    let spelled = !whole.filter { p => bones_first.contract.plain(p.clone()) == f }.is_empty()
+                    if own_layer && wide is .None && spelled {
                         lenders.push(oid.clone())
                         continue
                     }

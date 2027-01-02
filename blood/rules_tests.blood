@@ -740,6 +740,7 @@ test "rules task need does not share a binary file or a file of another layer" {
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
         share_start(root.clone())?
+        assert says(need(root.clone(), ["T1", "Parts/T2.py"]), "T2 writes Parts/T2.py")
         std.sys.Fs.write(std.path.join_in(std.path.host_flavor(), root.clone(), "parts/t2.py"), [1, 0, 2])?
         assert says(need(root.clone(), ["T1", "parts/t2.py"]), "T2 writes parts/t2.py, which cannot be joined line by line")
         let s = bones_first.state.state(root.clone())?

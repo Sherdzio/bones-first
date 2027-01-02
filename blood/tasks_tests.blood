@@ -701,3 +701,34 @@ test "finish changed nothing and primes runners" {
         }
     }
 }
+
+test "a task may extend the line another task has just extended" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-extend")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .Some("NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let _ = sync_task(root.clone(), "T2".clone())?
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+
+        put_text(root, ".bones/work/T2/parts/core.py", "REMOVED\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let dropped = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => "".clone(),
+            .Err(e) => e.problems[0].clone(),
+        }
+        assert dropped.starts_with("parts/core.py: the last sync brought changes of others which your version undoes")
+
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T2".clone(), "")?
+        assert read_text_at(root.clone(), "parts/core.py")? == "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+    }
+}

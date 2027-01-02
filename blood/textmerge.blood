@@ -672,3 +672,139 @@ pub fn merge_bytes(base: [u8], mine: [u8], theirs: [u8], names: (str, str)) -> O
         .Some((merged, n))
     }
 }
+
+priv fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in s.chars() {
+        out.push(c)
+    }
+    out
+}
+
+priv fn char_counts(xs: [u32]) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    for c in xs {
+        let n: u64 = out.lookup(c) ?? 0
+        out.insert(c, n + 1)
+    }
+    out
+}
+
+priv fn char_places(b: [u32]) -> Map<u32, Vec<u64>> {
+    let counts = char_counts(b)
+    let out: Map<u32, Vec<u64>> = Map.new()
+    let most: u64 = b.len() / 100 + 1
+    for j in 0..b.len() {
+        let c = b[j]
+        if b.len() >= 200 && (counts.lookup(c) ?? 0) > most {
+            continue
+        }
+        let places: Vec<u64> = out.get_cloned(c) ?? []
+        places.push(j)
+        out.insert(c, places)
+    }
+    out
+}
+
+priv fn matched_chars(a: [u32], b: [u32], places: Map<u32, Vec<u64>>) -> u64 {
+    let total: u64 = 0
+    let todo: Vec<Range4> = [Range4 { i: 0, k: a.len(), j: 0, m: b.len() }]
+    let before: Vec<u64> = Vec.filled(b.len() + 1, 0)
+    let here: Vec<u64> = Vec.filled(b.len() + 1, 0)
+    while !todo.is_empty() {
+        let r = todo.pop() ?? Range4 { i: 0, k: 0, j: 0, m: 0 }
+        let besti = r.i
+        let bestj = r.j
+        let size: u64 = 0
+        before = Vec.filled(b.len() + 1, 0)
+        for i in r.i..r.k {
+            here = Vec.filled(b.len() + 1, 0)
+            if places.get_view(a[i]) is .Some(found) {
+                for x in 0..found.len() {
+                    let j = found[x]
+                    if j < r.j {
+                        continue
+                    }
+                    if j >= r.m {
+                        break
+                    }
+                    let n = before[j] + 1
+                    here[j + 1] = n
+                    if n > size {
+                        besti = i + 1 - n
+                        bestj = j + 1 - n
+                        size = n
+                    }
+                }
+            }
+            before = std.mem.take(mut here)
+        }
+        while besti > r.i && bestj > r.j && a[besti - 1] == b[bestj - 1] {
+            besti -= 1
+            bestj -= 1
+            size += 1
+        }
+        while besti + size < r.k && bestj + size < r.m && a[besti + size] == b[bestj + size] {
+            size += 1
+        }
+        if size > 0 {
+            total += size
+            if r.i < besti && r.j < bestj {
+                todo.push(Range4 { i: r.i, k: besti, j: r.j, m: bestj })
+            }
+            if besti + size < r.k && bestj + size < r.m {
+                todo.push(Range4 { i: besti + size, k: r.k, j: bestj + size, m: r.m })
+            }
+        }
+    }
+    total
+}
+
+priv fn alike(matched: u64, length: u64) -> bool {
+    matched * 10 >= length * 3
+}
+
+pub fn closest_line(word: str, lines: [str]) -> Option<u64> {
+    let b = code_points(word)
+    let places = char_places(b)
+    let counts = char_counts(b)
+    let best: Option<u64> = .None
+    let best_matched: u64 = 0
+    let best_length: u64 = 1
+    for n in 0..lines.len() {
+        let a = code_points(lines[n])
+        let length: u64 = a.len() + b.len()
+        if !alike(std.num.min(a.len(), b.len()), length) {
+            continue
+        }
+        let left = counts.clone()
+        let common: u64 = 0
+        for c in a {
+            let have: u64 = left.lookup(c) ?? 0
+            if have > 0 {
+                left.insert(c, have - 1)
+                common += 1
+            }
+        }
+        if !alike(common, length) {
+            continue
+        }
+        let matched: u64 = if length == 0 { 1 } else { matched_chars(a, b, places) }
+        let size: u64 = if length == 0 { 2 } else { length }
+        if length > 0 && !alike(matched, length) {
+            continue
+        }
+        let mine = matched * best_length
+        let theirs = best_matched * size
+        let better: bool = match best {
+            .Some(old) => mine > theirs || mine == theirs && std.text.cmp(lines[n].clone(), lines[old].clone()) == .Greater,
+            .None => true,
+        }
+        if better {
+            best = .Some(n)
+            best_matched = matched
+            best_length = size
+        }
+    }
+    best
+}

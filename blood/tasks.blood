@@ -2258,6 +2258,31 @@ priv fn lost_changes(root: str, tid: str, mine: [str], kept: str, s: bones_first
                     missing.push(y.clone())
                 }
             }
+            missing.sort_by { p, q => std.text.cmp(p, q) }
+            if missing.len() > 3000 {
+                missing = missing.slice(0, 3000)
+            }
+            let added: Vec<str> = []
+            for y in have {
+                if !list_contains(began, y.clone()) && !list_contains(old_gone, y.clone()) {
+                    added.push(y.clone())
+                }
+            }
+            added.sort_by { p, q => std.text.cmp(p, q) }
+            if added.len() > 300 {
+                added = added.slice(0, 300)
+            }
+            for y in added {
+                if bones_first.textmerge.closest_line(y, missing) is .Some(n) {
+                    let left: Vec<str> = []
+                    for i in 0..missing.len() {
+                        if i != n {
+                            left.push(missing[i].clone())
+                        }
+                    }
+                    missing = left
+                }
+            }
             let filtered: Vec<str> = []
             for y in mut_gone {
                 if list_contains(missing, y.clone()) || missing.len() >= 3000 {

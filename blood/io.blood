@@ -382,19 +382,6 @@ priv fn field_str(v: std.json.Value, key: str) -> Option<str> {
     }
 }
 
-pub fn digest_text(json_text: str) -> str fails { Error } {
-    let v = try { std.json.Value.parse(json_text)? } catch {
-        e => {
-            let msg = ""
-            msg.push("not valid JSON: ")
-            msg.push(std.json.Bad.format(e))
-            fail error_text(.BadJson, msg, "")
-        }
-    }
-    digest(v)
-}
-
-
 pub fn P(root: str, parts: [str]) -> str {
     let out = join_host(root, DIR)
     for p in parts {

@@ -1,6 +1,5 @@
 namespace bones_first.evidence
 
-pub const READ_FACTOR: f64 = 2.5
 pub const SEARCHED: u64 = 48_000
 pub const BIG_FILE: u64 = 20 * 1024 * 1024
 
@@ -69,13 +68,6 @@ priv fn value_is_str_eq(v: std.json.Value, want: str) -> bool {
     match bones_first.contract.as_str(v) {
         .Some(s) => s == want,
         .None => false,
-    }
-}
-
-priv fn field_str(v: std.json.Value, key: str) -> str {
-    match bones_first.contract.field(v, key) {
-        .Some(x) => bones_first.contract.as_str(x) ?? "",
-        .None => "",
     }
 }
 

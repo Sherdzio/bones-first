@@ -612,10 +612,6 @@ pub fn ParsedCommand.output_text(p: ParsedCommand) -> Option<str> {
     }
 }
 
-pub fn ParsedCommand.root_path(p: ParsedCommand) -> Option<str> {
-    p.root.clone()
-}
-
 pub fn ParsedCommand.goal(p: ParsedCommand) -> Option<str> {
     match p.invocation {
         .Init(o) => o.goal.clone(),

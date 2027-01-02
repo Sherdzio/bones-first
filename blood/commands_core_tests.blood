@@ -162,37 +162,6 @@ priv fn assert_error(res: bones_first.commands_core.CommandResult, problems: [st
     }
 }
 
-priv fn assert_error_part(res: bones_first.commands_core.CommandResult, part: str, next: str, user: bool) {
-    match res.error {
-        .Some(e) => {
-            assert !e.problems.is_empty()
-            assert std.text.contains(e.problems[0].clone(), part.clone())
-            assert e.next == next
-            assert e.user == user
-        },
-        .None => assert false,
-    }
-}
-
-priv fn contains_line(lines: [str], needle: str) -> bool {
-    for l in lines {
-        if l == needle {
-            return true
-        }
-    }
-    false
-}
-
-priv fn contains_part(lines: [str], part: str) -> bool {
-    for l in lines {
-        if std.text.contains(l.clone(), part.clone()) {
-            return true
-        }
-    }
-    false
-}
-
-
 test "init small standard request file and role errors" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-init")?

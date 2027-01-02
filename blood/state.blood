@@ -351,10 +351,6 @@ pub fn replaced(ts: [std.json.Value]) -> std.Set<str> {
     bones_first.contract.replaced(ts)
 }
 
-pub fn plain(p: str) -> str {
-    bones_first.contract.plain(p)
-}
-
 pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
     let out: Vec<str> = []
     for x in f_str_list(t, "writes") {
@@ -1867,10 +1863,6 @@ priv fn via_impl(role: str, alone: bool) -> str needs { std.sys.Env, std.sys.Fs 
     } else {
         ""
     }
-}
-
-pub fn via(role: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    via_impl(role, false)
 }
 
 pub fn via_for(s: State, role: str) -> str needs { std.sys.Env, std.sys.Fs } {

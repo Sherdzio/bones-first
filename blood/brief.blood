@@ -380,11 +380,6 @@ priv fn sorted_unique(xs: [str]) -> Vec<str> {
     out
 }
 
-priv fn trim_trailing_ws(s: str) -> str {
-    std.text.trim_end(s)
-}
-
-
 priv fn push_hex4(mut out: std.bytes.Bytes, v: u32) {
     let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
     out.push_byte(digits[((v >> 12) & 15).to_u64()])
@@ -944,39 +939,6 @@ priv fn fail_cycle(e: bones_first.taskgraph.CycleError, next: str) -> bones_firs
         problems: ["these tasks wait for each other in a circle: ${e.path}"],
         next: next.clone(),
         user: false,
-    }
-}
-
-priv fn skill_file() -> str needs { std.sys.Env, std.sys.Process } {
-    match std.sys.Env.var("BONES_SKILL") {
-        .Some(v) => if !v.is_empty() {
-            v
-        } else {
-            script_adjacent_skill()
-        },
-        .None => script_adjacent_skill(),
-    }
-}
-
-priv fn script_adjacent_skill() -> str needs { std.sys.Env, std.sys.Process } {
-    let sp = script_file()
-    let flavor = std.path.host_flavor()
-    let d1: str = match try std.path.parent_in(flavor, sp) {
-        .Ok(v) => v,
-        .Err(_) => "".clone(),
-    }
-    let d2: str = if d1.is_empty() {
-        "".clone()
-    } else {
-        match try std.path.parent_in(flavor, d1) {
-            .Ok(v) => v,
-            .Err(_) => "".clone(),
-        }
-    }
-    if d2.is_empty() {
-        "SKILL.md".clone()
-    } else {
-        std.path.join_in(flavor, d2, "SKILL.md")
     }
 }
 
@@ -2154,18 +2116,6 @@ pub fn comma_u64(n: u64) -> str {
     out
 }
 
-fn push_commas_i64(mut out: str, n: i64) {
-    if n < 0 {
-        out.push("-")
-    }
-    let abs: u64 = if n < 0 {
-        (0 - n).to_u64()
-    } else {
-        n.to_u64()
-    }
-    push_commas(mut out, "${abs}")
-}
-
 priv fn split_trim(s: str, sep: str) -> Vec<str> {
     let out: Vec<str> = []
     for part in std.text.split(s, sep) {
@@ -3255,11 +3205,6 @@ pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.
     }
     RolesOutcome { lines: lines, missing: missing, error: .None }
 }
-
-pub fn roles_file_path() -> Option<str> needs { std.sys.Env } {
-    roles_file()
-}
-
 
 priv fn pairs_has_key(pairs: [(str, str)], key: str) -> bool {
     for p in pairs {

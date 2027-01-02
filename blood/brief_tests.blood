@@ -1109,15 +1109,6 @@ priv fn last_asked(log: [std.json.Value]) -> Option<str> {
     out
 }
 
-priv fn vec_to_list(xs: [str]) -> Vec<str> {
-    let out: Vec<str> = []
-    for x in xs {
-        out.push(x.clone())
-    }
-    out
-}
-
-
 priv fn msg_contract() -> std.json.Value {
     parse_j(r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"small","rules":[],"in_scope":["app.py"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"layers":[{"id":"L1","name":"Frame","touch":["app.py"],"criteria":[{"id":"L1.1","text":"the page renders the report heading","check":"echo ok"}]},{"id":"L2","name":"Details","touch":[],"criteria":[{"id":"L2.1","text":"the guide explains every listed case","check":"echo ok"}],"tasks":[{"id":"T1","goal":"app.py renders the report heading correctly","reads":["shared.txt"],"writes":["app.py"],"shares":["shared.txt"],"gives":"a page with the report heading","assumes":["the page is opened in a browser"],"check":"echo ok"},{"id":"T2","goal":"docs/guide.md explains every listed report case","reads":["shared.txt"],"writes":["docs/guide.md"],"shares":["shared.txt"],"gives":"a guide covering every listed case","assumes":["the guide stays in markdown"],"check":"echo ok"}]}]}"#)
 }

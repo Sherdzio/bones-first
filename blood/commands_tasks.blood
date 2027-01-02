@@ -14,16 +14,6 @@ pub fn output(lines: Vec<str>) -> CommandOutput {
     CommandOutput { lines: lines.clone() }
 }
 
-pub fn text(out: CommandOutput) -> str {
-    let s = ""
-    for line in out.lines {
-        s.push(line)
-        s.push_byte('\n')
-    }
-    s
-}
-
-
 priv fn fopt(v: std.json.Value, key: str) -> Option<std.json.Value> {
     bones_first.contract.field(v, key)
 }
@@ -78,14 +68,6 @@ priv fn jlist_str(items: [str]) -> std.json.Value {
     let b = std.buf.new<std.json.Value>()
     for x in items {
         std.buf.push(mut b, .Str(x.clone()))
-    }
-    std.json.Value.List { items: b }
-}
-
-priv fn jlist_values(items: [std.json.Value]) -> std.json.Value {
-    let b = std.buf.new<std.json.Value>()
-    for x in items {
-        std.buf.push(mut b, x.clone())
     }
     std.json.Value.List { items: b }
 }

@@ -458,10 +458,6 @@ pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionRes
 }
 
 
-pub fn facts_criterion(c: std.json.Value) -> Option<str> {
-    bones_first.state.facts_criterion(c)
-}
-
 pub fn baseline(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.Fs } fails { bones_first.state.StateError } {
     bones_first.state.baseline(root, c)?
 }

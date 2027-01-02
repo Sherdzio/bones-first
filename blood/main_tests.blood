@@ -53,10 +53,6 @@ priv fn pairs_obj(pairs: [(str, str)]) -> std.json.Value {
     o.finish()
 }
 
-priv fn fget(v: std.json.Value, key: str) -> std.json.Value {
-    bones_first.contract.field(v, key) ?? .Null
-}
-
 priv fn fstr_or(v: std.json.Value, key: str, fallback: str) -> str {
     match bones_first.contract.field(v, key) {
         .Some(x) => match bones_first.contract.as_str(x) {
@@ -124,18 +120,6 @@ priv fn setup_project(root: str, c: std.json.Value, lock_it: bool, close_l1: boo
             rec_json(root.clone(), "close", r#"{"layer":"L1"}"#)?
         }
     }
-}
-
-priv fn same_list(a: [str], b: [str]) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
-    for i in 0..a.len() {
-        if a[i] != b[i] {
-            return false
-        }
-    }
-    true
 }
 
 priv fn contains_line(lines: [str], needle: str) -> bool {

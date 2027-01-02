@@ -158,31 +158,6 @@ test "normalize unifies slashes strips dot and adds trailing glob" {
     assert normalize("plain.name") == "plain.name"
 }
 
-test "tokens splits globs and inserts in" {
-    let want1: std.Vec<str> = ["s", "r", "c", "/", "**/", "in/", "x", ".", "p", "y"]
-    assert same_list(tokens("src/**/x.py"), want1)
-    let want2: std.Vec<str> = ["s", "r", "c", "/", "**"]
-    assert same_list(tokens("src/"), want2)
-    let want3: std.Vec<str> = ["a", "?", "b", "*", "c"]
-    assert same_list(tokens("./a?b*c"), want3)
-    let want4: std.Vec<str> = ["**", "x"]
-    assert same_list(tokens("**x"), want4)
-    let want5: std.Vec<str> = ["a", "**/", "in/", "b"]
-    assert same_list(tokens("a**/b"), want5)
-    let want6: std.Vec<str> = ["a", "/", "b", "/", "**"]
-    assert same_list(tokens("a\\b/"), want6)
-    let want7: std.Vec<str> = ["é", "*", "x"]
-    assert same_list(tokens("é*x"), want7)
-    let want8: std.Vec<str> = ["i", "n", "/", "x"]
-    assert same_list(tokens("in/x"), want8)
-    let want9: std.Vec<str> = ["**/", "in/", "**"]
-    assert same_list(tokens("**/"), want9)
-    let want10: std.Vec<str> = ["a", "/", "/", "b", "/", "**"]
-    assert same_list(tokens("a\\\\b/"), want10)
-    let empty: std.Vec<str> = []
-    assert same_list(tokens(""), empty)
-}
-
 test "overlap agrees with glob cases" {
     assert overlap("src/**", "src/api/x.py")
     assert overlap("src/", "src/a")

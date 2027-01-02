@@ -1,8 +1,6 @@
 namespace bones_first.contract
 
 pub const CONTEXT_LIMIT: u64 = 100_000
-pub const MAX_PARALLEL: u64 = 32
-
 pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
     match std.json.Value.get_view(v, key) {
         .Some(x) => .Some(x.to_owned()),
@@ -73,10 +71,6 @@ pub fn as_int(v: std.json.Value) -> Option<i64> {
         }
     }
     .None
-}
-
-pub fn as_bool(v: std.json.Value) -> Option<bool> {
-    std.json.Value.as_bool(v)
 }
 
 pub fn is_null(v: std.json.Value) -> bool {
@@ -1005,19 +999,6 @@ pub fn writes_of(t: std.json.Value, state: std.json.Value) -> std.Vec<str> {
             }
         },
         .None => {},
-    }
-    out
-}
-
-pub fn touch_of(x: std.json.Value, state: std.json.Value) -> std.Vec<str> {
-    let out: std.Vec<str> = []
-    for p in field_str_list(x, "touch") {
-        out.push(p.clone())
-    }
-    for t in tasks_of(x) {
-        for p in writes_of(t, state) {
-            out.push(p.clone())
-        }
     }
     out
 }

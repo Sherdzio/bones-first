@@ -13,19 +13,6 @@ priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { st
     std.sys.write_text(path, text)?
 }
 
-priv fn put_bytes(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
-    match try std.path.parent_in(std.path.host_flavor(), path) {
-        .Ok(parent) => {
-            if !parent.is_empty() {
-                std.sys.Fs.make_dir_all(parent)?
-            }
-        },
-        .Err(_) => {},
-    }
-    std.sys.Fs.write(path, bytes)?
-}
-
 priv fn same_list(a: [str], b: [str]) -> bool {
     if a.len() != b.len() {
         return false
@@ -83,15 +70,6 @@ priv fn summary(items: std.Vec<std.json.Value>) -> std.Vec<str> {
         let from = bones_first.contract.py_str_opt(bones_first.contract.field(x, "from"))
         let claim = bones_first.contract.py_str_opt(bones_first.contract.field(x, "claim"))
         out.push("${from}:${claim}")
-    }
-    out
-}
-
-priv fn entries_of(items: std.Vec<std.json.Value>) -> std.Vec<str> {
-    let out: std.Vec<str> = []
-    for x in items {
-        let claim = bones_first.contract.py_str_opt(bones_first.contract.field(x, "claim"))
-        out.push(claim)
     }
     out
 }

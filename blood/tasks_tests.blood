@@ -17,25 +17,8 @@ priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { st
     std.sys.write_text(p, text)?
 }
 
-priv fn put_bytes(root: str, rel: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let p = join_path_t(root, rel)
-    match try std.path.parent_in(std.path.host_flavor(), p) {
-        .Ok(parent) => {
-            if !parent.is_empty() {
-                std.sys.Fs.make_dir_all(parent)?
-            }
-        }
-        .Err(_) => {}
-    }
-    std.sys.Fs.write(p, data)?
-}
-
 priv fn read_text_at(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.read_text(join_path_t(root, rel))?
-}
-
-priv fn read_bytes_at(root: str, rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.read(join_path_t(root, rel))?
 }
 
 priv fn exists_at(root: str, rel: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -78,6 +61,14 @@ priv fn criterion_json(id: str, text: str, check: str) -> std.json.Value {
         ("text", jstr(text.clone())),
         ("check", jstr(check.clone())),
     ])
+}
+
+priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
 }
 
 priv fn make_contract(cards: Vec<std.json.Value>) -> std.json.Value {
@@ -415,10 +406,10 @@ test "start task finish task sync task golden scenario" {
         assert ftruthy(td.clone(), "weak")
         assert f_str_list(td.clone(), "open").len() == 0
         assert f_str_list(td.clone(), "shared").len() == 0
-        assert f_is_null(td.clone(), "kept")
+        assert std.json.Value.is_null(fget(td.clone(), "kept"))
         assert f_str_list(td.clone(), "replaces").len() == 0
         assert fstr_or(td.clone(), "card", "") == if std.sys.host_is_windows() { "1b620be40a76fe68" } else { "39734aa1b7414761" }
-        assert f_is_null(td.clone(), "alone")
+        assert std.json.Value.is_null(fget(td.clone(), "alone"))
         let h0 = fget(td.clone(), "hashes")
         assert fstr_or(h0, "parts/t1.py", "") == "5d080563b5728727"
         let (s, unused_c) = load_tasks(root.clone())?
@@ -627,13 +618,13 @@ test "allow files spawning and show tasks" {
         let maybe = bones_first.io.try_lock(lock_path)?
         match maybe {
             .Some(lk) => {
-                let held = match try spawning(root.clone()) {
+                let held = match try bones_first.brief.spawning(root.clone()) {
                     .Ok(v) => v,
                     .Err(_) => false,
                 }
                 bones_first.io.unlock(move lk)
                 assert held
-                assert !spawning(root.clone())?
+                assert !bones_first.brief.spawning(root.clone())?
             }
             .None => assert false,
         }
@@ -659,14 +650,12 @@ test "allow files spawning and show tasks" {
         let lines = finish_task(root.clone(), "T1".clone(), "")?
         assert lines.len() == 1
         assert read_text_at(root.clone(), "parts/extra.py")? == "EXTRA=1\n"
-        std.sys.Stdio.Capture.clear_stdout()
         let s3 = bones_first.state.state(root.clone())?
-        show_tasks(root.clone(), s3.clone(), contract.clone())?
-        let out3 = std.sys.Stdio.Capture.stdout_text()?
+        let out3 = std.text.join(bones_first.brief.show_tasks(root.clone(), s3, contract.clone())?, "\n")
         assert std.text.contains(out3.clone(), "part T1 exists and returns its value")
         assert std.text.contains(out3.clone(), "part T2 exists and returns its value")
         assert std.text.contains(out3.clone(), "NEXT:")
-        let facts = plan_facts(root.clone(), contract.clone())
+        let facts = bones_first.brief.plan_facts(root.clone(), contract.clone())?
         let l2 = fget(facts, "L2")
         assert f_str_list(l2.clone(), "longest_chain").len() == 1
         let waves = fget(l2.clone(), "waves")

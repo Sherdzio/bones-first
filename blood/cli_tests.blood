@@ -65,13 +65,6 @@ priv fn empty_str_vec(o: Option<Vec<str>>) -> bool {
     }
 }
 
-priv fn empty_vecs(o: Option<Vec<Vec<str>>>) -> bool {
-    match o {
-        .Some(v) => v.is_empty(),
-        .None => false,
-    }
-}
-
 priv fn first_set_count(p: ParsedCommand) -> u64 {
     match p.set_values() {
         .Some(v) => v.len(),

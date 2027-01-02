@@ -136,28 +136,10 @@ priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
     .List { items: b }
 }
 
-priv fn jobj_pairs(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let o = std.json.object()
-    for p in pairs {
-        o.push(p.0.clone(), p.1.clone())
-    }
-    o.finish()
-}
-
 priv fn jpairs_str(pairs: [(str, str)]) -> std.json.Value {
     let o = std.json.object()
     for p in pairs {
         o.push(p.0.clone(), .Str(p.1.clone()))
-    }
-    o.finish()
-}
-
-priv fn jmap_str(m: Map<str, str>) -> std.json.Value {
-    let o = std.json.object()
-    let ks = m.keys_view()
-    let vs = m.values_view()
-    for i in 0..ks.len() {
-        o.push(ks[i].clone(), .Str(vs[i].clone()))
     }
     o.finish()
 }
@@ -247,20 +229,6 @@ priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
         .Ok(st) => match st.kind {
             .File => true,
             .Symlink => true,
-            _ => false,
-        },
-        .Err(_) => false,
-    }
-}
-
-priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.lstat(path) {
-        .Ok(st) => match st.kind {
-            .Dir => true,
-            .Symlink => match try std.sys.Fs.list(path) {
-                .Ok(_) => true,
-                .Err(_) => false,
-            },
             _ => false,
         },
         .Err(_) => false,
@@ -379,11 +347,6 @@ priv fn normalize_ws_lower(s: str) -> str {
         }
     }
     out
-}
-
-priv fn char_len_trimmed_ge(s: str, n: u64) -> bool {
-    let t = std.text.trim(s)
-    std.text.char_count(t) >= n && !std.text.starts_with(t, "TODO")
 }
 
 priv fn repr_list(xs: [str]) -> str {
@@ -541,16 +504,6 @@ priv fn append_all(mut dst: Vec<str>, src: Vec<str>) {
         dst.push(x.clone())
     }
 }
-
-priv fn indexed(xs: Vec<str>, needle: str) -> Option<u64> {
-    for i in 0..xs.len() {
-        if std.text.cmp(xs[i], needle) == .Equal {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
 
 pub fn not_independent(s: bones_first.state.State, c: std.json.Value, by: std.json.Value) -> bool {
     let alone: bool = match s.alone {
@@ -2344,14 +2297,6 @@ priv fn re_fail(mut p: ReParser, msg: str) {
     }
 }
 
-priv fn re_char_at(p: ReParser, at: u64) -> u32 {
-    if at < p.pat.len() {
-        p.pat[at]
-    } else {
-        0xffffffff
-    }
-}
-
 priv fn re_is_ascii_digit_cp(c: u32) -> bool {
     c >= 48 && c <= 57
 }
@@ -2960,10 +2905,6 @@ priv fn re_cp_eq(a: u32, b: u32, ci: bool) -> bool {
 
 priv fn re_is_word(c: u32) -> bool {
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
-}
-
-priv fn re_is_space(c: u32) -> bool {
-    (c >= 9 && c <= 13) || c == 32
 }
 
 priv fn re_in_ranges(c: u32, ranges: [(u32, u32)]) -> bool {

@@ -498,7 +498,7 @@ priv fn written(c: std.json.Value, rs: [Result1], small: bool) -> std.json.Value
     }
     let frame = !no_frame(c)
     next = with_field(next, "layers", jvalues(split_layers(rs, whole, frame)))
-    with_field(next, "why_no_split", jtext("only the layers without cards: each is one decision or one proof of the whole"))
+    with_field(next, "why_no_split", jtext("the layers without cards are one shared decision or the proof of the whole: nothing there to split"))
 }
 
 priv fn refuse(problems: Vec<str>, next: str) -> bones_first.state.StateError {

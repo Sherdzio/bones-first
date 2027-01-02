@@ -170,7 +170,11 @@ test "rules carried doubts reach the named task and everybody else" {
         assert std.text.contains(one.clone(), "nobody reads")
         assert std.text.contains(one.clone(), "the names could be clearer")
         assert !std.text.contains(one, "the second part is vague")
+        for _ in 0..2 {
+            rec(root.clone(), "task_handover", "{\"task\":\"T2\",\"note\":\"the reading part is still missing\"}")?
+        }
         let two = bones_first.brief.task_brief(root.clone(), .Some("T2"))?
+        assert std.text.split(two.clone(), "the reading part is still missing").len() == 2
         assert std.text.contains(two.clone(), "the second part is vague")
         assert !std.text.contains(two, "nobody reads")
     }
@@ -466,7 +470,9 @@ test "rules a blocking doubt left open is a question for the verifier" {
         let brief = bones_first.brief.brief_text(root.clone(), "verifier", .None, .None, .None)?
         assert std.text.contains(brief.clone(), "\"open_blocking_doubts\": [\n    \"an empty file is not handled\"\n  ]")
         assert std.text.contains(brief.clone(), "\"known_doubts_about_the_plan\": [\n    \"major: the names are unclear\"\n  ]")
-        assert bones_first.brief.brief_text(root.clone(), "worker", .None, .None, .None)?.contains("\"the_users_own_words\"")
+        let worker = bones_first.brief.brief_text(root.clone(), "worker", .None, .None, .None)?
+        assert worker.contains("\"the_users_own_words\"")
+        assert !worker.contains("\"known_causes\":") && !worker.contains("\"not_part_of_the_task\":")
 
         assert refused(judge(root.clone(), "\"verdicts\":[]")?, "doubts: no answer with holds true or false to: an empty file is not handled")
         let holds = "\"verdicts\":[],\"doubts\":[{\"claim\":\"an empty file is not handled\",\"holds\":true,\"observed\":\"the empty file gives no output at all\"}]"
@@ -478,6 +484,7 @@ test "rules a blocking doubt left open is a question for the verifier" {
         assert judge(root.clone(), gone)?.error is .None
         assert check(root.clone()).error is .None
         assert bones_first.commands_core.cmd_finish(root.clone()).error is .None
-        assert std.text.contains(report_text(root)?, "the doubt does not hold: an empty file is not handled: pass by Vera")
+        let report = report_text(root)?
+        assert std.text.contains(report.clone(), "the doubt does not hold: an empty file is not handled: pass by Vera: the empty file now prints nothing and ends well\n")
     }
 }

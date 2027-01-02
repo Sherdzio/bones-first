@@ -468,6 +468,9 @@ test "cards know their result, workers see the users words and a list without fr
         assert bones_first.measure.cmd_plan(root.clone()).error is .None
         let done = filled(contract(root)?)
         assert s_of(l_of(l_of(done.clone(), "layers")[0].clone(), "tasks")[1].clone(), "result") == "R2"
+        save(root, done.clone())?
+        let shown = bones_first.commands_tasks.cmd_status(root.clone())?
+        assert has_part(shown.lines.clone(), "in 1 wave(s)") && !has_part(shown.lines.clone(), "longest chain")
         assert !bones_first.contract.rules_of(done.clone()).contains_str("conflicts")
         assert bones_first.contract.rules_of(done.clone()).contains_str("must_fail")
         assert bones_first.contract.rules_of(with(done.clone(), "frame", .Str("a format".clone()))).contains_str("conflicts")

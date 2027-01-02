@@ -3561,8 +3561,10 @@ pub fn show_plan(root: str, c: std.json.Value) needs { std.sys.Fs, std.sys.Stdio
                     write_stdout(m)?
                 }
                 let chain = f_str_list(x.clone(), "longest_chain")
-                let m2 = "    longest chain: ${join_strings(chain, " -> ")} (more agents cannot make it shorter)\n"
-                write_stdout(m2)?
+                if waves.len() > 1 {
+                    let m2 = "    longest chain: ${join_strings(chain, " -> ")} (more agents cannot make it shorter)\n"
+                    write_stdout(m2)?
+                }
                 for w in f_str_list(x.clone(), "waits_without_visible_reason") {
                     let m3 = "    is this wait needed? ${w}: they share no file\n"
                     write_stdout(m3)?

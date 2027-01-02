@@ -1312,7 +1312,9 @@ pub fn show_plan(root: str, c: std.json.Value) -> Vec<str> needs { std.sys.Fs } 
             let diff = mut_wide - top0
             out.push("    ${diff} task(s) wait only because of max_parallel (${top0}): raise it now, after the lock it needs a new review")
         }
-        out.push("    longest chain: ${join_chars(f_str_list(x, "longest_chain"), " -> ")} (more agents cannot make it shorter)")
+        if waves.len() > 1 {
+            out.push("    longest chain: ${join_chars(f_str_list(x, "longest_chain"), " -> ")} (more agents cannot make it shorter)")
+        }
         for w in f_str_list(x, "waits_without_visible_reason") {
             out.push("    is this wait needed? ${w}: they share no file")
         }
@@ -1687,7 +1689,8 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                         let by = fstr_or(v.raw, "by", "")
                         let observed = bones_first.contract.py_str_opt(fopt(v.raw, "observed"))
                         let ev = evidence_join(fget(v.raw, "evidence"))
-                        res.push("${pass_s} by ${by}: ${observed} (${ev})")
+                        let shown = if ev.is_empty() { "".clone() } else { " (${ev})" }
+                        res.push("${pass_s} by ${by}: ${observed}${shown}")
                     },
                     .None => {
                         res.push("no verdict")
@@ -2378,7 +2381,9 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         data.push("do_not_touch_yet", value_list(names))
         data.push("may_change", fget(c.clone(), "in_scope"))
-        data.push("not_part_of_the_task", fopt(c.clone(), "out_of_scope") ?? str_list_value([]))
+        if !f_list(c, "out_of_scope").is_empty() {
+            data.push("not_part_of_the_task", fget(c, "out_of_scope"))
+        }
         let failed_last: Vec<std.json.Value> = []
         if list_has_opt(s.repair.clone(), .Some(target.clone())) {
             let fs = bones_first.checks.failures(root, target.clone())?
@@ -2397,16 +2402,16 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         for b in sf {
             failed_last.push(json_str("finding of the verifier: ${b}"))
         }
-        data.push("what_failed_last", value_list(failed_last))
+        if !failed_last.is_empty() {
+            data.push("what_failed_last", value_list(failed_last))
+        }
         let open_again: Vec<std.json.Value> = []
         for d in s.reopened {
             if fstr_or(d.clone(), "layer", "") == target {
                 open_again.push(fget(d, "why"))
             }
         }
-        if open_again.is_empty() {
-            data.push("why_it_is_open_again", str_list_value([]))
-        } else {
+        if !open_again.is_empty() {
             let last_val = open_again[open_again.len() - 1].clone()
             let one: Vec<std.json.Value> = []
             one.push(last_val)
@@ -2428,7 +2433,9 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
                 }
             }
         }
-        data.push("known_causes", value_list(known))
+        if !known.is_empty() {
+            data.push("known_causes", value_list(known))
+        }
     } else if std.text.cmp(role, "verifier") == .Equal {
         bones_first.state.require_locked(s.clone(), c.clone(), false)?
         let lid_opt: Option<str> = match nonempty_opt(layer.clone()) {
@@ -2857,7 +2864,9 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     data.push("your_task", card_eff.clone())
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))
-    data.push("not_part_of_the_work", fopt(c.clone(), "out_of_scope") ?? str_list_value([]))
+    if !f_list(c, "out_of_scope").is_empty() {
+        data.push("not_part_of_the_work", fget(c, "out_of_scope"))
+    }
     let doubts = doubt_lines(s, c, .Some(tid_v.clone()))
     if !doubts.is_empty() {
         data.push("known_doubts_about_the_plan", str_list_value(doubts))
@@ -2947,7 +2956,13 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         data.push("what_failed_last", str_list_value(xstate.why.clone()))
     }
     if !xstate.handovers.is_empty() {
-        data.push("left_by_the_agent_before_you", str_list_value(xstate.handovers.clone()))
+        let notes: Vec<str> = []
+        for note in xstate.handovers {
+            if !list_has(notes, note) {
+                notes.push(note.clone())
+            }
+        }
+        data.push("left_by_the_agent_before_you", str_list_value(notes))
     }
     let rules = bones_first.state.rules_of(c.clone())
     let mut_body = body.clone()

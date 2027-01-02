@@ -3208,6 +3208,15 @@ priv fn share_news(root: str, s: bones_first.state.State, tid: str, owners: Map<
     }
 }
 
+pub fn waiting_note(s: bones_first.state.State, tid: str) -> Option<str> {
+    let n = bones_first.checks.waiting_for(s, tid.clone()).len()
+    if n == 0 {
+        .None
+    } else {
+        .Some("${n} message(s) wait for your answer, and their senders may be waiting: bones inbox ${tid}")
+    }
+}
+
 pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let tid: str = if ids.is_empty() { "T1" } else { ids[0].clone() }
     let again = "bones task need ${tid} FILE... --why \"...\""
@@ -3359,7 +3368,11 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
         fail st_errs(refused, next, false)
     }
     if files.is_empty() {
-        return ["${tid} may already change these files."]
+        let out: Vec<str> = ["${tid} may already change these files."]
+        if waiting_note(s.clone(), tid.clone()) is .Some(note) {
+            out.push(note)
+        }
+        return out
     }
     keep_base_of(root, tid.clone(), files)?
     let lent = std.json.object()
@@ -3378,6 +3391,9 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
     let out: Vec<str> = ["${tid} may now change ${join_strings(files.clone(), ", ")}. Your copy stays as it is: go on."]
     for line in together {
         out.push(line.clone())
+    }
+    if waiting_note(s, tid) is .Some(note) {
+        out.push(note)
     }
     out
 }

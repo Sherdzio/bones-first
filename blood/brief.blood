@@ -4021,6 +4021,9 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
         sent.push(" ${fyi.len()} others can read it.")
     }
     lines.push(sent)
+    if bones_first.tasks.waiting_note(s, sender) is .Some(note) {
+        lines.push(note)
+    }
     lines
 }
 

@@ -766,6 +766,22 @@ test "rules task need leaves a file of a card in another layer to that card" {
     }
 }
 
+test "rules task need says that messages wait for an answer" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-waiting")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        share_start(root.clone())?
+        assert !says(need(root.clone(), ["T1", "a.txt"]), "wait for your answer")
+        rec(root.clone(), "tell", "{\"from\":\"T2\",\"type\":\"question\",\"text\":\"may I change your first part?\",\"to\":[\"T1\"],\"fyi\":[]}")?
+        let note = "1 message(s) wait for your answer, and their senders may be waiting: bones inbox T1"
+        assert says(need(root.clone(), ["T1", "b.txt"]), note.clone())
+        assert says(need(root.clone(), ["T1", "b.txt"]), note.clone())
+        let told = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1", message_type: "assumption", text: "the parts are written as plain text", to: .None })?
+        assert has(told, note)
+    }
+}
+
 test "rules a given up task holds no file" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-need-gone")?

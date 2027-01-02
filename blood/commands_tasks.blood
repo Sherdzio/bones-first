@@ -804,6 +804,9 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         for l in slines {
             lines.push(l.clone())
         }
+        if bones_first.tasks.waiting_note(s.clone(), tid.clone()) is .Some(note) {
+            lines.push(note)
+        }
         lines.push("NEXT: see what this means for your work, then bones task done ${tid}".clone())
         return output(lines)
     }

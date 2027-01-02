@@ -178,7 +178,7 @@ test "run_criterion golden common outcomes" {
 
         let r6 = run_criterion(parse_j("{\"id\": \"C_MISSING\", \"text\": \"missing tool\", \"check\": \"definitely_not_a_real_program_xyz_123\"}")?, root, .None)?
         assert r6.criterion == "C_MISSING" && !r6.ok && r6.why == "the command could not be run" && r6.out == 6
-        assert std.text.contains(r6.tail, "not recognized")
+        assert std.text.contains(r6.tail, if std.sys.host_is_windows() { "not recognized" } else { "not found" })
 
         let slow = "{\"id\": \"C_TIMEOUT\", \"text\": \"slow\", \"check\": \"${sleep_cmd_t(7)}\", \"timeout\": 1}"
         let r7 = run_criterion(parse_j(slow)?, root, .None)?
@@ -483,7 +483,8 @@ test "evaluate golden dirty rewrite loop" {
         assert ev.broken.len() == 0
         assert ev.need.len() == 1
         assert ev.need[0].layer == "L1" && ev.need[0].criterion == "J1" && ev.need[0].state == "missing"
-        assert ev.manifest == [("docs/guide.md", "c50fb3733d011243")]
+        let rewritten: str = if std.sys.host_is_windows() { "c50fb3733d011243" } else { "d168b0c79c1111f7" }
+        assert ev.manifest == [("docs/guide.md", rewritten)]
         assert ev.dirty.len() == 1
         assert ev.dirty[0] == "a check rewrites docs/guide.md on every run, but a verdict depends on it: let checks write somewhere else"
     }

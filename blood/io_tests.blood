@@ -58,7 +58,7 @@ priv fn echo_var_cmd(name: str) -> str needs { std.sys.Env } {
     if std.sys.host_is_windows() {
         "echo %${name}%"
     } else {
-        "echo $${name}"
+        "echo $$$name"
     }
 }
 
@@ -501,7 +501,38 @@ test "program_missing rules" {
         assert !program_missing("echo hi", .Some(0))
         assert !program_missing("echo hi", .Some(1))
         assert !program_missing("cmd.exe /C echo hi", .Some(1))
-        assert program_missing("definitely_not_a_real_program_xyz_123", .Some(1))
+        assert program_missing("definitely_not_a_real_program_xyz_123", .Some(1)) == std.sys.host_is_windows()
         assert !program_missing("anything", .None)
+    }
+}
+
+test "run_command gives the exit code of a command that does not read its input" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-unread")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let input = ""
+        for _ in 0..200000 {
+            input.push("0123456789\n")
+        }
+        let (code, out) = run_command("echo done", root, 20, .Some(input), [])?
+        assert code == .Some(0)
+        assert std.text.contains(out, "done")
+    }
+}
+
+test "run_command passes a large input through a command that answers as it reads" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-large")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let input = ""
+        for _ in 0..200000 {
+            input.push("0123456789\n")
+        }
+        let reader = if std.sys.host_is_windows() { "findstr \"^\"" } else { "cat" }
+        let (code, out) = run_command(reader, root, 20, .Some(input.clone()), [])?
+        assert code == .Some(0)
+        assert out.len() >= 2200000
     }
 }

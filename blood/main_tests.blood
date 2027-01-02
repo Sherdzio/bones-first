@@ -1,10 +1,10 @@
 namespace bones_first.main_tests
 
-priv const STANDARD_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"sharpened":{"understood":"an internal report page that always shows the greeting clearly","professional":["valid markup","clear wording"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the greeting","proposals":[]},"why_no_split":"one page and its guide, one agent does both","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cmd /c exit 0"},{"id":"J1","text":"the guide reads clearly","judge":"Does the guide read clearly?","watch":["docs/guide.md"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"C2","text":"the second command passes","check":"cmd /c exit 0"}]}]}"#
+priv const STANDARD_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"sharpened":{"understood":"an internal report page that always shows the greeting clearly","professional":["valid markup","clear wording"],"raw_material":["app.py","docs/guide.md"],"outside_check":"opening the page in a browser shows the greeting","proposals":[]},"why_no_split":"one page and its guide, one agent does both","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cd ."},{"id":"J1","text":"the guide reads clearly","judge":"Does the guide read clearly?","watch":["docs/guide.md"]}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"C2","text":"the second command passes","check":"cd ."}]}]}"#
 
-priv const SMALL_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cmd /c exit 0"}]}]}"#
+priv const SMALL_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cd ."}]}]}"#
 
-priv const TASKS_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**","parts/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cmd /c exit 0"}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"C2","text":"the second command passes","check":"cmd /c exit 0"}],"tasks":[{"id":"T1","goal":"part T1 exists and returns its value","needs":[],"reads":[],"writes":["parts/t1.py"],"shares":[],"gives":"part T1 exists","assumes":["plain text"],"uses":[],"replaces":[],"check":"cmd /c exit 0"}]}]}"#
+priv const TASKS_CONTRACT: str = r#"{"goal":"The report page shows the greeting clearly","kind":"general","size":"small","rules":[],"in_scope":["app.py","docs/**","parts/**"],"out_of_scope":[],"ignore":[".bones/**"],"read_fully":[],"skip_topics":[],"max_unverified_share":0.2,"questions":[],"prepared":[],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["app.py"],"criteria":[{"id":"C1","text":"the command passes","check":"cd ."}]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[{"id":"C2","text":"the second command passes","check":"cd ."}],"tasks":[{"id":"T1","goal":"part T1 exists and returns its value","needs":[],"reads":[],"writes":["parts/t1.py"],"shares":[],"gives":"part T1 exists","assumes":["plain text"],"uses":[],"replaces":[],"check":"cd ."}]}]}"#
 
 priv fn parse_j(s: str) -> std.json.Value {
     std.json.Value.parse(s) ?? std.json.Value.Null
@@ -192,6 +192,16 @@ priv fn parse_error_of(argv: [str]) -> bones_first.cli.ParseError {
     }
 }
 
+
+priv fn script_command(dir: str, name: str, windows: str, posix: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.host_is_windows() {
+        put_text(dir, "${name}.cmd", windows)?
+        "call \"${dir}\\${name}.cmd\"".clone()
+    } else {
+        put_text(dir, "${name}.sh", posix)?
+        "sh \"${dir}/${name}.sh\"".clone()
+    }
+}
 
 test "help version parse errors and rootless behavior" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
@@ -436,7 +446,7 @@ test "run out note pause cover claims amend reopen archive and errors" {
         assert contains_line(ol.clone(), "1: $ echo hi")
         assert contains_line(ol.clone(), "2: [exit 0]")
         assert contains_line(ol, "3: hi")
-        let (rfc, rfo, rfe) = run_cli(["--root".clone(), root.clone(), "run".clone(), "exit".clone(), "/b".clone(), "3".clone()])?
+        let (rfc, rfo, rfe) = run_cli(["--root".clone(), root.clone(), "run".clone(), "exit".clone(), "3".clone()])?
         assert rfc == 3 && rfe == ""
         assert std.text.contains(rfo.clone(), "exit 3, 0 lines, output 2\n")
 
@@ -505,8 +515,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         setup_project(wroot.clone(), parse_j(SMALL_CONTRACT), true, false)?
         let script_dir = join_path(tmp.clone(), "scripts")
         std.sys.Fs.make_dir_all(script_dir.clone())?
-        put_text(script_dir.clone(), "worker.cmd", "@echo off\r\n> worker_touched.txt echo touched\r\necho Changed the report page file.\r\n")?
-        let worker_cmd = "call \"${script_dir}\\worker.cmd\"".clone()
+        let worker_cmd = script_command(script_dir.clone(), "worker", "@echo off\r\n> worker_touched.txt echo touched\r\necho Changed the report page file.\r\n", "echo touched > worker_touched.txt\necho Changed the report page file.\n")?
         let roles = std.json.object()
         let w = std.json.object()
         w.push("name", .Str("Wendy".clone()))
@@ -530,11 +539,11 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         crit.push("order_risk", .Str("If the first layer is wrong then all later guide work would have to be done again.".clone()))
         crit.push("findings", vec_strings([]))
         bones_first.io.write_json(resp_path.clone(), crit.finish())?
-        put_text(script_dir.clone(), "critic.cmd", "@echo off\r\ntype \"${resp_path}\"\r\n")?
+        let critic_cmd = script_command(script_dir.clone(), "critic", "@echo off\r\ntype \"${resp_path}\"\r\n", "cat \"${resp_path}\"\n")?
         let croles = std.json.object()
         let cr = std.json.object()
         cr.push("name", .Str("Carl".clone()))
-        cr.push("command", .Str("call \"${script_dir}\\critic.cmd\"".clone()))
+        cr.push("command", .Str(critic_cmd))
         croles.push("critic", cr.finish())
         bones_first.io.write_json(roles_path.clone(), croles.finish())?
         let (ac, ao, ae) = run_cli(["--root".clone(), croot.clone(), "ask".clone(), "critic".clone()])?
@@ -560,11 +569,11 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
 
         let extra_root = join_path(tmp.clone(), "extra_proj")
         setup_project(extra_root.clone(), parse_j(STANDARD_CONTRACT), false, false)?
-        put_text(script_dir.clone(), "critic_extra.cmd", "@echo off\r\n> extra_note.txt echo note\r\necho hello\r\n")?
+        let extra_cmd = script_command(script_dir.clone(), "critic_extra", "@echo off\r\n> extra_note.txt echo note\r\necho hello\r\n", "echo note > extra_note.txt\necho hello\n")?
         let eroles = std.json.object()
         let er = std.json.object()
         er.push("name", .Str("Carl".clone()))
-        er.push("command", .Str("call \"${script_dir}\\critic_extra.cmd\"".clone()))
+        er.push("command", .Str(extra_cmd))
         eroles.push("critic", er.finish())
         bones_first.io.write_json(roles_path.clone(), eroles.finish())?
         let (exc, exo, exe) = run_cli(["--root".clone(), extra_root.clone(), "ask".clone(), "critic".clone()])?
@@ -582,11 +591,11 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         bad.push("order_risk", .Str("ok".clone()))
         bad.push("findings", vec_strings([]))
         bones_first.io.write_json(bad_path.clone(), bad.finish())?
-        put_text(script_dir.clone(), "critic_bad.cmd", "@echo off\r\ntype \"${bad_path}\"\r\n")?
+        let bad_cmd = script_command(script_dir.clone(), "critic_bad", "@echo off\r\ntype \"${bad_path}\"\r\n", "cat \"${bad_path}\"\n")?
         let iroles = std.json.object()
         let ir = std.json.object()
         ir.push("name", .Str("Carl".clone()))
-        ir.push("command", .Str("call \"${script_dir}\\critic_bad.cmd\"".clone()))
+        ir.push("command", .Str(bad_cmd))
         iroles.push("critic", ir.finish())
         bones_first.io.write_json(roles_path.clone(), iroles.finish())?
         let (icc, ico, ice) = run_cli(["--root".clone(), inc_root.clone(), "ask".clone(), "critic".clone()])?
@@ -600,11 +609,11 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         setup_project(vroot.clone(), parse_j(STANDARD_CONTRACT), true, false)?
         let verdict_bad_path = join_path(tmp.clone(), "verdict_bad.json")
         put_text(tmp.clone(), "verdict_bad.json", r#"{"layer":"L1","verdicts":[]}"#)?
-        put_text(script_dir.clone(), "verifier.cmd", "@echo off\r\ntype \"${verdict_bad_path}\"\r\n")?
+        let verifier_cmd = script_command(script_dir.clone(), "verifier", "@echo off\r\ntype \"${verdict_bad_path}\"\r\n", "cat \"${verdict_bad_path}\"\n")?
         let vroles = std.json.object()
         let vr = std.json.object()
         vr.push("name", .Str("Vera".clone()))
-        vr.push("command", .Str("call \"${script_dir}\\verifier.cmd\"".clone()))
+        vr.push("command", .Str(verifier_cmd))
         vroles.push("verifier", vr.finish())
         bones_first.io.write_json(roles_path.clone(), vroles.finish())?
         let (vrc, vro, vre) = run_cli(["--root".clone(), vroot.clone(), "ask".clone(), "verifier".clone()])?
@@ -622,11 +631,11 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
         }
         let cause_path = join_path(tmp.clone(), "cause.json")
         put_text(tmp.clone(), "cause.json", r#"{"cause":"The rows are joined before they are sorted"}"#)?
-        put_text(script_dir.clone(), "diagnose.cmd", "@echo off\r\ntype \"${cause_path}\"\r\n")?
+        let diagnose_cmd = script_command(script_dir.clone(), "diagnose", "@echo off\r\ntype \"${cause_path}\"\r\n", "cat \"${cause_path}\"\n")?
         let droles = std.json.object()
         let dr = std.json.object()
         dr.push("name", .Str("Dora".clone()))
-        dr.push("command", .Str("call \"${script_dir}\\diagnose.cmd\"".clone()))
+        dr.push("command", .Str(diagnose_cmd))
         droles.push("diagnose", dr.finish())
         bones_first.io.write_json(roles_path.clone(), droles.finish())?
         let (drc, dro, dre) = run_cli(["--root".clone(), droot.clone(), "ask".clone(), "diagnose".clone()])?
@@ -673,11 +682,11 @@ test "task start allow spawn command dispatch and small graph" {
         setup_project(root.clone(), parse_j(TASKS_CONTRACT), true, true)?
         let script_dir = join_path(tmp.clone(), "scripts")
         std.sys.Fs.make_dir_all(script_dir.clone())?
-        put_text(script_dir.clone(), "worker.cmd", "@echo off\r\n> parts\\t1.py echo T1 = 1\r\necho worker says done\r\nexit /b 0\r\n")?
+        let worker_cmd = script_command(script_dir.clone(), "worker", "@echo off\r\n> parts\\t1.py echo T1 = 1\r\necho worker says done\r\nexit /b 0\r\n", "echo 'T1 = 1' > parts/t1.py\necho worker says done\n")?
         let roles = std.json.object()
         let w = std.json.object()
         w.push("name", .Str("Wendy".clone()))
-        w.push("command", .Str("call \"${script_dir}\\worker.cmd\"".clone()))
+        w.push("command", .Str(worker_cmd))
         roles.push("worker", w.finish())
         bones_first.io.write_json(roles_path.clone(), roles.finish())?
 

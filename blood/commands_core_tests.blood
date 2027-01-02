@@ -864,17 +864,19 @@ test "run and out golden cases" {
         })
         assert res.error is .None
         assert res.exit_code == 0
+        let quoted: str = if std.sys.host_is_windows() { "\"hello world\"" } else { "'hello world'" }
+        let printed: str = if std.sys.host_is_windows() { "\"hello world\"" } else { "hello world" }
         assert_lines(res, [
             "exit 0, 1 lines, output 1".clone(),
-            "  | \"hello world\"".clone(),
+            "  | ${printed}",
         ])
         let out1 = read_file(bones_first.io.P(root.clone(), ["out", "1.txt"]))?
-        assert std.text.contains(out1.clone(), "$ echo \"hello world\"\n[exit 0]\n")
-        assert std.text.contains(out1, "\"hello world\"")
+        assert std.text.contains(out1.clone(), "$$ echo ${quoted}\n[exit 0]\n")
+        assert std.text.contains(out1, "\n${printed}")
 
         let res2 = bones_first.commands_core.cmd_run(root.clone(), bones_first.cli.RunOptions {
             timeout: 900,
-            command: ["python".clone(), "-c".clone(), "import sys; print(\"bad\"); sys.exit(4)".clone()],
+            command: if std.sys.host_is_windows() { ["python".clone(), "-c".clone(), "import sys; print(\"bad\"); sys.exit(4)".clone()] } else { ["sh".clone(), "-c".clone(), "echo \"bad\"; exit 4".clone()] },
         })
         assert res2.error is .None
         assert res2.exit_code == 4

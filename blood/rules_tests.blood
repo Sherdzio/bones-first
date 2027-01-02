@@ -702,6 +702,7 @@ test "rules the second look sees what was granted to the first and the writer at
         rec(root.clone(), "task_done", "{\"task\":\"T2\",\"layer\":\"L2\",\"files\":[]}")?
         bones_first.tasks.start_task(root.clone(), "S2")?
         let brief = bones_first.brief.cmd_brief(root.clone(), "task", .None, .Some("S2"), .None)?
+        assert std.text.contains(brief.clone(), "\"goal_of_the_card_you_look_at\": \"")
         assert std.text.contains(brief, "\"also_allowed_to_change\": [\n      \"neighbour.txt\"")
     }
 }

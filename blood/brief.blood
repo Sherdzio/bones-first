@@ -2805,6 +2805,12 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             }
         }
     }
+    let looked_at = fstr_or(card, "second_look_of", "")
+    for o in ts {
+        if !looked_at.is_empty() && fstr_or(o, "id", "") == looked_at {
+            t_card = obj_set(t_card.clone(), "goal_of_the_card_you_look_at", .Str(fstr_or(o, "goal", "")))
+        }
+    }
     let card_eff: std.json.Value = if !granted.is_empty() {
         obj_set(t_card.clone(), "also_allowed_to_change", str_list_value(granted))
     } else {

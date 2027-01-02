@@ -675,7 +675,7 @@ priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.En
     }
     let m = measure(root, rs, limit)
     if !m.small && rs.len() == 1 {
-        fail refuse([ONE_LARGE], "fix .bones/contract.json, then bones plan")
+        fail refuse([ONE_LARGE, measured_line(m)], "fix .bones/contract.json, then bones plan")
     }
     let next = written(c, rs, m.small, bones_first.checks.processors())
     let path = bones_first.io.P(root, ["contract.json"])

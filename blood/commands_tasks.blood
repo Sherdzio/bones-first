@@ -518,6 +518,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
             return output(lines)
         },
     }
+    let c = bones_first.state.with_doubts(s, c)
     let cur_opt = bones_first.state.current(s.clone())
     let cur: str = match cur_opt.clone() {
         .Some(v) => v,

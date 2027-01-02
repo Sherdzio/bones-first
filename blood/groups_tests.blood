@@ -26,7 +26,11 @@ for id in $ids; do
     printf '%s{"criterion": "%s", "pass": true, "observed": "the guide answers question %s in line 1", "evidence": ["docs/guide.md"]}' "$sep" "$id" "$id"
     sep=", "
 done
-printf ']}\n'
+printf ']'
+if printf '%s' "$brief" | grep -q '"open_blocking_doubts": \['; then
+    printf ', "doubts": [{"claim": "the guide may stay empty", "holds": false, "observed": "the guide has a heading in line one"}]'
+fi
+printf '}\n'
 "#
 
 priv fn join_path(root: str, rel: str) -> str {
@@ -62,7 +66,7 @@ priv fn roles(root: str, args: str, fail_at: str) needs { std.sys.Fs } fails { s
     put_text(root, "roles.json", bones_first.brief.pretty_json(o.finish()))?
 }
 
-priv fn setup(root: str, count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bones_first.io.Error } {
+priv fn setup(root: str, count: u64, doubted: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bones_first.io.Error } {
     roles(root, "", "none")?
     std.sys.Env.Test.set("BONES_ROLES", join_path(root, "roles.json"))
     put_text(root, "docs/guide.md", "# Guide\n")?
@@ -82,6 +86,14 @@ priv fn setup(root: str, count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.En
     }
     let c = "{\"goal\":\"The guide answers every question of the user\",\"kind\":\"general\",\"size\":\"small\",\"in_scope\":[\"docs/**\"],\"results\":[{\"id\":\"R1\",\"what\":\"write the guide\",\"files\":[\"docs/guide.md\"]}],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Result\",\"criteria\":[${std.text.join(criteria, ",")}]}]}"
     put_text(root, ".bones/contract.json", c)?
+    if doubted {
+        let parsed = std.json.Value.parse(c) ?? std.json.Value.Null
+        let review = "{\"contract\":\"${bones_first.io.digest(parsed)}\",\"by\":\"Rita\",\"examined\":[\"the order holds\",\"the checks can fail\",\"nothing is missing\"],\"order_risk\":\"a wrong first layer wastes everything above it\",\"against_request\":\"nothing is missing and nothing was added\",\"findings\":[{\"severity\":\"blocking\",\"claim\":\"the guide may stay empty\",\"evidence\":\"seen in the contract\",\"status\":\"open\"}]}"
+        put_text(root, ".bones/review.json", review)?
+        for _ in 0..2 {
+            let _ = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: bones_first.io.P(root.clone(), ["review.json"]) })
+        }
+    }
     let lock = bones_first.commands_core.cmd_lock(root.clone())
     assert lock.error is .None
 }
@@ -99,7 +111,7 @@ test "more than six open questions go to several verifiers at the same time" {
         let t = std.test.TempDir.with_prefix("groups-many")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
-        setup(root, 14)?
+        setup(root, 14, false)?
         let groups = bones_first.groups.verifier_groups(root, .None, .None)?
         assert groups.len() == 3 && groups[0].len() == 6 && groups[1].len() == 6 && groups[2].len() == 2
         roles(root, "3", "none")?
@@ -124,7 +136,7 @@ test "six questions or fewer stay with one verifier" {
         let t = std.test.TempDir.with_prefix("groups-few")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
-        setup(root, 6)?
+        setup(root, 6, false)?
         assert bones_first.groups.verifier_groups(root, .None, .None)?.is_empty()
         std.sys.Stdio.Capture.clear_stdout()
         let res = ask(root, .None)?
@@ -133,7 +145,7 @@ test "six questions or fewer stay with one verifier" {
         let t2 = std.test.TempDir.with_prefix("groups-only")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
-        setup(root2, 14)?
+        setup(root2, 14, false)?
         assert bones_first.groups.verifier_groups(root2, .None, .Some("L1.2, L1.3".clone()))?.is_empty()
     }
 }
@@ -143,7 +155,7 @@ test "a verifier that fails is not counted and only its questions stay open; all
         let t = std.test.TempDir.with_prefix("groups-fail")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
-        setup(root, 14)?
+        setup(root, 14, false)?
         roles(root, "", "L1.7")?
         let res = ask(root, .None)?
         assert res.lines.len() == 2
@@ -155,7 +167,7 @@ test "a verifier that fails is not counted and only its questions stay open; all
         let t2 = std.test.TempDir.with_prefix("groups-none")?
         defer std.test.TempDir.close_quiet(move t2)
         let root2: str = t2.path()
-        setup(root2, 14)?
+        setup(root2, 14, false)?
         put_text(root2, "roles.json", "{\"verifier\":{\"name\":\"Vera\",\"command\":\"cat >/dev/null; echo nothing to say\"}}")?
         match try ask(root2, .None) {
             .Err(e) => {
@@ -187,4 +199,20 @@ test "thirty questions make five groups of six and one more makes a sixth" {
     ids.push("L3.31".clone())
     let more = bones_first.groups.chunks(ids)
     assert more.len() == 6 && more[5].len() == 1
+}
+
+test "every group of verifiers answers the open doubts and the answers are taken over" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("groups-doubts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root, 14, true)?
+        let res = ask(root, .None)?
+        let reply = res.reply_path ?? "".clone()
+        assert std.text.contains(read_file(reply.clone())?, "\"doubts\"")
+        assert std.text.contains(read_file(join_path(root, ".bones/evidence/brief-L1.7.txt"))?, "the guide may stay empty")
+        let judged = bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: reply })
+        assert judged.error is .None
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+    }
 }

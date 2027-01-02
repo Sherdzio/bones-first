@@ -11,6 +11,8 @@ You did not do this work. You know only the goal, the criteria and the result. A
 
 If an earlier verdict on unchanged work was wrong, add `"overrules": "what it got wrong"` to your entry. It goes into the report.
 
+`open_blocking_doubts`, if there, were left open before the work. Answer each one in a list `doubts` next to `verdicts`: `{"claim": "copied", "holds": false, "observed": "what you saw, where"}`. `holds: true`: the doubt is right about the finished result; it fails like a verdict. `verdicts` may then be empty if there are no questions.
+
 A criterion with `result` asks about the request itself: `the_users_own_words` decide, not how the contract words it. `pass: false` names the failing case.
 
 You judge only the criteria in `layer`. If one of them demands the opposite of something in `criteria_of_other_layers`, say so in `observed`: then the contract needs a repair, not the work.

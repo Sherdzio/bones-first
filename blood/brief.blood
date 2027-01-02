@@ -79,6 +79,8 @@ You did not do this work. You know only the goal, the criteria and the result. A
 
 If an earlier verdict on unchanged work was wrong, add `"overrules": "what it got wrong"` to your entry. It goes into the report.
 
+`open_blocking_doubts`, if there, were left open before the work. Answer each one in a list `doubts` next to `verdicts`: `{"claim": "copied", "holds": false, "observed": "what you saw, where"}`. `holds: true`: the doubt is right about the finished result; it fails like a verdict. `verdicts` may then be empty if there are no questions.
+
 A criterion with `result` asks about the request itself: `the_users_own_words` decide, not how the contract words it. `pass: false` names the failing case.
 
 You judge only the criteria in `layer`. If one of them demands the opposite of something in `criteria_of_other_layers`, say so in `observed`: then the contract needs a repair, not the work.
@@ -1640,7 +1642,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         out.push("")
     }
     out.push("## Proof")
-    for x in bones_first.state.layers_of(c) {
+    for x in bones_first.state.layers_of(bones_first.state.with_doubts(s, c)) {
         let lid = fstr_or(x, "id", "")
         let name = fstr_or(x, "name", "")
         let how_text: str = match s.closed.lookup_str(lid) {
@@ -2250,6 +2252,18 @@ priv fn asked_any(s: bones_first.state.State, x: std.json.Value) -> bool {
     false
 }
 
+priv fn all_fresh_doubts(root: str, s: bones_first.state.State, c: std.json.Value) -> bool needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let man = bones_first.io.manifest(root, f_str_list(c, "ignore"))
+    for x in bones_first.state.layers_of(bones_first.state.with_doubts(s, c)) {
+        for k in f_list(x, "criteria") {
+            if ftruthy(k, "plan_doubt") && std.text.cmp(bones_first.checks.verdict_state(root, s.clone(), k, man.clone())?, "fresh") != .Equal {
+                return false
+            }
+        }
+    }
+    true
+}
+
 pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     if std.text.cmp(role, "task") == .Equal {
         return task_brief(root, task)?
@@ -2378,7 +2392,8 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             }
         }
         let man = bones_first.io.manifest(root, f_str_list(c.clone(), "ignore"))
-        let sf = bones_first.checks.seen_faults(root, s.clone(), layer_x.clone(), man)?
+        let judged_layer = bones_first.checks.layer_of(bones_first.state.with_doubts(s, c), target.clone()) ?? layer_x.clone()
+        let sf = bones_first.checks.seen_faults(root, s.clone(), judged_layer, man)?
         for b in sf {
             failed_last.push(json_str("finding of the verifier: ${b}"))
         }
@@ -2469,7 +2484,19 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             },
             .None => x_opt.clone(),
         }
-        let ok_any: bool = match x_filtered.clone() {
+        let last: str = if s.order.is_empty() { "".clone() } else { s.order[s.order.len() - 1].clone() }
+        let claims = bones_first.state.blocking_doubts(s)
+        let doubts_due: bool = !claims.is_empty() && match lid_opt.clone() {
+            .Some(lid) => std.text.cmp(lid, last) == .Equal,
+            .None => !all_fresh_doubts(root, s.clone(), c.clone())?,
+        }
+        if doubts_due && x_filtered is .None {
+            let o = std.json.object()
+            o.push("id", json_str("all".clone()))
+            o.push("criteria", str_list_value([]))
+            x_filtered = .Some(o.finish())
+        }
+        let ok_any: bool = doubts_due || match x_filtered.clone() {
             .Some(xv) => asked_any(s.clone(), xv),
             .None => false,
         }
@@ -2489,9 +2516,17 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             .None => .Null,
         }
         data.push("goal", fget(c.clone(), "goal"))
-        let doubts = doubt_lines(s, c, .None)
+        let doubts: Vec<str> = []
+        for f in bones_first.state.doubts_for(s, c, .None) {
+            if !(doubts_due && fstr_or(f, "severity", "") == "blocking") {
+                doubts.push(doubt_line(f))
+            }
+        }
         if !doubts.is_empty() {
             data.push("known_doubts_about_the_plan", str_list_value(doubts))
+        }
+        if doubts_due {
+            data.push("open_blocking_doubts", str_list_value(claims))
         }
         data.push("contract", opt_json(s.locked.clone()))
         data.push("layer", xv.clone())

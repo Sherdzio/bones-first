@@ -432,3 +432,52 @@ test "rules a given up task stays given up until its card changes or the user sa
         assert !bones_first.state.given_up(bones_first.state.state(root.clone())?, "T1")
     }
 }
+
+priv fn judge(root: str, body: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, bones_first.state.StateError } {
+    let (s, _) = bones_first.state.load(root.clone())?
+    let locked = s.locked ?? ""
+    put_text(root.clone(), ".bones/verdict.json", "{\"layer\":\"L2\",\"contract\":\"${locked}\",\"by\":\"Vera\",\"tried_to_break\":[\"an empty file\",\"a second run\"],${body}}")?
+    let path = bones_first.io.P(root.clone(), ["verdict.json"])
+    bones_first.commands_core.cmd_verdict(root, bones_first.cli.FileOptions { file: path })
+}
+
+priv fn check(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    bones_first.commands_core.cmd_check(root, bones_first.cli.CheckOptions { dry: false })
+}
+
+test "rules a blocking doubt left open is a question for the verifier" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-blocking")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        let both = "${finding("blocking", "an empty file is not handled")},${finding("major", "the names are unclear")}"
+        assert refused(review(root.clone(), both.clone())?, "review 1 of 2")
+        assert review(root.clone(), both)?.error is .None
+        assert lock(root.clone()).error is .None
+        put_text(root.clone(), "a.txt", "a\n")?
+        assert check(root.clone()).error is .None
+        put_text(root.clone(), "b.txt", "b\n")?
+        let waiting = check(root.clone())
+        let id = bones_first.state.doubt_id("an empty file is not handled")
+        assert refused(waiting, "${id}: verdict missing")
+        assert has(status(root.clone())?, "must be true: ${id} the doubt does not hold: an empty file is not handled")
+
+        let brief = bones_first.brief.brief_text(root.clone(), "verifier", .None, .None, .None)?
+        assert std.text.contains(brief.clone(), "\"open_blocking_doubts\": [\n    \"an empty file is not handled\"\n  ]")
+        assert std.text.contains(brief.clone(), "\"known_doubts_about_the_plan\": [\n    \"major: the names are unclear\"\n  ]")
+        assert bones_first.brief.brief_text(root.clone(), "worker", .None, .None, .None)?.contains("\"the_users_own_words\"")
+
+        assert refused(judge(root.clone(), "\"verdicts\":[]")?, "doubts: no answer with holds true or false to: an empty file is not handled")
+        let holds = "\"verdicts\":[],\"doubts\":[{\"claim\":\"an empty file is not handled\",\"holds\":true,\"observed\":\"the empty file gives no output at all\"}]"
+        assert refused(judge(root.clone(), holds)?, "${id}: the doubt holds: the empty file gives no output at all")
+        assert refused(check(root.clone()), "verdict failed")
+
+        put_text(root.clone(), "b.txt", "b handles the empty file\n")?
+        let gone = "\"verdicts\":[],\"doubts\":[{\"claim\":\"an empty file is not handled\",\"holds\":false,\"observed\":\"the empty file now prints nothing and ends well\"}]"
+        assert judge(root.clone(), gone)?.error is .None
+        assert check(root.clone()).error is .None
+        assert bones_first.commands_core.cmd_finish(root.clone()).error is .None
+        assert std.text.contains(report_text(root)?, "the doubt does not hold: an empty file is not handled: pass by Vera")
+    }
+}

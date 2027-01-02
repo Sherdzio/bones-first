@@ -1719,7 +1719,7 @@ priv fn json_contract_matches(v: std.json.Value, locked: Option<str>) -> bool {
 priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
-    let c = loaded.1
+    let c = bones_first.state.with_doubts(s, loaded.1)
     let ls = bones_first.state.layers_of(c.clone())
     let ids: Vec<str> = []
     for x in ls.clone() {
@@ -1890,7 +1890,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
         }
         let ev_valid = bones_first.contract.str_list(ev_val.clone())
         let ev_items = if ev_valid { bones_first.contract.list_items(ev_val.clone()) ?? [] } else { [] }
-        let mut_ev_bad: bool = !ev_valid || (ev_items.is_empty() && !doubt)
+        let mut_ev_bad: bool = !ev_valid || (ev_items.is_empty() && !doubt && !ftruthy(judged_k.clone(), "plan_doubt"))
         let ev_list: Vec<std.json.Value> = if mut_ev_bad {
             e.push("${cid}: evidence - at least one file you looked at")
             []
@@ -1931,7 +1931,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             }
         }
         let pass_true: bool = is_bool_true(v.clone(), "pass")
-        if pass_true && !doubt {
+        if pass_true && !doubt && !ftruthy(judged_k.clone(), "plan_doubt") {
             for pat in f_str_list(judged_k.clone(), "watch") {
                 let mut_any: bool = false
                 for mp in man.clone() {
@@ -2020,6 +2020,9 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             }
             let msg = fstr_or(b.clone(), "criterion", "")
             msg.push(": ")
+            if msg.starts_with("doubt-") {
+                msg.push("the doubt holds: ")
+            }
             msg.push(prefix)
             msg.push(fstr_or(b.clone(), "observed", ""))
             problems.push(msg)
@@ -2052,15 +2055,60 @@ pub fn submit_verdict(root: str, r: std.json.Value) -> CommandResult needs { std
     }
 }
 
+priv fn fold_doubts(s: bones_first.state.State, r: std.json.Value) -> std.json.Value fails { bones_first.state.StateError } {
+    let claims = bones_first.state.blocking_doubts(s)
+    let last: str = if s.order.is_empty() { "".clone() } else { s.order[s.order.len() - 1].clone() }
+    let about_last = is_str_value(fget(r, "layer"), last)
+    let at_end = is_str_value(fget(r, "layer"), "all") && fopt(r, "doubts") is .Some(_)
+    if claims.is_empty() || !(about_last || at_end) {
+        return r.clone()
+    }
+    let answers = f_list(r, "doubts")
+    let verdicts: Vec<std.json.Value> = []
+    for v in f_list(r, "verdicts") {
+        if !(fstr(v, "criterion") is .Some(id) && id.starts_with("doubt-")) {
+            verdicts.push(v.clone())
+        }
+    }
+    let open: Vec<str> = []
+    for claim in claims {
+        let found: Option<std.json.Value> = .None
+        for a in answers {
+            if normalize_ws_lower(fstr_or(a, "claim", "")) == normalize_ws_lower(claim) && std.json.Value.is_bool(fget(a, "holds")) {
+                found = .Some(a.clone())
+                break
+            }
+        }
+        match found {
+            .Some(a) => {
+                let o = std.json.object()
+                o.push("criterion", .Str(bones_first.state.doubt_id(claim)))
+                o.push("pass", jbool(!ftruthy(a, "holds")))
+                o.push("observed", fget(a, "observed"))
+                o.push("evidence", jlist_str([]))
+                o.push("overrules", fget(a, "overrules"))
+                verdicts.push(o.finish())
+            },
+            .None => open.push("doubts: no answer with holds true or false to: ${claim}"),
+        }
+    }
+    if !open.is_empty() {
+        fail state_error(open, "add \"doubts\": [{\"claim\", \"holds\", \"observed\"}] for every entry of open_blocking_doubts, then submit again", false)
+    }
+    object_replace_many(r, [("verdicts", jlist_values(verdicts))])
+}
+
 priv fn cmd_verdict_impl(root: str, opts: bones_first.cli.FileOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
-    let r = read_json_cmd(opts.file.clone(), "verdict")?
-    if !std.json.Value.is_object(r.clone()) {
+    let given = read_json_cmd(opts.file.clone(), "verdict")?
+    if !std.json.Value.is_object(given.clone()) {
         fail st_one("verdict must be a JSON object", "bones brief verifier")
     }
+    let r = fold_doubts(s.clone(), given)?
+    let c = bones_first.state.with_doubts(s, c)
     let owner: Map<str, str> = Map.new()
     for x in bones_first.state.layers_of(c.clone()) {
         let lid = fstr_or(x.clone(), "id", "")

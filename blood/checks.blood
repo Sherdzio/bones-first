@@ -879,7 +879,7 @@ pub fn save_mark(root: str, c: std.json.Value, working_on: Option<str>) needs { 
 }
 
 pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: str, final: bool) -> EvalResult needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
-    let ls = bones_first.state.layers_of(c)
+    let ls = bones_first.state.layers_of(bones_first.state.with_doubts(s, c))
     let ids: Vec<str> = []
     for x in ls {
         ids.push(fstr_or(x, "id", ""))
@@ -1240,7 +1240,11 @@ pub fn seen_faults(root: str, s: bones_first.state.State, x: std.json.Value, man
                 match source {
                     .Some(sv) => {
                         let msg = ""
-                        msg.push(kid)
+                        if ftruthy(k, "plan_doubt") {
+                            msg.push("a doubt about the plan holds (${fstr_or(k, "claim", "")})")
+                        } else {
+                            msg.push(kid)
+                        }
                         msg.push(": ")
                         msg.push(fstr_or(sv, "observed", ""))
                         out.push(msg)

@@ -180,6 +180,8 @@ priv fn merged(answers: [Answer], groups: [Vec<str>], layer: str, contract: str,
         }
     }
     let verdicts: Vec<std.json.Value> = []
+    let holding: Vec<std.json.Value> = []
+    let doubts: Vec<std.json.Value> = []
     let tried: Vec<std.json.Value> = []
     let tried_seen: Vec<str> = []
     for i in 0..answers.len() {
@@ -190,6 +192,13 @@ priv fn merged(answers: [Answer], groups: [Vec<str>], layer: str, contract: str,
             let id = str_of(v, "criterion")
             if has(groups[i], id) || !has(asked, id) {
                 verdicts.push(v.clone())
+            }
+        }
+        for d in items_of(answers[i].body, "doubts") {
+            if field_or_null(d, "holds") is .Bool { value } && value {
+                holding.push(d.clone())
+            } else {
+                doubts.push(d.clone())
             }
         }
         for t in items_of(answers[i].body, "tried_to_break") {
@@ -206,6 +215,12 @@ priv fn merged(answers: [Answer], groups: [Vec<str>], layer: str, contract: str,
     o.push("by", .Str(by.clone()))
     o.push("tried_to_break", jvalues(tried))
     o.push("verdicts", jvalues(verdicts))
+    for d in doubts {
+        holding.push(d.clone())
+    }
+    if !holding.is_empty() {
+        o.push("doubts", jvalues(holding))
+    }
     o.finish()
 }
 

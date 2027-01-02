@@ -125,6 +125,9 @@ pub fn only_proof(c: std.json.Value, layer: std.json.Value) -> bool {
         return false
     }
     for k in criteria {
+        if bones_first.contract.has_field(k, "plan_doubt") {
+            continue
+        }
         if !bones_first.contract.has_field(k, "result") || !bones_first.contract.truthy(field_or_null(k, "judge")) {
             return false
         }

@@ -1550,6 +1550,15 @@ priv fn evidence_join(v: std.json.Value) -> str {
     join_chars(parts, ", ")
 }
 
+priv fn was_started(log: [std.json.Value], tid: str) -> bool {
+    for e in log {
+        if fstr_or(e, "type", "") == "task_start" && fstr_or(bones_first.contract.field(e, "data") ?? .Null, "task", "") == tid {
+            return true
+        }
+    }
+    false
+}
+
 priv fn split_old_prefix(d: str) -> str {
     let n = d.len()
     if n < 4 {
@@ -1781,9 +1790,15 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     if !s.carried.is_empty() {
         out.push("")
-        out.push("## Not settled before the work")
+        out.push("## Doubts about the plan that went to the workers")
         for x in s.carried {
-            out.push("- ${doubt_line(x)}")
+            let line = "- ${doubt_line(x)}"
+            let id = bones_first.state.doubt_id(std.text.trim(fstr_or(x, "claim", "")).clone())
+            if fstr_or(x, "severity", "") == "blocking" && s.verdicts.lookup_str(id) is .Some(v) {
+                let answer = if ftruthy(v.raw, "pass") { "does not hold" } else { "holds" }
+                line.push(" / verifier: ${answer}: ${fstr_or(v.raw, "observed", "")}")
+            }
+            out.push(line)
         }
     }
     if !s.repaired.is_empty() {
@@ -1909,7 +1924,7 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 }
                 if nonempty {
                     let pref = split_old_prefix(d)
-                    if !list_has(known, pref) && !std.text.contains(pref, ".") {
+                    if !list_has(known, pref) && was_started(log, pref) {
                         soft.push("- unfinished work of ${d}, which is no longer in the plan, is in .bones/work/${d}")
                     }
                 }

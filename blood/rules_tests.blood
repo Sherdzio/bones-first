@@ -130,7 +130,7 @@ test "rules major findings are accepted and listed as not settled" {
         assert lock(root.clone()).error is .None
         let _ = bones_first.brief.cmd_report(root.clone())?
         let report = report_text(root.clone())?
-        assert std.text.contains(report.clone(), "## Not settled before the work")
+        assert std.text.contains(report.clone(), "## Doubts about the plan that went to the workers")
         assert std.text.contains(report, "major: the second layer could be smaller")
     }
 }

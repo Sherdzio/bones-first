@@ -1262,3 +1262,48 @@ test "spawn does not start while another scheduler holds the lock of the file it
         }
     }
 }
+
+priv fn locked_project(root: str, roles: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+    std.sys.Env.Test.set("BONES_ROLES", roles.clone())
+    setup_project(root, parse_j(plain_plan()), true, true)?
+    write_roles_at(roles, .Some(command.clone()))?
+}
+
+priv fn plain_plan() -> str {
+    std.text.replace(TASKS_CONTRACT, "\"echo ok\"", "\"cd parts\"")
+}
+
+test "the report knows scratch folders from tasks and gives the answer to a doubt" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-report-doubt")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), "echo ok".clone())?
+        put_text(r.clone(), ".bones/work/tmp/scratch.txt", "x\n")?
+        let log = bones_first.io.load_log(r.clone())?
+        let data = std.json.object()
+        for ev in log {
+            if fstr_or(ev.clone(), "type", "") == "lock" {
+                match fget(ev, "data") {
+                    .Object { keys: ks, values: vs } => {
+                        for i in 0..ks.len() {
+                            data.push(std.buf.get(ks, i).clone(), std.buf.get(vs, i).clone())
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
+        data.push("doubts", parse_j(r#"[{"severity":"blocking","claim":"the heading may be lost"},{"severity":"major","claim":"the split is thin","task":"T1"}]"#))
+        rec_val(r.clone(), "lock", data.finish())?
+        let id = bones_first.state.doubt_id("the heading may be lost".clone())
+        rec_json(r.clone(), "verdict", "{\"layer\":\"L2\",\"by\":\"v\",\"verdicts\":[{\"criterion\":\"${id}\",\"pass\":true,\"observed\":\"the heading is there\"}]}")?
+        let _ = bones_first.brief.cmd_report(r.clone())?
+        let report = read_file(join_path(r, ".bones/REPORT.md"))?
+        assert std.text.contains(report.clone(), "## Doubts about the plan that went to the workers")
+        assert std.text.contains(report.clone(), "- blocking: the heading may be lost / verifier: does not hold: the heading is there")
+        assert std.text.contains(report.clone(), "major (T1): the split is thin\n")
+        assert !std.text.contains(report, "unfinished work of tmp")
+    }
+}

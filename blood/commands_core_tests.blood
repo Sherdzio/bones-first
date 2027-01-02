@@ -809,6 +809,7 @@ test "diagnose bad proof failure and accepted" {
             "ruled_out: at least one other explanation, with idea and because".clone(),
             "layer_at_fault: L1 or a layer below it - where the cause really sits".clone(),
             "proof: a command with expect, or files that show the cause".clone(),
+            "refused answer 1 of 3 in this search".clone(),
         ], "complete the diagnosis and submit it again", false)
 
         let bad_proof = parse_j("{\"command\":\"python -c \\\"print('proof-ok')\\\"\",\"expect\":\"absent\"}")
@@ -817,8 +818,8 @@ test "diagnose bad proof failure and accepted" {
         let res2 = bones_first.commands_core.cmd_diagnose(root.clone(), bones_first.cli.FileOptions { file: join_path(root.clone(), "diagproof.json") })
         assert std.sys.Stdio.Capture.stdout_text()? == "  | proof-ok\n"
         assert_lines(res2, [])
-        assert_error(res2, ["the proof does not hold: output does not contain 'absent'".clone()], "a cause without proof is a guess: keep searching", false)
-        assert (bones_first.io.load_log(root.clone())?).len() == 5
+        assert res2.error is .Some(said) && said.problems[0] == "the proof does not hold: output does not contain 'absent'" && said.problems[1].starts_with("refused answer ") && said.next == "a cause without proof is a guess: keep searching"
+        assert (bones_first.io.load_log(root.clone())?).len() == 7
 
         let good_proof = parse_j("{\"files\":[\"docs/guide.md\"]}")
         write_json_file(root.clone(), "diagok.json", diagnosis_obj(dg.clone(), good_proof))?
@@ -829,8 +830,8 @@ test "diagnose bad proof failure and accepted" {
         assert res3.then_status
         assert_lines(res3, ["Cause accepted (search 1/3). 3 repairs are open for L1.".clone()])
         let log = bones_first.io.load_log(root.clone())?
-        assert log.len() == 6
-        let rec_d = fget(log[5].clone(), "data")
+        assert log.len() == 8
+        let rec_d = fget(log[7].clone(), "data")
         assert fstr_or(rec_d.clone(), "layer", "") == "L1"
         assert fstr_or(rec_d.clone(), "layer_at_fault", "") == "L1"
         assert fstr_or(rec_d.clone(), "critic", "") == "Critic Carol"

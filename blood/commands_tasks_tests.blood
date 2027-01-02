@@ -341,7 +341,7 @@ test "status working states plans tasks and verdicts" {
         let layer1 = bones_first.state.layers_of(base_contract.clone())[0].clone()
         let crits = bones_first.contract.list_items(fget(layer1.clone(), "criteria")) ?? []
         let k12 = crits[1].clone()
-        let watch = bones_first.checks.doubted(r_f.clone(), base_contract.clone(), layer1, k12, man)
+        let watch = bones_first.checks.doubted(bones_first.state.State {}, base_contract.clone(), layer1, k12, man)
         let vd = std.json.object()
         vd.push("criterion", .Str("L1.2".clone()))
         vd.push("pass", .Bool(false))
@@ -364,7 +364,7 @@ test "status working states plans tasks and verdicts" {
         let manw = bones_first.io.manifest(r_fw.clone(), [".bones/**".clone()])
         let layer1w = bones_first.state.layers_of(base_contract.clone())[0].clone()
         let critsw = bones_first.contract.list_items(fget(layer1w.clone(), "criteria")) ?? []
-        let watchw = bones_first.checks.doubted(r_fw.clone(), base_contract.clone(), layer1w, critsw[1].clone(), manw)
+        let watchw = bones_first.checks.doubted(bones_first.state.State {}, base_contract.clone(), layer1w, critsw[1].clone(), manw)
         let vdw = std.json.object()
         vdw.push("criterion", .Str("L1.2".clone()))
         vdw.push("pass", .Bool(false))

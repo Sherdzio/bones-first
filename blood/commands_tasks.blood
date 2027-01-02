@@ -778,6 +778,9 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         bones_first.tasks.allow_files(root.clone(), s.clone(), c.clone(), ids.clone(), why.clone())?
         return output([])
     }
+    if std.text.cmp(action.clone(), "need") == .Equal {
+        return output(bones_first.tasks.need_files(root, ids, why)?)
+    }
     if ids.len() != 1 {
         let nxt = "bones task ${action} ID"
         fail st_err("task ${action} needs one task id", nxt)

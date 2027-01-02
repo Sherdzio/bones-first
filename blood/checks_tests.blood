@@ -125,10 +125,10 @@ test "pure helpers layer asked doubted waiting facts" {
     let man: [(str, str)] = [("docs/guide.md", "90c390ec1de806bf")]
     let x = layer_of(c, "L1") ?? .Null
     let dk = parse_j("{\"id\": \"D1\", \"judge\": \"d\", \"watch\": [\"docs/guide.md\"], \"check\": \"echo x\"}")?
-    assert doubted("", c, x, dk, man) == "49f699a13551349f"
+    assert doubted(bones_first.state.State {}, c, x, dk, man) == "49f699a13551349f"
     let c2 = parse_j("{\"in_scope\": [\"docs/guide.md\"], \"layers\": [{\"id\": \"L1\", \"touch\": [], \"criteria\": []}]}")?
     let x2 = layer_of(c2, "L1") ?? .Null
-    assert doubted("", c2, x2, dk, man) == "49f699a13551349f"
+    assert doubted(bones_first.state.State {}, c2, x2, dk, man) == "49f699a13551349f"
 
     let cr = CriterionResult { criterion: "C1", ok: true, why: "exit code 0", out: 3, tail: "ok" }
     let rv = CriterionResult.to_value(cr)

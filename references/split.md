@@ -81,7 +81,7 @@ Read the results, not the way there. As lead you answer questions, decide what c
 | Happens | Do |
 |---|---|
 | A worker asks | `bones reply N lead "..."`. If the answer concerns others: `bones tell lead assumption "..."` |
-| A running task needs a file outside its card | Nothing, if the file is in `in_scope` and on no other card: it is taken along and reported. Otherwise `bones task allow T1 FILE --why "..."`. No new plan needed; if another task changes that file too, both are joined line by line |
+| A running task needs a file outside its card | Its worker takes it: `bones task need T1 FILE... --why "..."`, granted at once when no other unfinished card writes it and it is not in `out_of_scope`, `prepared` or `ignore`; as `shares` if others share it. No new plan; the report lists it. A file in `in_scope` on no card is taken along at the hand-in |
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
 | A finished task needs a repair | `bones task again ID --why "..."` |
 | A fact or its source is wrong | `bones claims --from T1 --add FILE` replaces the list of that task, also when it is done |

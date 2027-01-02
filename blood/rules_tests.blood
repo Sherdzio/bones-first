@@ -102,6 +102,19 @@ priv fn report_text(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.Fs.read_text(bones_first.io.P(root, ["REPORT.md"]))?
 }
 
+test "rules the critic's answer says that findings reach the briefs by themselves" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-told")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        let line = "These go into the briefs by themselves; change the plan only if the cut is wrong."
+        assert !has(review(root.clone(), "")?.lines, line)
+        put_contract(root.clone(), std.text.replace(STD, "one file follows the other", "the second file follows the first"))?
+        assert has(review(root.clone(), finding("minor", "the second layer could be smaller"))?.lines, line)
+    }
+}
+
 test "rules major findings are accepted and listed as not settled" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-major")?
@@ -521,5 +534,148 @@ test "rules a blocking doubt left open is a question for the verifier" {
         assert bones_first.commands_core.cmd_finish(root.clone()).error is .None
         let report = report_text(root)?
         assert std.text.contains(report.clone(), "the doubt does not hold: an empty file is not handled: pass by Vera: the empty file now prints nothing and ends well\n")
+    }
+}
+
+priv fn need(root: str, ids: [str]) -> Result<Vec<str>, bones_first.state.StateError> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    try bones_first.tasks.need_files(root, ids, "the change broke this neighbour")
+}
+
+priv fn says(res: Result<Vec<str>, bones_first.state.StateError>, part: str) -> bool {
+    match res {
+        .Ok(lines) => has(lines, part),
+        .Err(e) => has(e.problems, part) || std.text.contains(e.next.clone(), part.clone()),
+    }
+}
+
+priv fn need_contract() -> str {
+    let c = std.text.replace(CUT, "\"out_of_scope\":[]", "\"out_of_scope\":[\"legal.txt\"]")
+    c = std.text.replace(c, "\"ignore\":[\".bones/**\"]", "\"ignore\":[\".bones/**\",\"gen.txt\"]")
+    c = std.text.replace(c, "\"prepared\":[]", "\"prepared\":[\"fix.txt\"]")
+    std.text.replace(c, "\"writes\":[\"parts/t2.py\"],\"shares\":[]", "\"writes\":[\"parts/t2.py\"],\"shares\":[\"shared.txt\"]")
+}
+
+priv fn need_start(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bones_first.io.Error, bones_first.state.StateError } {
+    put_text(root.clone(), "shared.txt", "shared\n")?
+    put_text(root.clone(), "fix.txt", "fixed\n")?
+    std.sys.Fs.make_dir_all(std.path.join_in(std.path.host_flavor(), root.clone(), "parts"))?
+    start(root.clone(), need_contract())?
+    assert review(root.clone(), "")?.error is .None
+    assert lock(root.clone()).error is .None
+    rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
+    bones_first.tasks.start_task(root.clone(), "T1")?
+}
+
+test "rules a running task takes a free file at once and hands it in" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-need")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        need_start(root.clone())?
+        let ws = bones_first.io.P(root.clone(), ["work", "T1"])
+        std.sys.Fs.make_dir_all(std.path.join_in(std.path.host_flavor(), ws.clone(), "parts"))?
+        put_text(ws.clone(), "parts/t1.py", "ONE = 1\n")?
+        put_text(ws.clone(), "neighbour.txt", "repaired\n")?
+        let refusal = match try bones_first.tasks.finish_task(root.clone(), "T1", "") {
+            .Ok(_) => "",
+            .Err(e) => e.next.clone(),
+        }
+        assert std.text.contains(refusal, "bones task need T1 neighbour.txt --why")
+        let granted = need(root.clone(), ["T1", "neighbour.txt"])
+        assert says(granted, "T1 may now change neighbour.txt. Your copy stays as it is")
+        assert says(need(root.clone(), ["T1", "neighbour.txt", "parts/t1.py"]), "may already change")
+        let _ = bones_first.tasks.finish_task(root.clone(), "T1", "")?
+        assert std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), root.clone(), "neighbour.txt"))? == "repaired\n"
+        let s = bones_first.state.state(root.clone())?
+        assert bones_first.state.needed_files(s) == ["neighbour.txt"]
+        let c = bones_first.state.load(root.clone())?.1
+        let guards = bones_first.checks.guards(root.clone(), c, bones_first.io.manifest(root.clone(), [".bones/**"]), "L2")?
+        assert !has(guards, "neighbour.txt")
+        let _ = bones_first.brief.cmd_report(root.clone())?
+        let report = report_text(root.clone())?
+        assert std.text.contains(report, "## Files added during the work\n- neighbour.txt: T1, the change broke this neighbour")
+    }
+}
+
+test "rules task need refuses what another task writes or the contract keeps fixed" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-need-no")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        need_start(root.clone())?
+        let taken = need(root.clone(), ["T1", "neighbour.txt", "parts/t3.py"])
+        assert says(taken.clone(), "T3 writes parts/t3.py")
+        assert says(taken, "nothing was added; say what has to change there: bones tell T1 question \"...\" --to T3")
+        for bad in ["legal.txt", "fix.txt", "gen.txt"] {
+            assert says(need(root.clone(), ["T1", bad.clone()]), "cannot be added")
+        }
+        for bad in ["parts", "parts/*.py", "/etc/passwd", "../out.txt", ".bones/log.jsonl"] {
+            assert says(need(root.clone(), ["T1", bad.clone()]), "name single files of the project")
+        }
+        assert says(need(root.clone(), ["T2", "neighbour.txt"]), "T2 is not running")
+        assert says(need(root.clone(), ["T1"]), "which task, and which files?")
+        let s = bones_first.state.state(root.clone())?
+        assert s.added.is_empty()
+    }
+}
+
+test "rules task need joins a shared file and takes the file of a finished task" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-need-share")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        need_start(root.clone())?
+        bones_first.tasks.start_task(root.clone(), "T2")?
+        let joined = need(root.clone(), ["T1", "shared.txt"])
+        assert says(joined, "T2 changes shared.txt too: change only your places in it")
+        assert says(need(root.clone(), ["T1", "tools/new.sh"]), "may now change")
+        assert says(need(root.clone(), ["T2", "tools/new.sh"]), "T1 writes tools/new.sh")
+        rec(root.clone(), "task_done", "{\"task\":\"T1\",\"layer\":\"L2\",\"files\":[]}")?
+        assert says(need(root.clone(), ["T2", "tools/new.sh", "parts/t1.py"]), "may now change")
+    }
+}
+
+test "rules a given up task holds no file" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-need-gone")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        need_start(root.clone())?
+        for _ in 0..3 {
+            rec(root.clone(), "task_fail", "{\"task\":\"T3\",\"layer\":\"L2\",\"problems\":[\"still wrong\"]}")?
+        }
+        rec(root.clone(), "task_start", "{\"task\":\"T3\",\"layer\":\"L2\"}")?
+        for _ in 0..3 {
+            rec(root.clone(), "task_fail", "{\"task\":\"T3\",\"layer\":\"L2\",\"problems\":[\"still wrong\"]}")?
+        }
+        assert says(need(root.clone(), ["T1", "parts/t3.py"]), "may now change")
+    }
+}
+
+test "rules a verdict that failed is asked again after a change in a granted file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("rules-need-watch")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let criterion = parse_j("{\"id\":\"J1\",\"judge\":\"Is it right?\",\"watch\":[\"app.py\"]}")
+        let s = bones_first.state.State {}
+        s.added.push(parse_j("{\"task\":\"T1\",\"files\":[\"neighbour.txt\"],\"need\":true}"))
+        let before = bones_first.checks.seen_by(root.clone(), s.clone(), criterion.clone(), [("app.py", "1"), ("neighbour.txt", "1")])?
+        let after = bones_first.checks.seen_by(root.clone(), s, criterion, [("app.py", "1"), ("neighbour.txt", "2")])?
+        assert before != after
+    }
+}
+
+test "rules the worker of a task takes files for its own task only" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BONES_ROLE", "task T1|/work/project")
+        bones_first.brief.only_the_lead("/work/project", "task", false, "need", ["T1", "a.txt", "b.txt"])?
+        for other in ["T2", "T3"] {
+            let refused_need = match try bones_first.brief.only_the_lead("/work/project", "task", false, "need", [other.clone(), "a.txt"]) {
+                .Ok(_) => false,
+                .Err(_) => true,
+            }
+            assert refused_need
+        }
     }
 }

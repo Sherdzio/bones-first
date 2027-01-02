@@ -630,8 +630,8 @@ test "errors missing commands values and invalid choices" {
     expect_error(["brief", "bogus"], "bones brief", "argument role: invalid choice: 'bogus' (choose from 'critic', 'worker', 'verifier', 'diagnose', 'task')")
     expect_error(["tell", "lead", "bogus", "hi"], "bones tell", "argument type: invalid choice: 'bogus' (choose from 'assumption', 'change', 'question', 'blocked')")
     expect_error(["decide", "--choice", "x", "--quote", "q"], "bones decide", "argument --choice: invalid choice: 'x' (choose from 'retry', 'accept', 'stop')")
-    expect_error(["task", "T1"], "bones task", "argument do: invalid choice: 'T1' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow')")
-    expect_error(["task", "", "start"], "bones task", "argument do: invalid choice: '' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow')")
+    expect_error(["task", "T1"], "bones task", "argument do: invalid choice: 'T1' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow', 'need')")
+    expect_error(["task", "", "start"], "bones task", "argument do: invalid choice: '' (choose from 'start', 'done', 'sync', 'again', 'handover', 'allow', 'need')")
 
     expect_error(["critic"], "bones critic", "the following arguments are required: file")
     expect_error(["verdict"], "bones verdict", "the following arguments are required: file")
@@ -738,7 +738,7 @@ test "exact argparse diagnostic golden" {
     let e3 = bad(["task"])
     assert e3.program == "bones task"
     assert e3.message == "the following arguments are required: do, ids"
-    assert e3.usage == "usage: bones task [-h] [--why WHY] [--kept KEPT] [--note NOTE]\n                     {start,done,sync,again,handover,allow} [ids ...]\n"
+    assert e3.usage == "usage: bones task [-h] [--why WHY] [--kept KEPT] [--note NOTE]\n                     {start,done,sync,again,handover,allow,need} [ids ...]\n"
     let want3 = e3.usage.clone()
     want3.push("bones task: error: the following arguments are required: do, ids\n")
     assert e3.diagnostic == want3

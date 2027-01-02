@@ -614,15 +614,14 @@ pub fn asked(s: bones_first.state.State, k: std.json.Value) -> bool {
     }
 }
 
-pub fn doubted(root: str, c: std.json.Value, x: std.json.Value, k: std.json.Value, man: [(str, str)]) -> str {
-    let _ = root
+pub fn doubted(s: bones_first.state.State, c: std.json.Value, x: std.json.Value, k: std.json.Value, man: [(str, str)]) -> str {
     let ts: Vec<str> = touch_no_state(x)
     let patterns: Vec<str> = if ts.is_empty() {
         f_str_list(c, "in_scope")
     } else {
         ts
     }
-    let wh = bones_first.io.watch_hash(man, patterns)
+    let wh = bones_first.io.watch_hash(man, bones_first.state.with_needed(s, patterns))
     let items: Vec<std.json.Value> = []
     items.push(.Str(wh))
     match fopt(k, "check") {
@@ -633,7 +632,7 @@ pub fn doubted(root: str, c: std.json.Value, x: std.json.Value, k: std.json.Valu
 }
 
 pub fn seen_by(root: str, s: bones_first.state.State, k: std.json.Value, man: [(str, str)]) -> str needs { std.sys.Fs } fails { bones_first.state.StateError } {
-    let watch = f_str_list(k, "watch")
+    let watch = bones_first.state.with_needed(s, f_str_list(k, "watch"))
     let h: str = bones_first.io.watch_hash(man, watch)
     let kid: Option<str> = fstr(k, "id")
     let is_facts: bool = match kid {
@@ -685,7 +684,7 @@ pub fn verdict_state(root: str, s: bones_first.state.State, k: std.json.Value, m
             }
             match found_x {
                 .Some(x) => {
-                    let expected = doubted(root, c, x, k, man)
+                    let expected = doubted(s, c, x, k, man)
                     let actual: str = fstr_or(doubt_v, "watch", "")
                     if std.text.cmp(actual, expected) == .Equal {
                         return "failed"
@@ -919,9 +918,16 @@ pub fn guards(root: str, c: std.json.Value, man: [(str, str)], layer: str) -> Ve
     }
     if fstr(c, "size") is .Some(sz) {
         let most = if bones_first.measure.has_results(c) { bones_first.measure.SMALL_FILES } else { SMALL_MAX_FILES }
-        if std.text.cmp(sz, "small") == .Equal && filtered.len() > most {
+        let needed = bones_first.state.needed_files(s)
+        let planned: u64 = 0
+        for f in filtered {
+            if !needed.contains(f) {
+                planned += 1
+            }
+        }
+        if std.text.cmp(sz, "small") == .Equal && planned > most {
             let msg = ""
-            msg.push_u64(filtered.len())
+            msg.push_u64(planned)
             msg.push(" files changed: too big for size small (limit ")
             msg.push_u64(most)
             msg.push(") - amend to standard")

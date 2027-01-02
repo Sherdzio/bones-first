@@ -50,6 +50,7 @@ pub struct TaskState {
     pub why: Vec<str> = []
     pub handovers: Vec<str> = []
     pub allowed: Vec<str> = []
+    pub joined: Vec<str> = []
     pub new_card: bool = false
     pub took: Option<std.json.Value> = .None
     pub started: Option<u64> = .None
@@ -119,6 +120,7 @@ pub struct State {
     pub facts: Option<str> = .None
     pub look_first: bool = false
     pub whole_failed: Option<str> = .None
+    pub added: Vec<std.json.Value> = []
 }
 
 
@@ -370,6 +372,28 @@ pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
                 }
             }
         }
+    }
+    out
+}
+
+pub fn needed_files(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.added {
+        if ftruthy(a, "need") {
+            for f in f_str_list(a, "files") {
+                if !vec_contains(out, f) {
+                    out.push(f.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn with_needed(s: State, patterns: Vec<str>) -> Vec<str> {
+    let out = patterns.clone()
+    for f in needed_files(s) {
+        out.push(f.clone())
     }
     out
 }
@@ -732,6 +756,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                         why: tv.why.clone(),
                         handovers: [],
                         allowed: tv.allowed.clone(),
+                        joined: tv.joined.clone(),
                         new_card: true,
                         took: tv.took.clone(),
                     }
@@ -1016,6 +1041,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                 why: old.why.clone(),
                 handovers: old.handovers.clone(),
                 allowed: old.allowed.clone(),
+                joined: old.joined.clone(),
                 new_card: old.new_card,
                 took: old.took.clone(),
                 started: .Some(evn),
@@ -1108,10 +1134,12 @@ pub fn replay(log: [std.json.Value]) -> State {
                 })
                 s.merges.push(mo.finish())
             }
-        } else if std.text.cmp(t, "task_allow") == .Equal {
+        } else if std.text.cmp(t, "task_allow") == .Equal || std.text.cmp(t, "task_need") == .Equal {
             let tid = fstr_or(d, "task", "")
+            s.added.push(obj_set(d.clone(), "need", .Bool(std.text.cmp(t, "task_need") == .Equal)))
             if s.tasks.lookup_str(tid) is .Some(tv) {
                 tv.allowed = sorted_unique(tv.allowed.clone(), f_str_list(d, "files"))
+                tv.joined = sorted_unique(tv.joined.clone(), f_str_list(d, "shared"))
                 s.tasks.insert(tid, tv)
             }
         } else if std.text.cmp(t, "task_again") == .Equal {
@@ -1683,14 +1711,18 @@ pub fn doubt_id(claim: str) -> str {
     "doubt-${short}"
 }
 
-priv fn doubt_criterion(c: std.json.Value, claim: str) -> std.json.Value {
+priv fn doubt_criterion(s: State, c: std.json.Value, claim: str) -> std.json.Value {
     let k = std.json.object()
     k.push("id", str_value(doubt_id(claim)))
     k.push("text", str_value("the doubt does not hold: ${claim}"))
     k.push("claim", str_value(claim.clone()))
     k.push("plan_doubt", .Bool(true))
     k.push("judge", str_value("Does this doubt about the plan hold in the finished result?"))
-    k.push("watch", fget(c, "in_scope"))
+    let watch: buf<std.json.Value> = std.buf.new()
+    for p in with_needed(s, f_str_list(c, "in_scope")) {
+        watch.push(str_value(p))
+    }
+    k.push("watch", .List { items: watch })
     k.finish()
 }
 
@@ -1711,7 +1743,7 @@ pub fn with_doubts(s: State, c: std.json.Value) -> std.json.Value {
             criteria.push(k.clone())
         }
         for claim in claims {
-            criteria.push(doubt_criterion(c, claim))
+            criteria.push(doubt_criterion(s, c, claim))
         }
         out.push(obj_set(layers[i].clone(), "criteria", .List { items: criteria }))
     }

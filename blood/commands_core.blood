@@ -1047,6 +1047,12 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     } else {
         lines.push("Review accepted.")
     }
+    for f in mut_fs {
+        if std.text.cmp(fstr_or(f, "status", "open"), "open") == .Equal {
+            lines.push("These go into the briefs by themselves; change the plan only if the cut is wrong.")
+            break
+        }
+    }
     lines.push("NEXT: bones lock")
 }
 
@@ -1967,7 +1973,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             }
         }
         let now: str = if doubt {
-            bones_first.checks.doubted(root.clone(), c.clone(), here.clone(), judged_k.clone(), man.clone())
+            bones_first.checks.doubted(s.clone(), c.clone(), here.clone(), judged_k.clone(), man.clone())
         } else {
             bones_first.checks.seen_by(root.clone(), s.clone(), judged_k.clone(), man.clone())?
         }

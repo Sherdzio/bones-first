@@ -500,7 +500,7 @@ test "worker and diagnose briefs with failures and analyses" {
         let layer1 = bones_first.state.layers_of(c.clone())[0].clone()
         let crits1 = bones_first.contract.list_items(bones_first.contract.field(layer1.clone(), "criteria") ?? .Null) ?? []
         let k12 = crits1[1].clone()
-        let watch = bones_first.checks.doubted(root.clone(), c.clone(), layer1.clone(), k12.clone(), man)
+        let watch = bones_first.checks.doubted(bones_first.state.State {}, c.clone(), layer1.clone(), k12.clone(), man)
         let vd = std.json.object()
         vd.push("criterion", .Str("L1.2".clone()))
         vd.push("pass", .Bool(false))
@@ -598,7 +598,7 @@ test "verifier brief filters claims doubts failed_before and all layers" {
         let layer = bones_first.state.layers_of(c.clone())[0].clone()
         let crits = bones_first.contract.list_items(bones_first.contract.field(layer.clone(), "criteria") ?? .Null) ?? []
         let k = crits[0].clone()
-        let watch = bones_first.checks.doubted(root.clone(), c.clone(), layer, k, man)
+        let watch = bones_first.checks.doubted(bones_first.state.State {}, c.clone(), layer, k, man)
         let vd = std.json.object()
         vd.push("criterion", .Str("L1.1".clone()))
         vd.push("pass", .Bool(false))

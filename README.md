@@ -5,115 +5,88 @@
 [![tests](https://github.com/Sherdzio/bones-first/actions/workflows/test.yml/badge.svg)](https://github.com/Sherdzio/bones-first/actions/workflows/test.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-AI agents love to polish. They perfect one detail while the whole is still wrong, call it done, and all of that work is thrown away an hour later. Telling them not to do it helps until the conversation gets long.
+A skill for AI agents. It is a written way of working ([SKILL.md](SKILL.md)) and a small program, `bones`, that enforces it. The agent asks `bones` what comes next. The program calls no model of its own accord: it keeps the plan, runs the checks, starts only the commands you chose, and refuses steps that skip the proof.
 
-`bones-first` does not ask. It is an [Agent Skill](https://agentskills.io) with a small gatekeeper script that refuses to move on:
+## When it helps
 
-```
-$ bones.py check
-Check of L1 (Frame) and everything below it
-  ok   L1.1: the plan names one date and one room (exit code 0)
-  FAIL out of order: menu.md belongs to L4, but L1 is not finished
-PROBLEM: L1 is not finished
-NEXT: fix it and check again (2 attempt(s) left before a wider search; check --dry is free)
-```
+- You ask for several things at once, or one large thing with parts that can be built side by side.
+- The work must be checked by someone other than the one who did it.
+- Your agent tends to polish details before the whole works, go in circles, or say "done" without evidence.
 
-It works for code, reports, research, planning, operations. It works with **any model and any provider**, because the script calls none: it reads files, runs commands and says no.
+## When not
 
-## What it enforces
-
-| Habit of agents | What happens here |
-|---|---|
-| Takes a rough request literally | It first writes down what you really want and what an expert would add. Your own words stay in the log, and the critic compares the plan with them |
-| One agent for a job that is far too large | The script estimates the size and refuses. The work is cut into tasks, and the ones that do not wait for each other run at the same time |
-| Parallel agents overwrite each other | Every pair of tasks is checked for collisions before the start. Each worker has its own copy; a merge that breaks a quick check is undone, slow checks run again with the whole layer |
-| Details before the foundation | Five layers, from the whole to the details. The next one opens only when the one below is proven |
-| Later work silently breaks earlier work | Every check runs all lower layers again. A broken layer opens again, with everything above it |
-| "Done!" without evidence | Each criterion needs a command that passes, or a verdict by someone else with evidence |
-| Tests that cannot fail | `must_fail` checks: a wrong result has to be caught, for the right reason |
-| Marking its own homework | An independent critic before the work, an independent verifier after it |
-| Quietly moving the goal posts | The contract is locked. Changes are recorded and reviewed again |
-| Going in circles | After 3 failures the repairs stop and the search for the cause begins |
-| "While I was at it..." | Files outside the scope are refused. Other finds become notes |
-| Collisions with what already exists | A conflict check before the first line of code |
-| Invented facts | Every claim is sourced, an inference with its basis, or marked unverified |
-| "I read the whole file" | A reading log that must cover every line |
-
-## When it gets stuck
-
-```
-3 attempts
-  -> search 1: worker + critic look wider and PROVE a cause -> 3 repairs
-  -> search 2: somewhere new, another cause                 -> 3 repairs
-  -> search 3                                               -> 3 repairs
-  -> only now: the user decides
-```
-
-The script runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.
+- A question, a one-line change, or anything you can check at a glance.
+- When speed or few tokens matter most. Even a small job gets a worker, a second look and a verifier.
 
 ## Install
 
-Needs Python 3.9 or newer. No packages, no account, no network.
+You build the program with [Blood](https://github.com/anomalyco/blood). CI uses version 0.0.30.
 
 ```bash
-# with the skills CLI, for most agents
-npx skills add Sherdzio/bones-first
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.30
+export PATH="$HOME/.blood/bin:$PATH"
 
-# or by hand, for example for Claude Code
 git clone https://github.com/Sherdzio/bones-first ~/.claude/skills/bones-first
+cd ~/.claude/skills/bones-first/blood
+blood build bones_first.main -o bones
 ```
 
-An agent without skill support: copy [adapters/AGENTS.snippet.md](adapters/AGENTS.snippet.md) into its instruction file. A chat without a shell: run the script yourself and paste the output of `bones.py brief ROLE` into any model.
+On Windows, install Blood with its PowerShell installer, have LLVM/Clang and the Visual Studio Build Tools, and build with `-o bones.exe`.
 
-Then simply say: *"Use bones-first for this."*
+Where the folder goes:
 
-### Make it stricter (optional)
+- **Claude Code:** `~/.claude/skills/bones-first`, as above.
+- **Another agent with skills:** the folder it reads skills from, often `~/.agents/skills/bones-first`.
+- **An agent without skills:** copy [adapters/AGENTS.snippet.md](adapters/AGENTS.snippet.md) into its instruction file.
+- **A chat without a shell:** run `bones brief ROLE` yourself and paste the text into the model.
 
-| Where | File | Effect |
-|---|---|---|
-| Claude Code | [settings.example.json](adapters/claude-code/settings.example.json) | The agent is sent back to work if it stops too early |
-| Claude Code | [agents](adapters/claude-code/agents) | Critic and verifier as subagents. Copy to `~/.claude/agents/` |
-| Git | [pre-push](adapters/git/pre-push) | No push while a task is open |
-| CI | [github-actions.yml](adapters/ci/github-actions.yml) | Proves everything again on a clean machine. The strongest protection |
+## First use
 
-## The team
+1. **Choose who plays which role.** Tell your agent: *"Use bones-first for this."* The first time, it asks which model is critic, worker and verifier, and whether it starts them itself or through a command of their own. "You start all of them" is the simplest answer. The choice is kept. [Setups](references/models.md)
+2. **Give the task**, in your own words. Rough is fine.
+3. **Start.** The agent says what it understood and goes on. After that nobody is asked anything. You get a report.
 
-Lead, worker, critic, verifier, and a gate that is not a model. No chain of job titles: [why, and when several workers make sense](references/structure.md).
+## How it works
 
-## Large work: a graph, not an org chart
+1. **Measure:** the agent lists what you asked for and the files each thing will change.
+2. **Cut:** a small job stays in one layer; a larger one becomes tasks of one to four results each, in layers.
+3. **Critic:** a fresh agent attacks a larger plan, at most twice; only blocking findings send it back.
+4. **Lock:** the goal and what counts as proof are frozen.
+5. **Work:** tasks that do not wait for each other run in parallel, each in its own copy of the project.
+6. **Merge:** finished work comes back one task at a time and is checked with the rest.
+7. **Second look:** another agent assumes something is missing, tries to find it, and repairs it.
+8. **Verify:** a verifier tries each result against your own words; a failure goes back to its task.
+9. **Stuck:** after three failed attempts at a task it is given up; a failing layer gets a search for a proven cause.
+10. **End:** what cannot be proven ends as `unfinished`, with the reason, instead of a false success.
 
-You write the vision. The lead cuts the work into tasks with a goal, the files they read and change, what they give to others and what they take for granted. The script calculates which ones can run together, the critic looks for hidden links, and then the workers start side by side:
+## Measured so far
 
-```
-  L2: 20 tasks, up to 10 at the same time, in 2 wave(s): T1 T2 T3 ... T10 | U1 U2 U3 ... U10
-    longest chain: T1 -> U1 (more agents cannot make it shorter)
-```
+In 19 recorded runs of version 2.2 planning and plan reviews took 75% of the time and the work of the sub-agents 8%; 2.3 was built to change that.
 
-A task that is still too large gets its own lead and is cut again. Agents exchange short, typed messages (assumption, change, question, blocked), and nobody can hand in before answering those meant for him. [How to cut](references/split.md), [design and reasons](agent.md)
-
-## Your models, your choice
-
-Before the first task the agent asks you who plays which role: which model, from which provider, and how it is started. One model for everything, or a split: a strong one thinks and checks, a cheap one writes; one vendor works, another criticises. The choice is kept and can be changed at any time. [Setups](references/models.md)
-
-## Saves tokens
-
-`bones.py run COMMAND` keeps the full output in a file and shows the model only the lines that matter; `bones.py out N --grep WORD` finds the rest. The idea is Cloudflare's [Code Mode](https://blog.cloudflare.com/code-mode-mcp/): search and execute, and keep the middle out of the conversation. In our own test, a command that printed 1.5 MB reached the model as less than 1 KB. Short commands save nothing. [More](references/tokens.md)
+Whether the structure beats one good agent has not been shown yet.
 
 ## Honest limits
 
-- It enforces the process, not taste. Weak criteria give weak proof. That is why the critic reads them first.
-- It cannot see who really wrote a review. It compares names and versions and demands evidence. Someone determined to cheat can. `gate --rerun` in CI is the answer to that.
-- It costs time and tokens. Use `--size small` for small things and nothing at all for one-liners.
-- Contracts run commands on your computer. Read a contract from someone else before you lock it.
-- **That it gives better results than one good agent alone is not shown yet.** On small tasks one agent was as good; larger comparisons were too few or not finished. The clearest effect so far came from the independent critics: they found more than 60 serious faults in this very script while all its tests were green. Numbers, plan and open points: [agent.md](agent.md). Measure it yourself: [bench](bench/bench.py).
-- It enforces what can be checked. A check that proves nothing (`test 1 = 1`) still passes the script; spotting it is the job of the critic.
+- It enforces a process, not taste or judgement. A weak check gives weak proof.
+- It cannot see who really wrote a review. It compares names and asks for evidence; someone set on cheating can.
+- Several agents cost more tokens than one.
+- A plan runs commands on your computer. Read a plan you did not write before you lock it.
+- CI builds and tests on Linux only.
 
-## Files
+## Make it stricter (optional)
 
-[SKILL.md](SKILL.md) is what the agent reads. [scripts/bones.py](scripts/bones.py) is the gatekeeper. Details: [order](references/order.md), [contract](references/contract.md), [structure](references/structure.md), [models](references/models.md), [tokens](references/tokens.md), [request](references/request.md), [split](references/split.md). [agent.md](agent.md) hands the whole project to another agent: goal, design, tests, open points. [bench/bench.py](bench/bench.py) compares it with a single agent on 24 real issues.
+| For | File | Effect |
+|---|---|---|
+| Claude Code | [settings.example.json](adapters/claude-code/settings.example.json) | The agent is sent back if it stops too early |
+| Claude Code | [agents](adapters/claude-code/agents) | Critic and verifier as subagents; copy to `~/.claude/agents/` |
+| Git | [pre-push](adapters/git/pre-push) | No push while a task is open |
+| CI | [github-actions.yml](adapters/ci/github-actions.yml) | Proves a committed task again on a clean machine |
 
-```bash
-python -m unittest discover -s tests   # the tests play a dishonest agent and must be refused
-```
+## More
+
+- Details of the method: [contract](references/contract.md), [order](references/order.md), [cutting into tasks](references/split.md), [roles](references/structure.md), [sharpening a request](references/request.md), [saving tokens](references/tokens.md).
+- Working on this repository: [agent.md](agent.md).
+- Changes: [CHANGELOG.md](CHANGELOG.md).
 
 MIT license.

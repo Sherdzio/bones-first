@@ -1,0 +1,620 @@
+namespace bones_first.textmerge
+
+priv fn assert_line_golden(base: Vec<str>, mine: Vec<str>, theirs: Vec<str>, names: (str, str), want: str, want_n: u64) {
+    let (out, n) = merge(base, mine, theirs, names)
+    assert n == want_n
+    let got = std.text.join(out, "")
+    assert got == want
+}
+
+priv fn assert_file_golden(base: str, mine: str, theirs: str, names: (str, str), want: str, want_n: u64) {
+    let rb = std.bytes.of_str(base)
+    let rm = std.bytes.of_str(mine)
+    let rt = std.bytes.of_str(theirs)
+    match merge_bytes(rb, rm, rt, names) {
+        .Some(pair) => {
+            assert pair.1 == want_n
+            let wb = std.bytes.of_str(want)
+            assert std.bytes.eq(pair.0, wb)
+        }
+        .None => {
+            assert false
+        }
+    }
+}
+
+test "clean merges both sides" {
+    let base: Vec<str> = ["h\n", "one\n", "two\n", "three\n", "tail\n"]
+    let mine: Vec<str> = ["h\n", "ONE\n", "two\n", "three\n", "tail\n"]
+    let theirs: Vec<str> = ["h\n", "one\n", "two\n", "THREE\n", "tail\n"]
+    let expected: Vec<str> = ["h\n", "ONE\n", "two\n", "THREE\n", "tail\n"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out == expected
+}
+
+test "one side changed or both same change" {
+    let base: Vec<str> = ["a\n", "b\n", "c\n"]
+    let changed: Vec<str> = ["a\n", "B\n", "c\n"]
+    let (m_out, m_n) = merge(base, changed, base, ("yours", "theirs"))
+    assert m_n == 0
+    assert m_out == changed
+    let (t_out, t_n) = merge(base, base, changed, ("yours", "theirs"))
+    assert t_n == 0
+    assert t_out == changed
+    let (same_out, same_n) = merge(base, changed, changed, ("yours", "theirs"))
+    assert same_n == 0
+    assert same_out == changed
+    let deleted: Vec<str> = ["a\n", "c\n"]
+    let (d_out, d_n) = merge(base, deleted, base, ("yours", "theirs"))
+    assert d_n == 0
+    assert d_out == deleted
+}
+
+test "insertions on both sides" {
+    let base: Vec<str> = ["one\n", "two\n", "three\n"]
+    let mine: Vec<str> = ["zero\n", "one\n", "two\n", "three\n"]
+    let theirs: Vec<str> = ["one\n", "two\n", "two-b\n", "three\n"]
+    let expected: Vec<str> = ["zero\n", "one\n", "two\n", "two-b\n", "three\n"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out == expected
+}
+
+test "table rows merge neighbours without a conflict" {
+    let base: Vec<str> = ["h\n", "r1\n", "r2\n", "r3\n"]
+    let mine: Vec<str> = ["h\n", "R1\n", "r2\n", "r3\n"]
+    let theirs: Vec<str> = ["h\n", "r1\n", "r2\n", "R3\n"]
+    let expected: Vec<str> = ["h\n", "R1\n", "r2\n", "R3\n"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out == expected
+}
+
+test "table rows with one conflicting row are a conflict" {
+    let base: Vec<str> = ["h\n", "r1\n", "r2\n", "r3\n"]
+    let mine: Vec<str> = ["h\n", "R1\n", "X\n", "r3\n"]
+    let theirs: Vec<str> = ["h\n", "r1\n", "Y\n", "R3\n"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 1
+    let text = std.text.join(out, "")
+    assert std.text.contains(text, "<<<<<<< yours\n")
+    assert std.text.contains(text, ">>>>>>> theirs\n")
+}
+
+test "conflict markers exact and counted" {
+    let base: Vec<str> = ["a\n", "b\n", "c\n"]
+    let mine: Vec<str> = ["a\n", "M\n", "c\n"]
+    let theirs: Vec<str> = ["a\n", "T\n", "c\n"]
+    let expected: Vec<str> = [
+        "a\n",
+        "<<<<<<< yours\n",
+        "M\n",
+        "======= and here the other version\n",
+        "T\n",
+        ">>>>>>> theirs\n",
+        "c\n",
+    ]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 1
+    assert out == expected
+}
+
+test "two separate conflicts count two" {
+    let base: Vec<str> = ["a\n", "b\n", "c\n", "d\n", "e\n"]
+    let mine: Vec<str> = ["a\n", "B1\n", "c\n", "D1\n", "e\n"]
+    let theirs: Vec<str> = ["a\n", "B2\n", "c\n", "D2\n", "e\n"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 2
+    let text = std.text.join(out, "")
+    assert std.text.contains(text, "<<<<<<< yours\nB1\n======= and here the other version\nB2\n>>>>>>> theirs\n")
+    assert std.text.contains(text, "<<<<<<< yours\nD1\n======= and here the other version\nD2\n>>>>>>> theirs\n")
+}
+
+test "custom marker names" {
+    let base: Vec<str> = ["a\n", "b\n", "c\n"]
+    let mine: Vec<str> = ["a\n", "M\n", "c\n"]
+    let theirs: Vec<str> = ["a\n", "T\n", "c\n"]
+    let expected: Vec<str> = [
+        "a\n",
+        "<<<<<<< left\n",
+        "M\n",
+        "======= and here the other version\n",
+        "T\n",
+        ">>>>>>> right\n",
+        "c\n",
+    ]
+    let (out, n) = merge(base, mine, theirs, ("left", "right"))
+    assert n == 1
+    assert out == expected
+}
+
+test "conflict on lines without trailing newline closes them" {
+    let base: Vec<str> = ["a"]
+    let mine: Vec<str> = ["M"]
+    let theirs: Vec<str> = ["T"]
+    let expected: Vec<str> = [
+        "<<<<<<< yours\n",
+        "M\n",
+        "======= and here the other version\n",
+        "T\n",
+        ">>>>>>> theirs\n",
+    ]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 1
+    assert out == expected
+}
+
+test "clean change keeps missing trailing newline" {
+    let base: Vec<str> = ["a\n", "b"]
+    let mine: Vec<str> = ["a\n", "B"]
+    let theirs: Vec<str> = ["a\n", "b"]
+    let expected: Vec<str> = ["a\n", "B"]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out == expected
+}
+
+test "line merge with CRLF endings uses CRLF markers" {
+    let base: Vec<str> = ["a\r\n", "b\r\n", "c\r\n"]
+    let mine: Vec<str> = ["a\r\n", "M\r\n", "c\r\n"]
+    let theirs: Vec<str> = ["a\r\n", "T\r\n", "c\r\n"]
+    let expected: Vec<str> = [
+        "a\r\n",
+        "<<<<<<< yours\r\n",
+        "M\r\n",
+        "======= and here the other version\r\n",
+        "T\r\n",
+        ">>>>>>> theirs\r\n",
+        "c\r\n",
+    ]
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 1
+    assert out == expected
+}
+
+test "merge_bytes CRLF and LF endings follow theirs" {
+    let rb = std.bytes.of_str("a\r\nb\r\nc")
+    let rm = std.bytes.of_str("A\r\nb\r\nc")
+    let rt = std.bytes.of_str("a\r\nb\r\nC")
+    match merge_bytes(rb, rm, rt, ("yours", "theirs")) {
+        .Some(pair) => {
+            assert pair.1 == 0
+            let want = std.bytes.of_str("A\r\nb\r\nC")
+            assert std.bytes.eq(pair.0, want)
+        }
+        .None => {
+            assert false
+        }
+    }
+    assert_file_golden("a\nb\nc\n", "A\nb\nc\n", "a\r\nb\r\nC\r\n", ("yours", "theirs"), "A\r\nb\r\nC\r\n", 0)
+    assert_file_golden("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\nb\nC\n", ("yours", "theirs"), "A\nb\nC\n", 0)
+}
+
+test "mixed line endings are preserved without normalization" {
+    assert_file_golden("a\r\nb\nc\r\n", "a\r\nB\nc\r\n", "a\r\nb\nC\r\n", ("yours", "theirs"), "a\r\nB\nC\r\n", 0)
+}
+
+test "binary inputs return none" {
+    let ok = std.bytes.of_str("ok\n")
+    let nul = std.bytes.of_str("a\0")
+    assert merge_bytes(nul, ok, ok, ("yours", "theirs")) is .None
+    assert merge_bytes(ok, nul, ok, ("yours", "theirs")) is .None
+    assert merge_bytes(ok, ok, nul, ("yours", "theirs")) is .None
+    let lone_cr = std.bytes.of_str("a\rb")
+    assert merge_bytes(lone_cr, ok, ok, ("yours", "theirs")) is .None
+    let double_cr = std.bytes.of_str("a\r\r\nb")
+    assert merge_bytes(double_cr, ok, ok, ("yours", "theirs")) is .None
+}
+
+test "empty inputs" {
+    let empty: Vec<u8> = []
+    match merge_bytes(empty, empty, empty, ("yours", "theirs")) {
+        .Some(pair) => {
+            assert pair.1 == 0
+            assert pair.0.len() == 0
+        }
+        .None => {
+            assert false
+        }
+    }
+    assert_file_golden("", "x", "y", ("yours", "theirs"), "<<<<<<< yours\nx\n======= and here the other version\ny\n>>>>>>> theirs\n", 1)
+    assert_file_golden("", "", "x", ("yours", "theirs"), "x", 0)
+    let e_base: Vec<str> = []
+    let e_mine: Vec<str> = ["x\n"]
+    let e_theirs: Vec<str> = ["y\n"]
+    let (out, n) = merge(e_base, e_mine, e_theirs, ("yours", "theirs"))
+    assert n == 1
+    assert out.len() == 5
+}
+
+test "no trailing newline is preserved" {
+    assert_file_golden("a\nb", "A\nb", "a\nB", ("yours", "theirs"), "A\nB", 0)
+    assert_file_golden("one\ntwo\nthree", "one\nMINE\nthree", "one\nTHEIRS\nthree", ("yours", "theirs"), "one\n<<<<<<< yours\nMINE\n======= and here the other version\nTHEIRS\n>>>>>>> theirs\nthree", 1)
+}
+
+test "golden line golden vectors" {
+    let base: Vec<str> = ["a\n", "b\n", "c\n", "d\n", "e\n"]
+    let mine: Vec<str> = ["a\n", "B\n", "c\n", "d\n", "e\n"]
+    let theirs: Vec<str> = ["a\n", "b\n", "c\n", "D\n", "e\n"]
+    assert_line_golden(base, mine, theirs, ("yours", "theirs"), "a\nB\nc\nD\ne\n", 0)
+
+    let base2: Vec<str> = ["1\n", "2\n", "3\n"]
+    let mine2: Vec<str> = ["0\n", "1\n", "2\n", "3\n"]
+    let theirs2: Vec<str> = ["1\n", "2\n", "2b\n", "3\n"]
+    assert_line_golden(base2, mine2, theirs2, ("yours", "theirs"), "0\n1\n2\n2b\n3\n", 0)
+
+    let base3: Vec<str> = ["a\n", "b\n", "c\n", "d\n"]
+    let mine3: Vec<str> = ["a\n", "d\n"]
+    let theirs3: Vec<str> = ["a\n", "b\n", "c\n", "d\n"]
+    assert_line_golden(base3, mine3, theirs3, ("yours", "theirs"), "a\nd\n", 0)
+
+    let base4: Vec<str> = ["x\n", "y\n"]
+    let mine4: Vec<str> = ["x\n", "Y\n"]
+    let theirs4: Vec<str> = ["x\n", "Y\n"]
+    assert_line_golden(base4, mine4, theirs4, ("yours", "theirs"), "x\nY\n", 0)
+
+    let base5: Vec<str> = ["h\n", "r1\n", "r2\n", "r3\n"]
+    let mine5: Vec<str> = ["h\n", "R1\n", "r2\n", "r3\n"]
+    let theirs5: Vec<str> = ["h\n", "r1\n", "r2\n", "R3\n"]
+    assert_line_golden(base5, mine5, theirs5, ("yours", "theirs"), "h\nR1\nr2\nR3\n", 0)
+
+    let base6: Vec<str> = ["a\n", "b\n", "c\n"]
+    let mine6: Vec<str> = ["a\n", "M\n", "c\n"]
+    let theirs6: Vec<str> = ["a\n", "T\n", "c\n"]
+    assert_line_golden(base6, mine6, theirs6, ("yours", "theirs"), "a\n<<<<<<< yours\nM\n======= and here the other version\nT\n>>>>>>> theirs\nc\n", 1)
+    let theirs6b: Vec<str> = ["a\n", "T\n", "c\n"]
+    assert_line_golden(base6, mine6, theirs6b, ("yours", "other"), "a\n<<<<<<< yours\nM\n======= and here the other version\nT\n>>>>>>> other\nc\n", 1)
+
+    let base7: Vec<str> = ["a\n", "b\n", "c\n", "d\n", "e\n"]
+    let mine7: Vec<str> = ["a\n", "B1\n", "c\n", "D1\n", "e\n"]
+    let theirs7: Vec<str> = ["a\n", "B2\n", "c\n", "D2\n", "e\n"]
+    assert_line_golden(base7, mine7, theirs7, ("mine", "theirs"), "a\n<<<<<<< mine\nB1\n======= and here the other version\nB2\n>>>>>>> theirs\nc\n<<<<<<< mine\nD1\n======= and here the other version\nD2\n>>>>>>> theirs\ne\n", 2)
+
+    let base8: Vec<str> = ["a"]
+    let mine8: Vec<str> = ["M"]
+    let theirs8: Vec<str> = ["T"]
+    assert_line_golden(base8, mine8, theirs8, ("yours", "theirs"), "<<<<<<< yours\nM\n======= and here the other version\nT\n>>>>>>> theirs\n", 1)
+
+    let base9: Vec<str> = ["a\n", "b"]
+    let mine9: Vec<str> = ["a\n", "B"]
+    let theirs9: Vec<str> = ["a\n", "b"]
+    assert_line_golden(base9, mine9, theirs9, ("yours", "theirs"), "a\nB", 0)
+
+    let base10: Vec<str> = ["a\r\n", "b\r\n", "c\r\n"]
+    let mine10: Vec<str> = ["a\r\n", "M\r\n", "c\r\n"]
+    let theirs10: Vec<str> = ["a\r\n", "T\r\n", "c\r\n"]
+    assert_line_golden(base10, mine10, theirs10, ("yours", "theirs"), "a\r\n<<<<<<< yours\r\nM\r\n======= and here the other version\r\nT\r\n>>>>>>> theirs\r\nc\r\n", 1)
+
+    let base11: Vec<str> = ["a\r\n", "b\r\n", "c\r\n"]
+    let mine11: Vec<str> = ["a\r\n", "B\r\n", "c\r\n"]
+    let theirs11: Vec<str> = ["a\r\n", "b\r\n", "c\r\n"]
+    assert_line_golden(base11, mine11, theirs11, ("yours", "theirs"), "a\r\nB\r\nc\r\n", 0)
+
+    let base12: Vec<str> = ["\n", "a\n"]
+    let mine12: Vec<str> = ["\n", "b\n"]
+    let theirs12: Vec<str> = ["\n", "a\n"]
+    assert_line_golden(base12, mine12, theirs12, ("yours", "theirs"), "\nb\n", 0)
+}
+
+test "golden file golden vectors" {
+    assert_file_golden("a\r\nb\r\nc", "A\r\nb\r\nc", "a\r\nb\r\nC", ("yours", "theirs"), "A\r\nb\r\nC", 0)
+    assert_file_golden("a\nb\nc\n", "A\nb\nc\n", "a\r\nb\r\nC\r\n", ("yours", "theirs"), "A\r\nb\r\nC\r\n", 0)
+    assert_file_golden("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\nb\nC\n", ("yours", "theirs"), "A\nb\nC\n", 0)
+    assert_file_golden("a\r\nb\nc\r\n", "a\r\nB\nc\r\n", "a\r\nb\nC\r\n", ("yours", "theirs"), "a\r\nB\nC\r\n", 0)
+    assert_file_golden("a\r\nb\nc\r\n", "a\r\nb\nc\n", "a\nb\nC\n", ("yours", "theirs"), "a\nb\n<<<<<<< yours\nc\n======= and here the other version\nC\n>>>>>>> theirs\n", 1)
+    assert_file_golden("", "", "", ("yours", "theirs"), "", 0)
+    assert_file_golden("", "x", "y", ("yours", "theirs"), "<<<<<<< yours\nx\n======= and here the other version\ny\n>>>>>>> theirs\n", 1)
+    assert_file_golden("", "", "x", ("yours", "theirs"), "x", 0)
+    assert_file_golden("a\nb", "A\nb", "a\nB", ("yours", "theirs"), "A\nB", 0)
+    assert_file_golden("one\ntwo\nthree", "one\nMINE\nthree", "one\nTHEIRS\nthree", ("yours", "theirs"), "one\n<<<<<<< yours\nMINE\n======= and here the other version\nTHEIRS\n>>>>>>> theirs\nthree", 1)
+    assert_file_golden("x\ny\n", "x\nm\n", "x\nt\n", ("left", "right"), "x\n<<<<<<< left\nm\n======= and here the other version\nt\n>>>>>>> right\n", 1)
+    assert_file_golden("1\n2\n3\n4\n5\n", "1\n3\n5\n", "1\n2\n4\n5\n", ("yours", "theirs"), "1\n<<<<<<< yours\n3\n======= and here the other version\n2\n4\n>>>>>>> theirs\n5\n", 1)
+    assert_file_golden("\n", "\n", "\n", ("yours", "theirs"), "\n", 0)
+    assert_file_golden("\r\n", "\r\n", "\r\n", ("yours", "theirs"), "\r\n", 0)
+}
+
+test "golden binary file vectors return none" {
+    let ok = std.bytes.of_str("ok\n")
+    assert merge_bytes(std.bytes.of_str("a\0"), ok, ok, ("yours", "theirs")) is .None
+    assert merge_bytes(std.bytes.of_str("a\rb"), ok, ok, ("yours", "theirs")) is .None
+    assert merge_bytes(std.bytes.of_str("a\r\r\nb"), ok, ok, ("yours", "theirs")) is .None
+    assert merge_bytes(ok, ok, std.bytes.of_str("c\0"), ("yours", "theirs")) is .None
+}
+
+test "large unique lines use anchors and keep all edits" {
+    let base: Vec<str> = []
+    for i in 0..600 {
+        let line = "line "
+        line.push_u64(i)
+        line.push_byte('\n')
+        base.push(line)
+    }
+    let mine2: Vec<str> = []
+    let theirs2: Vec<str> = []
+    for i in 0..600 {
+        if i == 100 {
+            mine2.push("mine 100\n")
+        } else if i == 450 {
+            mine2.push("mine 450\n")
+        } else {
+            mine2.push(base[i].clone())
+        }
+        if i == 200 {
+            theirs2.push("theirs 200\n")
+        } else if i == 500 {
+            theirs2.push("theirs 500\n")
+        } else {
+            theirs2.push(base[i].clone())
+        }
+    }
+    let (out, n) = merge(base, mine2, theirs2, ("yours", "theirs"))
+    assert n == 0
+    assert out.len() == 600
+    assert out[100] == "mine 100\n"
+    assert out[200] == "theirs 200\n"
+    assert out[450] == "mine 450\n"
+    assert out[500] == "theirs 500\n"
+    assert out[0] == "line 0\n"
+    assert out[599] == "line 599\n"
+}
+
+test "large repeated lines use Myers and keep all edits" {
+    let base: Vec<str> = []
+    for i in 0..600 {
+        let line = "v"
+        line.push_u64(i % 10)
+        line.push_byte('\n')
+        base.push(line)
+    }
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    for i in 0..600 {
+        if i == 100 {
+            mine.push("mine 100\n")
+        } else if i == 400 {
+            mine.push("mine 400\n")
+        } else {
+            mine.push(base[i].clone())
+        }
+        if i == 250 {
+            theirs.push("theirs 250\n")
+        } else if i == 550 {
+            theirs.push("theirs 550\n")
+        } else {
+            theirs.push(base[i].clone())
+        }
+    }
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out.len() == 600
+    assert out[100] == "mine 100\n"
+    assert out[250] == "theirs 250\n"
+    assert out[400] == "mine 400\n"
+    assert out[550] == "theirs 550\n"
+    assert out[0] == "v0\n"
+    assert out[599] == "v9\n"
+}
+
+priv fn lines_over_limit() -> Vec<u8> {
+    let s = ""
+    for _ in 0..200_001 {
+        s.push("a\n")
+    }
+    std.bytes.of_str(s)
+}
+
+test "random differential golden golden vectors" {
+    let b: Vec<str> = ["0\n", "0\n", "2\n", "1\n", "1\n", "1\n", "0\n", "4\n", "0\n", "4\n"]
+    let m: Vec<str> = ["0\n", "0\n", "2\n", "m4\n", "m4\n", "1\n", "1\n", "1\n", "m1\n", "m1\n", "0\n", "4\n"]
+    let t: Vec<str> = ["t1\n", "t1\n", "0\n", "2\n", "t3\n", "t3\n", "1\n", "1\n", "0\n", "4\n", "0\n", "4\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "t1\nt1\n0\n2\n<<<<<<< yours\nm4\nm4\n1\n======= and here the other version\nt3\nt3\n>>>>>>> theirs\n1\n1\nm1\nm1\n0\n4\n", 1)
+    let b: Vec<str> = ["2\n", "0\n", "0\n", "3\n", "0\n", "2\n", "2\n", "4\n", "2\n", "0\n", "3\n", "4\n"]
+    let m: Vec<str> = ["2\n", "0\n", "0\n", "3\n", "0\n", "2\n", "2\n", "4\n", "2\n", "0\n", "3\n", "4\n"]
+    let t: Vec<str> = ["2\n", "t4\n", "3\n", "0\n", "2\n", "2\n", "4\n", "2\n", "0\n", "t2\n", "t2\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "2\nt4\n3\n0\n2\n2\n4\n2\n0\nt2\nt2\n", 0)
+    let b: Vec<str> = ["2\n", "0\n", "1\n"]
+    let m: Vec<str> = ["2\n", "0\n", "1\n"]
+    let t: Vec<str> = ["2\n", "t2\n", "0\n", "t3\n", "t3\n", "t2\n", "t2\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "2\nt2\n0\nt3\nt3\nt2\nt2\n", 0)
+    let b: Vec<str> = ["0\n", "4\n", "1\n", "4\n", "1\n", "1\n", "3\n", "3\n", "2\n", "4\n"]
+    let m: Vec<str> = ["0\n", "4\n", "1\n", "4\n", "1\n", "1\n", "3\n", "3\n", "2\n", "4\n"]
+    let t: Vec<str> = ["0\n", "4\n", "1\n", "4\n", "1\n", "1\n", "3\n", "3\n", "2\n", "4\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "0\n4\n1\n4\n1\n1\n3\n3\n2\n4\n", 0)
+    let b: Vec<str> = ["2\n", "3\n", "2\n", "0\n", "1\n", "4\n", "2\n", "1\n", "3\n", "3\n", "3\n", "1\n"]
+    let m: Vec<str> = ["2\n", "3\n", "m1\n", "m1\n", "1\n", "4\n", "2\n", "1\n", "m2\n", "m2\n", "3\n", "1\n"]
+    let t: Vec<str> = ["2\n", "3\n", "t4\n", "2\n", "0\n", "1\n", "4\n", "2\n", "1\n", "3\n", "t3\n", "3\n", "3\n", "1\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "2\n3\n<<<<<<< yours\nm1\nm1\n======= and here the other version\nt4\n2\n0\n>>>>>>> theirs\n1\n4\n2\n1\n<<<<<<< yours\nm2\nm2\n======= and here the other version\n3\nt3\n3\n>>>>>>> theirs\n3\n1\n", 2)
+    let b: Vec<str> = ["1\n", "3\n", "4\n", "0\n", "3\n", "3\n", "4\n", "3\n", "4\n", "2\n"]
+    let m: Vec<str> = ["1\n", "3\n", "4\n", "0\n", "3\n", "3\n", "4\n", "3\n", "4\n", "2\n"]
+    let t: Vec<str> = ["1\n", "3\n", "4\n", "0\n", "3\n", "3\n", "4\n", "3\n", "4\n", "2\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "1\n3\n4\n0\n3\n3\n4\n3\n4\n2\n", 0)
+    let b: Vec<str> = ["4\n", "2\n", "2\n", "0\n", "2\n", "3\n", "1\n", "3\n", "0\n", "2\n"]
+    let m: Vec<str> = ["4\n", "2\n", "2\n", "0\n", "2\n", "3\n", "1\n", "3\n", "m0\n", "m0\n", "2\n"]
+    let t: Vec<str> = ["4\n", "2\n", "2\n", "3\n", "1\n", "3\n", "0\n", "2\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "4\n2\n2\n3\n1\n3\nm0\nm0\n2\n", 0)
+    let b: Vec<str> = ["4\n", "0\n", "4\n", "2\n", "3\n", "0\n", "0\n", "2\n", "2\n", "1\n", "0\n", "1\n"]
+    let m: Vec<str> = ["4\n", "0\n", "4\n", "2\n", "3\n", "0\n", "0\n", "2\n", "2\n", "1\n", "0\n", "1\n"]
+    let t: Vec<str> = ["4\n", "0\n", "4\n", "2\n", "3\n", "0\n", "0\n", "2\n", "2\n", "1\n", "0\n", "1\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "4\n0\n4\n2\n3\n0\n0\n2\n2\n1\n0\n1\n", 0)
+    let b: Vec<str> = ["3\n", "0\n", "4\n", "1\n", "1\n", "3\n", "4\n", "1\n", "2\n", "4\n", "4\n"]
+    let m: Vec<str> = ["3\n", "0\n", "4\n", "m5\n", "m4\n", "3\n", "4\n", "1\n", "2\n", "4\n", "m5\n"]
+    let t: Vec<str> = ["3\n", "0\n", "4\n", "1\n", "1\n", "t0\n", "t0\n", "1\n", "2\n", "4\n", "4\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "3\n0\n4\nm5\nm4\nt0\nt0\n1\n2\n4\nm5\n", 0)
+    let b: Vec<str> = ["0\n"]
+    let m: Vec<str> = ["m0\n", "0\n"]
+    let t: Vec<str> = ["0\n", "t5\n"]
+    assert_line_golden(b, m, t, ("yours", "theirs"), "m0\n0\nt5\n", 0)
+}
+
+test "random differential file golden golden vectors" {
+    assert_file_golden("1\r\n0\r\n2\r\n3\r\n", "1\r\nm4\r\nm4\r\n0\r\n2\r\n3\r\n", "2\r\n3\r\n", ("yours", "theirs"), "<<<<<<< yours\r\n1\r\nm4\r\nm4\r\n0\r\n======= and here the other version\r\n>>>>>>> theirs\r\n2\r\n3\r\n", 1)
+    assert_file_golden("1\n1\n1\n0\n0\n1\n4\n3\n", "1\n1\n1\n0\n0\n1\n4\n3\n", "1\n1\n1\n0\n0\n1\n4\n3\n", ("yours", "theirs"), "1\n1\n1\n0\n0\n1\n4\n3\n", 0)
+    assert_file_golden("0\r\n4\r\n3\r\n", "0\r\n4\r\n3\r\n", "0\r\n4\r\n3\r\n", ("yours", "theirs"), "0\r\n4\r\n3\r\n", 0)
+    assert_file_golden("2\r\n4\r\n0\r\n3\r\n", "2\r\nm4\r\nm4\r\n4\r\n0\r\n3\r\n", "t0\r\nt0\r\n2\r\n4\r\n0\r\nt3\nt3\nt5\r\nt5\r\n", ("yours", "theirs"), "t0\r\nt0\r\n2\r\nm4\r\nm4\r\n4\r\n0\r\nt3\nt3\nt5\r\nt5\r\n", 0)
+    assert_file_golden("0\r\n", "m0", "0\r\n", ("yours", "theirs"), "m0", 0)
+    assert_file_golden("4\r\n3\r\n", "4\r\nm2\r\n", "4\r\n3\r\n", ("yours", "theirs"), "4\r\nm2\r\n", 0)
+    assert_file_golden("0\r\n3\r\n", "m5\r\n3\r\n", "3\r\nt5", ("yours", "theirs"), "<<<<<<< yours\r\nm5\r\n======= and here the other version\r\n>>>>>>> theirs\r\n3\r\nt5", 1)
+    assert_file_golden("2\n3\n4\n2\n0\n2\n0\n1\n1\n2\n", "2\n3\n4\n2\n0\n2\n0\n1\n1\n2\n", "2\n3\n4\n2\n0\n2\n0\n1\n1\nt4\nt4\n", ("yours", "theirs"), "2\n3\n4\n2\n0\n2\n0\n1\n1\nt4\nt4\n", 0)
+    assert_file_golden("", "", "t0\n", ("yours", "theirs"), "t0\n", 0)
+    assert_file_golden("1\n4\n", "1\n4\n", "1\n4\n", ("yours", "theirs"), "1\n4\n", 0)
+}
+
+test "large deep Myers edits match golden" {
+    let base: Vec<str> = []
+    for i in 0..600 {
+        let line = "v"
+        line.push_u64(i % 7)
+        line.push_byte('\n')
+        base.push(line)
+    }
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    for i in 0..600 {
+        if i == 50 || i == 350 {
+            let line = "M"
+            line.push_u64(i)
+            line.push_byte('\n')
+            mine.push(line)
+        } else if i != 200 {
+            mine.push(base[i].clone())
+        }
+        if i == 100 || i == 500 {
+            let line = "T"
+            line.push_u64(i)
+            line.push_byte('\n')
+            theirs.push(line)
+        } else if i != 250 {
+            theirs.push(base[i].clone())
+        }
+    }
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    let got = std.text.join(out, "")
+    assert got == "v0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nM50\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nT100\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nM350\nv1\nv2\nT500\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\nv5\nv6\nv0\nv1\nv2\nv3\nv4\n"
+}
+
+test "large disjoint texts fall back to one conflict" {
+    let base: Vec<str> = []
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    for i in 0..800 {
+        let a = "a "
+        a.push_u64(i)
+        a.push_byte('\n')
+        base.push(a)
+        let b = "b "
+        b.push_u64(i)
+        b.push_byte('\n')
+        mine.push(b)
+        let c = "c "
+        c.push_u64(i)
+        c.push_byte('\n')
+        theirs.push(c)
+    }
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 1
+    assert out.len() == 1603
+    assert out[0] == "<<<<<<< yours\n"
+    assert out[1] == "b 0\n"
+    assert out[1601] == "c 799\n"
+    assert out[1602] == ">>>>>>> theirs\n"
+}
+
+test "large near-limit Myers merge keeps shared middle line" {
+    let base: Vec<str> = []
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    for i in 0..750 {
+        if i == 375 {
+            base.push("common\n")
+            mine.push("common\n")
+            theirs.push("common\n")
+        } else {
+            let a = "a "
+            a.push_u64(i)
+            a.push_byte('\n')
+            base.push(a)
+            let b = "b "
+            b.push_u64(i)
+            b.push_byte('\n')
+            mine.push(b)
+            let c = "c "
+            c.push_u64(i)
+            c.push_byte('\n')
+            theirs.push(c)
+        }
+    }
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 2
+    assert out.len() == 1505
+    assert out[0] == "<<<<<<< yours\n"
+    assert out[1] == "b 0\n"
+    assert out[752] == ">>>>>>> theirs\n"
+    assert out[753] == "common\n"
+    assert out[754] == "<<<<<<< yours\n"
+    assert out[1504] == ">>>>>>> theirs\n"
+}
+
+test "long sparse edits of repeated lines" {
+    let base: Vec<str> = []
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    for i in 0..20000 {
+        let line = ""
+        line.push_u64((i * 37) % 41)
+        line.push_byte('\n')
+        base.push(line)
+    }
+    for i in 0..20000 {
+        if i >= 100 && (i - 100) % 500 == 0 {
+            let m = "mine "
+            m.push_u64(i)
+            m.push_byte('\n')
+            mine.push(m)
+        } else {
+            mine.push(base[i].clone())
+        }
+        if i >= 350 && (i - 350) % 500 == 0 {
+            let t = "theirs "
+            t.push_u64(i)
+            t.push_byte('\n')
+            theirs.push(t)
+        } else {
+            theirs.push(base[i].clone())
+        }
+    }
+    let (out, n) = merge(base, mine, theirs, ("yours", "theirs"))
+    assert n == 0
+    assert out.len() == 20000
+    let changes: u64 = 0
+    for line in out {
+        if std.text.starts_with(line, "mine ") || std.text.starts_with(line, "theirs ") {
+            changes += 1
+        }
+    }
+    assert changes == 80
+}
+
+test "over MAX_LINES returns none" {
+    let big = lines_over_limit()
+    let small = std.bytes.of_str("a\n")
+    assert merge_bytes(big, small, small, ("yours", "theirs")) is .None
+}
+
+test "closest_line picks what difflib get_close_matches picks" {
+    assert closest_line("NAMES = [a, b, c]", ["zzzz", "NAMES = [a, b]", "NAMES = [a]"]) == .Some(1)
+    assert closest_line("abcd", ["wxyz", "bcde"]) == .Some(1)
+    assert closest_line("return total + 1", ["return total", "total = 0", "print(x)"]) == .Some(0)
+    assert closest_line("qwertyuiop", ["asdfghjkl", "zzz"]) == .None
+    let long = "x = 0"
+    for i in 1..80 {
+        long.push(", ${i}")
+    }
+    let filler = ""
+    for _ in 0..250 {
+        filler.push_byte('y')
+    }
+    let longer = "${long}, 80"
+    assert closest_line(longer, [filler, long.clone(), long[0..150].clone()]) == .Some(1)
+}

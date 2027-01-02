@@ -1,0 +1,818 @@
+namespace bones_first.tasks
+
+priv fn join_path_t(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = join_path_t(root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), p) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.write_text(p, text)?
+}
+
+priv fn read_text_at(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(join_path_t(root, rel))?
+}
+
+priv fn exists_at(root: str, rel: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(join_path_t(root, rel))?
+}
+
+priv fn exit_cmd_s(code: i64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "exit /b ${code}"
+    } else {
+        "exit ${code}"
+    }
+}
+
+priv fn card_json(tid: str, writes: [str], shares: [str], check: str, own_lead: bool) -> std.json.Value {
+    let goal = "part ${tid} exists and returns its value"
+    let gives = "${tid} exists"
+    let pairs: Vec<(str, std.json.Value)> = [
+        ("id", jstr(tid.clone())),
+        ("goal", jstr(goal)),
+        ("needs", jlist_str([])),
+        ("reads", jlist_str([])),
+        ("writes", jlist_str(writes)),
+        ("gives", jstr(gives)),
+        ("assumes", jlist_str(["plain text"])),
+        ("uses", jlist_str([])),
+        ("shares", jlist_str(shares)),
+        ("replaces", jlist_str([])),
+        ("check", jstr(check.clone())),
+    ]
+    if own_lead {
+        pairs.push(("own_lead", j_bool(true)))
+    }
+    jobj_pairs(pairs)
+}
+
+priv fn criterion_json(id: str, text: str, check: str) -> std.json.Value {
+    jobj_pairs([
+        ("id", jstr(id.clone())),
+        ("text", jstr(text.clone())),
+        ("check", jstr(check.clone())),
+    ])
+}
+
+priv fn jlist_values(items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn make_contract(cards: Vec<std.json.Value>) -> std.json.Value {
+    let l1 = jobj_pairs([
+        ("id", jstr("L1".clone())),
+        ("scale", std.json.Value.from_u64(1)),
+        ("name", jstr("Frame".clone())),
+        ("touch", jlist_str(["app.py"])),
+        ("criteria", jlist_values([criterion_json("L1.1", "app has total", "echo ok")])),
+    ])
+    let l2 = jobj_pairs([
+        ("id", jstr("L2".clone())),
+        ("scale", std.json.Value.from_u64(3)),
+        ("name", jstr("Parts".clone())),
+        ("tasks", jlist_values(cards)),
+        ("criteria", jlist_values([criterion_json("L2.1", "layer checks pass", "echo ok")])),
+    ])
+    jobj_pairs([
+        ("goal", jstr("all parts exist and work together")),
+        ("kind", jstr("code".clone())),
+        ("size", jstr("standard".clone())),
+        ("rules", jlist_str([])),
+        ("in_scope", jlist_str(["app.py", "parts/**", "docs/**"])),
+        ("out_of_scope", jlist_str([])),
+        ("ignore", jlist_str([])),
+        ("prepared", jlist_str([])),
+        ("questions", jlist_str([])),
+        ("max_parallel", std.json.Value.from_u64(32)),
+        ("layers", jlist_values([l1, l2])),
+    ])
+}
+
+priv fn setup_project(root: str, cards: Vec<std.json.Value>, core_text: Option<str>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+    put_text(root, "app.py", "def total(xs):\n    return sum(xs)\n")?
+    put_text(root, "parts/__init__.py", "")?
+    match core_text {
+        .Some(txt) => put_text(root, "parts/core.py", txt.clone())?,
+        .None => {}
+    }
+    lock_project(root, make_contract(cards.clone()), cards)?
+}
+
+priv fn lock_project(root: str, contract: std.json.Value, cards: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    let base = manifest_map(root, [])
+    let base_json = json_pairs_map(manifest_vec(base.clone()))
+    bones_first.io.write_json(bones_first.io.P(root, ["baseline.json"]), base_json.clone())?
+    let init_data = jobj_pairs([
+        ("worker", jstr("w".clone())),
+        ("baseline", jstr(bones_first.io.digest(base_json))),
+        ("request", jstr("make it work".clone())),
+    ])
+    bones_first.io.record(root, "init", init_data)?
+    bones_first.io.write_json(bones_first.io.P(root, ["contract.locked.json"]), contract.clone())?
+    let layers = bones_first.contract.list_items(fget(contract.clone(), "layers")) ?? []
+    let defs = jobj_pairs([("L2", jstr(bones_first.io.digest(layers[1].clone())))])
+    let tasks_obj = std.json.object()
+    let where_obj = std.json.object()
+    for c in cards {
+        let id = fstr_or(c.clone(), "id", "")
+        tasks_obj.push(id.clone(), jstr(card_digest(c.clone())))
+        where_obj.push(id, jstr("L2".clone()))
+    }
+    let lock_data = jobj_pairs([
+        ("contract", jstr(bones_first.io.digest(contract.clone()))),
+        ("order", jlist_str(["L2"])),
+        ("defs", defs),
+        ("prepared", std.json.object().finish()),
+        ("tasks", tasks_obj.finish()),
+        ("where", where_obj.finish()),
+    ])
+    bones_first.io.record(root, "lock", lock_data)?
+}
+
+priv fn json_events(root: str, typ: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { bones_first.io.Error } {
+    let out: Vec<std.json.Value> = []
+    for e in bones_first.io.load_log(root)? {
+        if fstr_or(e.clone(), "type", "") == typ {
+            out.push(fget(e.clone(), "data"))
+        }
+    }
+    out
+}
+
+priv fn log_types(root: str) -> Vec<str> needs { std.sys.Fs } fails { bones_first.io.Error } {
+    let out: Vec<str> = []
+    for e in bones_first.io.load_log(root)? {
+        out.push(fstr_or(e.clone(), "type", ""))
+    }
+    out
+}
+
+test "copy_project keep_base origin and drop_copy golden" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-copy")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root, "app.py", "print('hi')\n")?
+        put_text(root, "parts/a.py", "A = 1\n")?
+        put_text(root, "docs/readme.md", "readme\r\n")?
+        put_text(root, ".bones/contract.json", "{}")?
+        put_text(root, ".git/config", "git\n")?
+        put_text(root, "node_modules/pkg/index.js", "module.exports = 1\n")?
+        put_text(root, "skip.pyc", "x")?
+        put_text(root, ".DS_Store", "x")?
+        put_text(root, ".hidden.txt", "h")?
+        put_text(root, "sub/deep/x.txt", "deep\n")?
+        let dst = W(root, ["T1"])
+        copy_project(root.clone(), dst.clone())?
+        let man = bones_first.io.manifest(dst.clone(), [])
+        let want_man: Vec<(str, str)> = [
+            (".hidden.txt", "aaa9402664f1a41f"),
+            ("app.py", "caf026f25d714020"),
+            ("docs/readme.md", "00d75b5176b48ccc"),
+            ("parts/a.py", "06edbcf4336165a2"),
+            ("sub/deep/x.txt", "64896f89fd111900"),
+        ]
+        assert man == want_man
+        assert !exists_at(dst.clone(), ".bones")?
+        assert !exists_at(dst.clone(), ".git")?
+        assert exists_at(dst.clone(), "node_modules/pkg/index.js")?
+        assert read_text_at(dst.clone(), "node_modules/pkg/index.js")? == "module.exports = 1\n"
+        keep_base(root.clone(), "T1".clone(), ["app.py", "parts/a.py"], dst.clone())
+        assert read_text_at(W(root, ["T1.base"]), "app.py")? == "print('hi')\n"
+        assert read_text_at(W(root, ["T1.base"]), "parts/a.py")? == "A = 1\n"
+        let h = bones_first.io.file_hash(join_path_t(root.clone(), "app.py"))?
+        assert h == "caf026f25d714020"
+        assert origin(root.clone(), "T1".clone(), "app.py".clone(), h.clone()) == .Some(W(root, ["T1.base", "app.py"]))
+        remove_tree(W(root, ["T1.base", "app.py"]))?
+        assert origin(root.clone(), "T1".clone(), "app.py".clone(), h.clone()) == .Some(join_path_t(root.clone(), "app.py"))
+        put_text(root, "app.py", "changed\n")?
+        put_text(root, ".bones/versions/${h}", "print('hi')\n")?
+        assert origin(root.clone(), "T1".clone(), "app.py".clone(), h.clone()) == .Some(bones_first.io.P(root, ["versions", h.clone()]))
+        assert origin(root.clone(), "T1".clone(), "app.py".clone(), "0000000000000000") is .None
+        let snap = W(root, ["T1.0123456789abcdef.json"])
+        put_text(root, ".bones/work/T1.0123456789abcdef.json", "{}")?
+        put_text(root, ".bones/work/T1.theirs/old.txt", "x")?
+        drop_copy(root.clone(), "T1".clone())?
+        assert !exists_at(W(root, []), "T1")?
+        assert !exists_at(W(root, []), "T1.base")?
+        assert !exists_at(W(root, []), "T1.0123456789abcdef.json")?
+        assert !exists_at(W(root, []), "T1.theirs")?
+        assert exists_at(root.clone(), "node_modules/pkg/index.js")?
+    }
+}
+
+test "link_dir links a folder on every host" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-link")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root.clone(), "real/a.txt", "linked\n")?
+        let src = join_path_t(root.clone(), "real")
+        let dst = join_path_t(root.clone(), "link")
+        link_dir(src, dst.clone())?
+        assert read_text_at(root.clone(), "link/a.txt")? == "linked\n"
+        assert std.sys.Fs.exists(dst)?
+    }
+}
+
+test "textmerge integration merge_file clean conflict and limits" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-merge")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root, ".bones/work/T1.base/m.txt", "a\nb\nc\n")?
+        put_text(root, "m.txt", "A\nb\nc\n")?
+        put_text(root, ".bones/work/T1/m.txt", "a\nb\nC\n")?
+        let h = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T1.base/m.txt"))?
+        let got = merge_file(root.clone(), "T1".clone(), "m.txt".clone(), .Some(h))
+        match got {
+            .Some(g) => {
+                assert g.1 == 0
+                assert g.0 == W(root, ["T1.merged", "m.txt"])
+                assert read_text_at(root.clone(), ".bones/work/T1.merged/m.txt")? == "A\nb\nC\n"
+            }
+            .None => assert false,
+        }
+        put_text(root, ".bones/work/T1.base/c.txt", "a\nb\nc\n")?
+        put_text(root, ".bones/work/T1/c.txt", "a\nB_mine\nc\n")?
+        put_text(root, "c.txt", "a\nB_theirs\nc\n")?
+        let hc = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T1.base/c.txt"))?
+        let gotc = merge_file(root.clone(), "T1".clone(), "c.txt".clone(), .Some(hc))
+        match gotc {
+            .Some(g) => {
+                assert g.1 == 1
+                let want = "a\n<<<<<<< yours (T1)\nB_mine\n======= and here the other version\nB_theirs\n>>>>>>> in the project now\nc\n"
+                assert read_text_at(root.clone(), ".bones/work/T1.merged/c.txt")? == want
+            }
+            .None => assert false,
+        }
+        put_text(root, ".bones/work/T1/new.txt", "x\n")?
+        put_text(root, "new.txt", "y\n")?
+        let gotn = merge_file(root.clone(), "T1".clone(), "new.txt".clone(), .None)
+        match gotn {
+            .Some(g) => {
+                assert g.1 == 1
+                let want = "<<<<<<< yours (T1)\nx\n======= and here the other version\ny\n>>>>>>> in the project now\n"
+                assert read_text_at(root.clone(), ".bones/work/T1.merged/new.txt")? == want
+            }
+            .None => assert false,
+        }
+        assert merge_file(root.clone(), "T1".clone(), "missing.txt".clone(), .None) is .None
+        put_text(root, ".bones/work/T1.base/bin.dat", "a\0base")?
+        put_text(root, ".bones/work/T1/bin.dat", "a\0mine")?
+        put_text(root, "bin.dat", "a\0theirs")?
+        let hb = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T1.base/bin.dat"))?
+        assert merge_file(root.clone(), "T1".clone(), "bin.dat".clone(), .Some(hb)) is .None
+        assert markers("T1".clone(), W(root, ["T1", "mk.txt"])) == false
+        put_text(root, ".bones/work/T1/mk.txt", "ok\n<<<<<<< yours (T2)\nx\n======= and here the other version\ny\n>>>>>>> in the project now\n")?
+        assert markers("T2".clone(), W(root, ["T1", "mk.txt"])) == true
+        put_text(root, ".bones/work/T1/mk2.txt", "ok\n>>>>>>> in the project now\n")?
+        assert markers("T2".clone(), W(root, ["T1", "mk2.txt"])) == true
+        assert markers("T2".clone(), W(root, ["T1", "none.txt"])) == false
+        put_text(root, ".bones/work/T2.base/t.txt", "base1\nkeep\nold\n")?
+        put_text(root, "t.txt", "base1\nkeep\nold\nfrom_them\ngone_later\n")?
+        put_text(root, ".bones/work/T2/t.txt", "base1\nkeep\nold\nmine_new\n")?
+        put_text(root, ".bones/work/T2.merged/t.txt", "base1\nkeep\nold\nfrom_them\nmine_new\n")?
+        let ht = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T2.base/t.txt"))?
+        let oldp = origin(root.clone(), "T2".clone(), "t.txt".clone(), ht)
+        let tl = their_lines(root.clone(), "T2".clone(), "t.txt".clone(), oldp, W(root, ["T2.merged", "t.txt"]))
+        assert f_str_list(tl.clone(), "came") == ["from_them"]
+        assert f_str_list(tl.clone(), "gone").len() == 0
+    }
+}
+
+test "put_back journal values and stdout golden" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-putback")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root, "parts/t1.py", "ORIGINAL = 1\n")?
+        put_text(root, ".bones/work/T9.undo/parts/t1.py", "ORIGINAL = 1\n")?
+        let old = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T9.undo/parts/t1.py"))?
+        put_text(root, "parts/t1.py", "written by a check\n")?
+        let j = jobj_pairs([
+            ("task", jstr("T9".clone())),
+            ("new_dirs", jlist_str([])),
+            ("was", jobj_pairs([("parts/t1.py", jstr(old.clone()))])),
+            ("new", jobj_pairs([("parts/t1.py", jstr("0123".clone()))])),
+        ])
+        let kept = put_back(root.clone(), j.clone(), false)?
+        assert kept == ["parts/t1.py"]
+        assert read_text_at(root.clone(), "parts/t1.py")? == "written by a check\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        let kept2 = put_back(root.clone(), j.clone(), true)?
+        assert kept2.len() == 0
+        let ev = bones_first.io.P(root, ["evidence", "T9-written-meanwhile", "parts/t1.py"])
+        let want_out = "parts/t1.py was changed in the project during the merge, by a check or by hand. It is as before the merge again; what was written is in ${ev}\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == want_out
+        assert read_text_at(root.clone(), "parts/t1.py")? == "ORIGINAL = 1\n"
+        assert read_text_at(root.clone(), ".bones/evidence/T9-written-meanwhile/parts/t1.py")? == "written by a check\n"
+        put_text(root, "newfile.txt", "new\n")?
+        put_text(root, "newdir/marker.txt", "m\n")?
+        let nh = bones_first.io.file_hash(join_path_t(root.clone(), "newfile.txt"))?
+        let mh = bones_first.io.file_hash(join_path_t(root.clone(), "newdir/marker.txt"))?
+        let oldh = bones_first.io.file_hash(join_path_t(root.clone(), "parts/t1.py"))?
+        let j2 = jobj_pairs([
+            ("task", jstr("T9".clone())),
+            ("new_dirs", jlist_str(["newdir"])),
+            ("was", jobj_pairs([("newfile.txt", .Null), ("newdir/marker.txt", .Null), ("parts/t1.py", jstr(oldh.clone()))])),
+            ("new", jobj_pairs([("newfile.txt", jstr(nh.clone())), ("newdir/marker.txt", jstr(mh.clone())), ("parts/t1.py", jstr("0123".clone()))])),
+        ])
+        let k2 = put_back(root.clone(), j2, false)?
+        assert k2.len() == 0
+        assert !exists_at(root.clone(), "newfile.txt")?
+        assert !exists_at(root.clone(), "newdir")?
+        assert read_text_at(root.clone(), "parts/t1.py")? == "ORIGINAL = 1\n"
+        bones_first.io.write_json(journal(root.clone()), j.clone())?
+        close_journal(root.clone(), j.clone())
+        assert !exists_at(root.clone(), ".bones/merge.json")?
+        assert !exists_at(root.clone(), ".bones/work/T9.undo")?
+    }
+}
+
+test "begin_merging recovers interrupted journal" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-journal")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root, ".bones/placeholder", "x")?
+        put_text(root, "parts/t1.py", "ORIGINAL = 1\n")?
+        put_text(root, ".bones/work/T1.undo/parts/t1.py", "ORIGINAL = 1\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "TASK\n")?
+        let old = bones_first.io.file_hash(join_path_t(root.clone(), ".bones/work/T1.undo/parts/t1.py"))?
+        put_text(root, "parts/t1.py", "T1 changed it\n")?
+        let nh = bones_first.io.file_hash(join_path_t(root.clone(), "parts/t1.py"))?
+        let j = jobj_pairs([
+            ("task", jstr("T1".clone())),
+            ("n", std.json.Value.from_u64(99)),
+            ("new_dirs", jlist_str([])),
+            ("was", jobj_pairs([("parts/t1.py", jstr(old.clone()))])),
+            ("new", jobj_pairs([("parts/t1.py", jstr(nh.clone()))])),
+        ])
+        bones_first.io.write_json(journal(root.clone()), j.clone())?
+        std.sys.Stdio.Capture.clear_stdout()
+        let lock = begin_merging(root.clone())?
+        bones_first.io.unlock(move lock)
+        assert read_text_at(root.clone(), "parts/t1.py")? == "ORIGINAL = 1\n"
+        assert !exists_at(root.clone(), ".bones/merge.json")?
+        let want = "The merge of T1 had been interrupted; it was undone. Its copy is complete, hand it in again.\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == want
+        assert read_text_at(root.clone(), ".bones/work/T1/parts/t1.py")? == "TASK\n"
+    }
+}
+
+test "start task finish task sync task golden scenario" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-flow")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1.clone(), c2.clone()], .None)?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        let ts = json_events(root.clone(), "task_start".clone())?
+        assert ts.len() == 2
+        assert fstr_or(ts[0].clone(), "task", "") == "T1"
+        assert fstr_or(ts[0].clone(), "layer", "") == "L2"
+        assert fstr_or(ts[0].clone(), "base", "") == "c7319b09c4240d43"
+        put_text(root, ".bones/work/T1/parts/t1.py", "def value():\n    return 1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO = 2\n")?
+        let lines = finish_task(root.clone(), "T1".clone(), "")?
+        let want_lines: Vec<str> = ["T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little."]
+        assert lines == want_lines
+        assert read_text_at(root.clone(), "parts/t1.py")? == "def value():\n    return 1\n"
+        assert std.sys.Fs.list(W(root, ["T1"]))?.len() == 0
+        assert !exists_at(root.clone(), ".bones/merge.json")?
+        assert !exists_at(root.clone(), ".bones/work/T1.undo")?
+        assert log_types(root.clone())? == ["init", "lock", "task_start", "task_start", "task_done"]
+        let tds = json_events(root.clone(), "task_done".clone())?
+        assert tds.len() == 1
+        let td = tds[0].clone()
+        assert fstr_or(td.clone(), "task", "") == "T1"
+        assert fstr_or(td.clone(), "layer", "") == "L2"
+        assert f_str_list(td.clone(), "files") == ["parts/t1.py"]
+        assert ftruthy(td.clone(), "weak")
+        assert f_str_list(td.clone(), "open").len() == 0
+        assert f_str_list(td.clone(), "shared").len() == 0
+        assert std.json.Value.is_null(fget(td.clone(), "kept"))
+        assert f_str_list(td.clone(), "replaces").len() == 0
+        assert fstr_or(td.clone(), "card", "") == if std.sys.host_is_windows() { "1b620be40a76fe68" } else { "39734aa1b7414761" }
+        assert std.json.Value.is_null(fget(td.clone(), "alone"))
+        let h0 = fget(td.clone(), "hashes")
+        assert fstr_or(h0, "parts/t1.py", "") == "5d080563b5728727"
+        let (s, unused_c) = load_tasks(root.clone())?
+        match s.tasks.lookup_str("T1".clone()) {
+            .Some(tv) => {
+                assert tv.state == "done"
+                assert tv.files == ["parts/t1.py"]
+            }
+            .None => assert false,
+        }
+        let (slines, joined) = sync_task(root.clone(), "T2".clone())?
+        assert slines == ["  new version of parts/t1.py"]
+        assert joined.len() == 0
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/t1.py")? == "def value():\n    return 1\n"
+        assert log_types(root.clone())? == ["init", "lock", "task_start", "task_start", "task_done", "task_sync"]
+        let sys = json_events(root.clone(), "task_sync".clone())?
+        assert sys.len() == 1
+        assert fstr_or(sys[0].clone(), "task", "") == "T2"
+        assert fstr_or(sys[0].clone(), "base", "") == "e6a8ae7a3e8d2651"
+        assert fstr_or(sys[0].clone(), "conflicts", "") == ""
+        assert f_str_list(sys[0].clone(), "brought").len() == 0
+    }
+}
+
+test "sync and finish conflict golden scenario" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-conflict")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1.clone(), c2.clone()], .Some("a\nb\nc\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "a\nB_one\nc\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "a\nB_two\nc\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        let l1 = finish_task(root.clone(), "T1".clone(), "")?
+        let want1: Vec<str> = ["T1 is done and merged: 2 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little."]
+        assert l1 == want1
+        assert read_text_at(root.clone(), "parts/core.py")? == "a\nB_one\nc\n"
+        let (sl, joined) = sync_task(root.clone(), "T2".clone())?
+        assert joined == ["parts/core.py"]
+        assert sl.len() == 2
+        let mine_path = W(root, ["T2.mine", "parts/core.py"])
+        assert sl[0] == "  joined parts/core.py, but 1 place(s) were changed by both: they stand between <<<<<<< and >>>>>>> in your copy. Settle them (your version alone: ${mine_path})"
+        assert sl[1] == "  new version of parts/t1.py"
+        let want_conflict = "a\n<<<<<<< yours (T2)\nB_two\n======= and here the other version\nB_one\n>>>>>>> in the project now\nc\n"
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == want_conflict
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/t1.py")? == "ONE=1\n"
+        let sys = json_events(root.clone(), "task_sync".clone())?
+        assert sys.len() == 1
+        assert fstr_or(sys[0].clone(), "task", "") == "T2"
+        assert fstr_or(sys[0].clone(), "base", "") == "3f07b1dd36b3e020"
+        let br = fget(sys[0].clone(), "brought")
+        let core_br = fget(br.clone(), "parts/core.py")
+        assert f_str_list(core_br.clone(), "came").len() == 0
+        assert f_str_list(core_br.clone(), "gone").len() == 0
+        let err = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => { assert false; bones_first.state.StateError { problems: [], next: "", user: false } },
+            .Err(e) => e,
+        }
+        assert err.problems == ["parts/core.py still has the markers of the merge"]
+        assert err.next == "settle these places, then hand in again"
+        let joined_text = read_text_at(root.clone(), ".bones/work/T2/parts/core.py")?
+        let marker_start = std.text.find(joined_text.clone(), "<<<<<<<")?
+        let marker_end = std.text.find(joined_text.clone(), ">>>>>>>")?
+        let tail_start = std.text.find_from(joined_text.clone(), "\n", marker_end)? + 1
+        let settled = ""
+        settled.push(joined_text[0..marker_start].clone())
+        settled.push("B_both\n")
+        settled.push(joined_text[tail_start..].clone())
+        put_text(root, ".bones/work/T2/parts/core.py", settled)?
+        let l2 = finish_task(root.clone(), "T2".clone(), "")?
+        let want2: Vec<str> = ["T2 is done and merged: 2 file(s). Warning for the lead: the check of T2 passed before this work too, so it proves little."]
+        assert l2 == want2
+        assert read_text_at(root.clone(), "parts/core.py")? == "a\nB_both\nc\n"
+        let tds = json_events(root.clone(), "task_done".clone())?
+        assert tds.len() == 2
+        assert f_str_list(tds[0].clone(), "shared") == ["parts/core.py"]
+        assert f_str_list(tds[1].clone(), "files") == ["parts/core.py", "parts/t2.py"]
+        let hc0 = fget(tds[0].clone(), "hashes")
+        assert fstr_or(hc0, "parts/core.py", "") == "59e4025cc5a9d00e"
+        let hc1 = fget(tds[1].clone(), "hashes")
+        assert fstr_or(hc1, "parts/core.py", "") == "f7c771f935349c30"
+    }
+}
+
+test "clean line by line join and failed check undo" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-join")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let big = ""
+        for i in 0..40 {
+            big.push("def f")
+            big.push_u64(i)
+            big.push("():\n    return ")
+            big.push_u64(i)
+            big.push("\n\n\n")
+        }
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .Some(big.clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", std.text.replace(big.clone(), "return 3\n", "return 33\n"))?
+        put_text(root, ".bones/work/T2/parts/core.py", std.text.replace(big.clone(), "return 30\n", "return 300\n"))?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        let l1 = finish_task(root.clone(), "T1".clone(), "")?
+        let want1: Vec<str> = ["T1 is done and merged: 2 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little."]
+        assert l1 == want1
+        let l2 = finish_task(root.clone(), "T2".clone(), "")?
+        let want2: Vec<str> = ["T2 is done and merged: 2 file(s). Joined line by line with the work of others: parts/core.py. Warning for the lead: the check of T2 passed before this work too, so it proves little."]
+        assert l2 == want2
+        let core = read_text_at(root.clone(), "parts/core.py")?
+        assert std.text.contains(core.clone(), "return 33\n")
+        assert std.text.contains(core.clone(), "return 300\n")
+        let tds = json_events(root.clone(), "task_done".clone())?
+        assert tds.len() == 2
+        let hj0 = fget(tds[0].clone(), "hashes")
+        assert fstr_or(hj0, "parts/core.py", "") == "73094156fb82ab74"
+        let hj1 = fget(tds[1].clone(), "hashes")
+        assert fstr_or(hj1, "parts/core.py", "") == "a651ee41121206b6"
+    }
+}
+
+test "failed check records task_fail and keeps running copy" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(1), false)
+        setup_project(root.clone(), [c1, c2], .None)?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        let l1 = finish_task(root.clone(), "T1".clone(), "")?
+        assert l1.len() == 1
+        let err = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => { assert false; bones_first.state.StateError { problems: [], next: "", user: false } },
+            .Err(e) => e,
+        }
+        assert err.problems == ["the check of T2 fails in its own copy: exit code 1"]
+        assert err.next == "repair it in your copy and hand it in again (2 attempt(s) left)"
+        assert !exists_at(root.clone(), "parts/t2.py")?
+        assert log_types(root.clone())? == ["init", "lock", "task_start", "task_start", "task_done", "task_sync", "task_fail"]
+        let s = bones_first.state.state(root.clone())?
+        match s.tasks.lookup_str("T2".clone()) {
+            .Some(tv) => {
+                assert tv.state == "running"
+                assert tv.fails == 1
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "nested problems and changed outside writes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-nested")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), true)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1.clone(), c2], .None)?
+        start_task(root.clone(), "T1".clone())?
+        let p1 = nested_problems(root.clone(), c1.clone(), "T1".clone())?
+        assert p1 == ["T1 has own_lead: open a bones-first task in its copy and finish it"]
+        let inner = W(root, ["T1"])
+        put_text(inner.clone(), ".bones/contract.json", "{\"size\": \"small\"}")?
+        let log_data = jobj_pairs([
+            ("worker", jstr("w".clone())),
+            ("baseline", jstr("b".clone())),
+            ("request", jstr("r".clone())),
+        ])
+        bones_first.io.record(inner.clone(), "init", log_data)?
+        let p2 = nested_problems(root.clone(), c1.clone(), "T1".clone())?
+        assert p2 == ["T1 was given its own lead because it is too large for one agent; a task of size small is no split"]
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T2/app.py", "OUTSIDE\n")?
+        match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.problems[0] == "T2 changed app.py, which is not in writes of its card"
+                assert std.text.contains(e.next.clone(), "copy the original from")
+            },
+        }
+    }
+}
+
+test "allow files spawning and show tasks" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-allow")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_text(root, "parts/extra.py", "EXTRA=0\n")?
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/extra.py"], [], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .None)?
+        let lock_path = bones_first.io.P(root.clone(), ["spawn.lock"])
+        let maybe = bones_first.io.try_lock(lock_path)?
+        match maybe {
+            .Some(lk) => {
+                let held = match try bones_first.brief.spawning(root.clone()) {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                bones_first.io.unlock(move lk)
+                assert held
+                assert !bones_first.brief.spawning(root.clone())?
+            }
+            .None => assert false,
+        }
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        std.sys.Stdio.Capture.clear_stdout()
+        let contract = bones_first.io.read_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), "locked contract")?
+        let s = bones_first.state.state(root.clone())?
+        allow_files(root.clone(), s.clone(), contract.clone(), ["T1", "parts/extra.py"], "it needs that file for the check")?
+        let want_out = "T1 may now change parts/extra.py.\n  T2 changes parts/extra.py too: different places are joined by themselves, tell both who does what\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == want_out
+        let allows = json_events(root.clone(), "task_allow".clone())?
+        assert allows.len() == 1
+        assert f_str_list(allows[0].clone(), "files") == ["parts/extra.py"]
+        assert fstr_or(allows[0].clone(), "why", "") == "it needs that file for the check"
+        let s2 = bones_first.state.state(root.clone())?
+        match s2.tasks.lookup_str("T1".clone()) {
+            .Some(tv) => assert tv.allowed == ["parts/extra.py"],
+            .None => assert false,
+        }
+        put_text(root, ".bones/work/T1/parts/extra.py", "EXTRA=1\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        let lines = finish_task(root.clone(), "T1".clone(), "")?
+        assert lines.len() == 1
+        assert read_text_at(root.clone(), "parts/extra.py")? == "EXTRA=1\n"
+        let s3 = bones_first.state.state(root.clone())?
+        let out3 = std.text.join(bones_first.brief.show_tasks(root.clone(), s3, contract.clone())?, "\n")
+        assert std.text.contains(out3.clone(), "part T1 exists and returns its value")
+        assert std.text.contains(out3.clone(), "part T2 exists and returns its value")
+        assert std.text.contains(out3.clone(), "NEXT:")
+        let facts = bones_first.brief.plan_facts(root.clone(), contract.clone())?
+        let l2 = fget(facts, "L2")
+        assert f_str_list(l2.clone(), "longest_chain").len() == 1
+        let waves = fget(l2.clone(), "waves")
+        match bones_first.contract.list_items(waves) {
+            .Some(ws) => assert ws.len() == 1,
+            .None => assert false,
+        }
+        assert f_str_list(l2.clone(), "whole_folders").len() == 0
+    }
+}
+
+test "finish changed nothing and primes runners" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-emptychange")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], [], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], [], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .None)?
+        let contract = bones_first.io.read_json(bones_first.io.P(root.clone(), ["contract.locked.json"]), "locked contract")?
+        let s = bones_first.state.state(root.clone())?
+        let (ready2, held2) = ready_tasks(s, contract)?
+        assert ready2 == ["T1", "T2"]
+        assert held2.len() == 0
+        start_task(root.clone(), "T1".clone())?
+        match try finish_task(root.clone(), "T1".clone(), "") {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.problems == ["T1 changed nothing"]
+                assert e.next == "do the work in ${W(root, ["T1"])}"
+            },
+        }
+    }
+}
+
+test "a task may extend the line another task has just extended" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-extend")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .Some("NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let _ = sync_task(root.clone(), "T2".clone())?
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+
+        put_text(root, ".bones/work/T2/parts/core.py", "REMOVED\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let dropped = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => "".clone(),
+            .Err(e) => e.problems[0].clone(),
+        }
+        assert dropped.starts_with("parts/core.py: the last sync brought changes of others which your version undoes")
+
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T2".clone(), "")?
+        assert read_text_at(root.clone(), "parts/core.py")? == "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+    }
+}
+
+test "the brief names the files a sync brought during a failed hand-in" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-brought")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(1), false)
+        setup_project(root.clone(), [c1, c2], .Some("first = 0\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "first = 1\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "first = 0\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let refused: bool = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => false,
+            .Err(_) => true,
+        }
+        assert refused
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "first = 1\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+        let brief = bones_first.brief.task_brief(root.clone(), .Some("T2".clone()))?
+        assert brief.contains("others_changed_these_files_since_you_started")
+    }
+}
+
+priv fn setup_whole(root: str, whole: str, cards: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+    put_text(root, "app.py", "def total(xs):\n    return sum(xs)\n")?
+    put_text(root, "parts/__init__.py", "")?
+    let o = std.json.object()
+    match make_contract(cards.clone()) {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                o.push(std.buf.get(ks, i).clone(), std.buf.get(vs, i).clone())
+            }
+        }
+        _ => assert false,
+    }
+    o.push("whole_check", jstr(whole.clone()))
+    let contract = o.finish()
+    lock_project(root, contract, cards)?
+}
+
+priv fn kept_runs_t(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(bones_first.io.P(root.clone(), ["out"]))?.len()
+}
+
+test "each hand-in runs the whole check once in the copy and once after joining" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-once")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let cards: Vec<std.json.Value> = []
+        for i in 1..4 {
+            cards.push(card_json("T${i}", ["parts/t${i}.py"], [], "echo whole", false))
+        }
+        setup_whole(root.clone(), " echo whole ", cards)?
+        for i in 1..4 {
+            start_task(root.clone(), "T${i}")?
+            put_text(root, ".bones/work/T${i}/parts/t${i}.py", "X = ${i}\n")?
+        }
+        for i in 1..4 {
+            let lines = finish_task(root.clone(), "T${i}", "")?
+            assert lines[0] == "T${i} is done and merged: 1 file(s)."
+            assert kept_runs_t(root)? == i * 2
+        }
+    }
+}
+
+test "a slow whole check runs only in the copy at the hand-in" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-slow")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let slow = if std.sys.host_is_windows() { "ping -n 4 127.0.0.1 > nul" } else { "sleep 2.2" }
+        let c1 = card_json("T1", ["parts/t1.py"], [], slow.clone(), false)
+        let c2 = card_json("T2", ["parts/t2.py"], [], slow.clone(), false)
+        setup_whole(root.clone(), slow.clone(), [c1, c2])?
+        start_task(root.clone(), "T1")?
+        start_task(root.clone(), "T2")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE = 1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO = 2\n")?
+        let l1 = finish_task(root.clone(), "T1", "")?
+        assert l1[0] == "T1 is done and merged: 1 file(s)."
+        assert kept_runs_t(root)? == 1
+        let l2 = finish_task(root.clone(), "T2", "")?
+        assert std.text.contains(l2[0], "other check(s) wait for bones check.")
+        assert kept_runs_t(root)? == 2
+    }
+}

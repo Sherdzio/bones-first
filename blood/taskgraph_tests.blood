@@ -1,0 +1,759 @@
+namespace bones_first.taskgraph
+
+priv fn same_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_waves(got: [std.Vec<str>], want: [std.Vec<str>]) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    for i in 0..got.len() {
+        if !same_list(got[i], want[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_str_pairs(got: [(str, str)], want: [(str, str)]) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    for i in 0..got.len() {
+        if got[i].0 != want[i].0 || got[i].1 != want[i].1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_triples(got: [(str, str, str)], want: [(str, str, str)]) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    for i in 0..got.len() {
+        if got[i].0 != want[i].0 || got[i].1 != want[i].1 || got[i].2 != want[i].2 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_task_pairs(got: [(Task, Task)], want: [(str, str)]) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    for i in 0..got.len() {
+        if got[i].0.id != want[i].0 || got[i].1.id != want[i].1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn shared_text(r: Option<(str, str)>) -> str {
+    match r {
+        .Some(pair) => "${pair.0}|${pair.1}",
+        .None => "",
+    }
+}
+
+priv fn order_path(tasks: [Task]) -> str {
+    match in_order(tasks) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+}
+
+priv fn ancestors_or_empty(tasks: [Task]) -> std.Map<str, std.Set<str>> {
+    match ancestors(tasks) {
+        .Ok(v) => v,
+        .Err(_) => std.Map.new(),
+    }
+}
+
+priv fn has_ancestor(up: std.Map<str, std.Set<str>>, id: str, want: str) -> bool {
+    match up.get_view_str(id) {
+        .Some(anc) => anc.contains_str(want),
+        .None => false,
+    }
+}
+
+priv fn anc_size(up: std.Map<str, std.Set<str>>, id: str) -> u64 {
+    match up.get_view_str(id) {
+        .Some(anc) => anc.len(),
+        .None => 0,
+    }
+}
+
+priv fn order_list(tasks: [Task]) -> std.Vec<str> {
+    match in_order(tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn pairs_list(tasks: [Task]) -> std.Vec<(Task, Task)> {
+    match pairs(tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn collisions_list(tasks: [Task]) -> std.Vec<str> {
+    match collisions(tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn waves_list(tasks: [Task]) -> std.Vec<std.Vec<str>> {
+    match waves(tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+priv fn chain_list(tasks: [Task]) -> std.Vec<str> {
+    match longest_chain(tasks) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+}
+
+test "task fields default empty and constructors work" {
+    let a = Task.new("A")
+    assert a.id == "A"
+    assert a.needs.len() == 0 && a.reads.len() == 0 && a.writes.len() == 0
+    assert a.shares.len() == 0 && a.uses.len() == 0 && a.replaces.len() == 0
+    let b = Task { id: "B", writes: ["b.txt"] }
+    assert b.id == "B" && b.writes.len() == 1 && b.writes[0] == "b.txt"
+    let e = Task.empty()
+    assert e.id == "" && e.needs.len() == 0
+    let d: Task = std.Default.default()
+    assert d.id == "" && d.writes.len() == 0
+    let f = Task.default()
+    assert f.id == "" && f.needs.len() == 0
+}
+
+test "normalize unifies slashes strips dot and adds trailing glob" {
+    assert normalize("a\\b.py") == "a/b.py"
+    assert normalize("./src/") == "src/**"
+    assert normalize("././a") == "./a"
+    assert normalize("src/") == "src/**"
+    assert normalize("a//") == "a//**"
+    assert normalize("") == ""
+    assert normalize("\\") == "/**"
+    assert normalize(".\\x") == "x"
+    assert normalize("./") == ""
+    assert normalize("plain.name") == "plain.name"
+}
+
+test "overlap agrees with glob cases" {
+    assert overlap("src/**", "src/api/x.py")
+    assert overlap("src/", "src/a")
+    assert !overlap("a/*.py", "a/b/c.py")
+    assert overlap("**/x.py", "x.py")
+    assert overlap("**/x.py", "a/b/x.py")
+    assert !overlap("**/x.py", "a/b/y.py")
+    assert !overlap("docs/*.md", "docs/*.txt")
+    assert overlap("a\\b.py", "a/b.py")
+    assert overlap("", "")
+    assert overlap("", "*")
+    assert overlap("a/**/b", "a/b")
+    assert overlap("a/**/b", "a//b")
+    assert overlap("a/**/b", "a/x/y/b")
+    assert !overlap("a/**/b", "a/b/c")
+    assert overlap("a?c", "abc")
+    assert !overlap("a?c", "a/c")
+    assert overlap("a/*/c", "a/b/c")
+    assert !overlap("a/*/c", "a/b/d/c")
+    assert overlap("**/**/**/**/**/**/**/**/x", "a/b/c/d/e/f/g/h/x")
+    assert !overlap("**/**/**/**/**/**/**/**/x", "a/b/c/d/e/f/g/h/y")
+    assert !overlap("src/", "docs/")
+}
+
+test "overlap matches Python reference table" {
+    assert !overlap("**/**/x", "src/?.py")
+    assert !overlap("*", "src/?.py")
+    assert !overlap("**/*.py", "a**b")
+    assert overlap("**/**/x", "**/**/x")
+    assert overlap("**", "src/?.py")
+    assert !overlap("?", "a/**b")
+    assert !overlap("a/**/b", "src/**/*.py")
+    assert overlap("**", "x")
+    assert !overlap("a//b", "a/b")
+    assert !overlap("src/**/*.py", "a/**/b")
+    assert !overlap("**x.py", "**/**/x")
+    assert overlap("a/*b", "**/")
+    assert overlap("**/x.py", "*")
+    assert !overlap("src/**/*.py", "*.py")
+    assert !overlap("a", "a//b")
+    assert !overlap("src/", "a/b")
+    assert !overlap("a**/b", "**/**/x")
+    assert !overlap("a//b", "a*b*c")
+    assert !overlap("a/b", "a//b")
+    assert overlap("a/**/b", "a/b")
+    assert overlap("src/**", "src/*/*.py")
+    assert overlap("**", "**/x.py")
+    assert overlap("src/", "src/")
+    assert !overlap("a/**b", "*.py")
+    assert !overlap("a/**b/c", "a/b")
+    assert !overlap("src/**", "a**b")
+    assert !overlap("**/**/x", "a?b")
+    assert overlap("**/**/x", "?")
+    assert !overlap("src/*/*.py", "a/**b")
+    assert overlap("**", "a/**b/c")
+    assert !overlap("a//b", "a/*b")
+    assert !overlap("x", "src/**")
+    assert overlap("a/", "**/x.py")
+    assert !overlap("**/**/x", "a//b")
+    assert overlap("a/*/b", "a/**/")
+    assert overlap("*", "**/*.py")
+    assert overlap("src/*/*.py", "**/x.py")
+    assert !overlap("a", "a/*/b")
+    assert overlap("a?b", "a**b")
+    assert overlap("a/**b/c", "**")
+    assert overlap("src/?.py", "src/a.py")
+    assert !overlap("src/?.py", "src/ab.py")
+}
+
+test "shared finds the first case insensitive overlap" {
+    assert shared_text(shared(["x.txt", "B.py"], ["b.PY", "y"])) == "B.py|b.PY"
+    assert shared_text(shared(["SRC/Main.py"], ["other.txt", "src/main.py"])) == "SRC/Main.py|src/main.py"
+    assert shared_text(shared(["Docs/*.MD"], ["docs/a.md"])) == "Docs/*.MD|docs/a.md"
+    assert shared_text(shared(["src/**"], ["src/api/x.py"])) == "src/**|src/api/x.py"
+    assert shared_text(shared(["SRC/**/APP.PY"], ["src/x/app.py"])) == "SRC/**/APP.PY|src/x/app.py"
+    assert shared_text(shared(["Ä/*.TXT"], ["ä/a.txt"])) == "Ä/*.TXT|ä/a.txt"
+    assert shared_text(shared(["a.py"], ["A.PY", "a.py"])) == "a.py|A.PY"
+    assert shared_text(shared(["docs/*.md"], ["docs/*.txt"])) == ""
+}
+
+test "shared returns none for empty or disjoint lists" {
+    assert shared_text(shared([], ["a"])) == ""
+    assert shared_text(shared(["a"], [])) == ""
+    assert shared_text(shared(["a"], ["b"])) == ""
+    let none: std.Vec<str> = []
+    assert shared_text(shared(none, none)) == ""
+}
+
+test "in_order puts needs before dependents in Python order" {
+    let ts: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+        Task { id: "E" },
+    ]
+    assert same_list(order_list(ts), ["A", "B", "C", "D", "E"])
+    let ts2: std.Vec<Task> = [
+        Task { id: "D", needs: ["B"] },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "E" },
+        Task { id: "A" },
+        Task { id: "C", needs: ["A"] },
+    ]
+    assert same_list(order_list(ts2), ["A", "B", "D", "E", "C"])
+    let ts3: std.Vec<Task> = [
+        Task { id: "A", needs: ["B", "C"] },
+        Task { id: "B", needs: ["D"] },
+        Task { id: "C" },
+        Task { id: "D" },
+    ]
+    assert same_list(order_list(ts3), ["D", "B", "C", "A"])
+    let ts4: std.Vec<Task> = [Task { id: "A", needs: ["X"] }]
+    assert same_list(order_list(ts4), ["X", "A"])
+    let dup: std.Vec<Task> = [Task { id: "A", needs: ["B", "B"] }, Task { id: "B" }]
+    assert same_list(order_list(dup), ["B", "A"])
+    let none: std.Vec<Task> = []
+    assert same_list(order_list(none), [])
+}
+
+test "in_order reports cycle paths" {
+    let ts: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    assert order_path(ts) == "A -> B -> A"
+    let self_cycle: std.Vec<Task> = [Task { id: "A", needs: ["A"] }]
+    assert order_path(self_cycle) == "A -> A"
+    let prefix: std.Vec<Task> = [
+        Task { id: "Z" },
+        Task { id: "A", needs: ["B"] },
+        Task { id: "B", needs: ["C"] },
+        Task { id: "C", needs: ["B"] },
+    ]
+    assert order_path(prefix) == "B -> C -> B"
+    let long: std.Vec<Task> = [
+        Task { id: "A", needs: ["B"] },
+        Task { id: "B", needs: ["C"] },
+        Task { id: "C", needs: ["D"] },
+        Task { id: "D", needs: ["B"] },
+    ]
+    assert order_path(long) == "B -> C -> D -> B"
+}
+
+test "ancestors collects direct transitive and unknown needs" {
+    let ts: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A", "B"] },
+        Task { id: "D" },
+    ]
+    let up = ancestors_or_empty(ts)
+    assert same_list(up.keys_view(), ["A", "B", "C", "D"])
+    assert anc_size(up, "A") == 0 && anc_size(up, "D") == 0
+    assert anc_size(up, "B") == 1 && has_ancestor(up, "B", "A")
+    assert !has_ancestor(up, "A", "B")
+    assert anc_size(up, "C") == 2 && has_ancestor(up, "C", "A") && has_ancestor(up, "C", "B")
+
+    let diamond: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+    ]
+    let dup = ancestors_or_empty(diamond)
+    assert anc_size(dup, "D") == 3
+    assert has_ancestor(dup, "D", "A") && has_ancestor(dup, "D", "B") && has_ancestor(dup, "D", "C")
+
+    let unknown: std.Vec<Task> = [Task { id: "A", needs: ["X"] }]
+    let unk = ancestors_or_empty(unknown)
+    assert anc_size(unk, "A") == 1 && has_ancestor(unk, "A", "X")
+
+    let none: std.Vec<Task> = []
+    let empty = ancestors_or_empty(none)
+    assert empty.len() == 0
+
+    let cyc: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    let path = match ancestors(cyc) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+    assert path == "A -> B -> A"
+}
+
+test "pairs lists independent task pairs in order" {
+    let ts: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+        Task { id: "E" },
+    ]
+    let want: std.Vec<(str, str)> = [("A", "E"), ("B", "C"), ("B", "E"), ("C", "E"), ("D", "E")]
+    assert same_task_pairs(pairs_list(ts), want)
+
+    let resources: std.Vec<Task> = [
+        Task { id: "A", writes: ["same.txt"], uses: ["db"] },
+        Task { id: "B", writes: ["same.txt"], uses: ["db"] },
+    ]
+    let want_r: std.Vec<(str, str)> = [("A", "B")]
+    assert same_task_pairs(pairs_list(resources), want_r)
+
+    let single: std.Vec<Task> = [Task { id: "Only" }]
+    assert pairs_list(single).len() == 0
+    let none: std.Vec<Task> = []
+    assert pairs_list(none).len() == 0
+}
+
+test "pairs propagates cycle error" {
+    let ts: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    let path = match pairs(ts) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+    assert path == "A -> B -> A"
+}
+
+test "collisions reports both change messages" {
+    let same: std.Vec<Task> = [
+        Task { id: "A", writes: ["src/a.py"] },
+        Task { id: "B", writes: ["src/a.py"] },
+    ]
+    let want: std.Vec<str> = ["A and B both change src/a.py: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(same), want)
+
+    let glob: std.Vec<Task> = [
+        Task { id: "A", writes: ["src/*.py"] },
+        Task { id: "B", writes: ["src/a.py"] },
+    ]
+    let want_glob: std.Vec<str> = ["A and B both change src/*.py / src/a.py: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(glob), want_glob)
+
+    let flipped: std.Vec<Task> = [
+        Task { id: "A", writes: ["src/a.py"] },
+        Task { id: "B", writes: ["src/*.py"] },
+    ]
+    let want_flipped: std.Vec<str> = ["A and B both change src/a.py / src/*.py: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(flipped), want_flipped)
+
+    let cases: std.Vec<Task> = [
+        Task { id: "A", writes: ["SRC/App.py"] },
+        Task { id: "B", writes: ["src/app.py"] },
+    ]
+    let want_case: std.Vec<str> = ["A and B both change SRC/App.py / src/app.py: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(cases), want_case)
+
+    let mixed: std.Vec<Task> = [
+        Task { id: "A", writes: ["doc/f.md"], shares: ["C.TXT"] },
+        Task { id: "B", shares: ["DOC/F.MD"], writes: ["c.txt"] },
+    ]
+    let want_mixed: std.Vec<str> = ["A and B both change doc/f.md / DOC/F.MD: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(mixed), want_mixed)
+
+    let by_share: std.Vec<Task> = [
+        Task { id: "A", shares: ["common.txt"] },
+        Task { id: "B", writes: ["COMMON.TXT"] },
+    ]
+    let want_share: std.Vec<str> = ["A and B both change common.txt / COMMON.TXT: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(by_share), want_share)
+
+    let both_share: std.Vec<Task> = [
+        Task { id: "A", shares: ["common.txt"] },
+        Task { id: "B", shares: ["common.txt"] },
+    ]
+    assert collisions_list(both_share).len() == 0
+
+    let ordered: std.Vec<Task> = [
+        Task { id: "A", writes: ["z/*.txt", "a.py"] },
+        Task { id: "B", writes: ["z/x.txt", "a.py"] },
+    ]
+    let want_ordered: std.Vec<str> = ["A and B both change z/*.txt / z/x.txt: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both"]
+    assert same_list(collisions_list(ordered), want_ordered)
+}
+
+test "collisions reports read messages in order" {
+    let read: std.Vec<Task> = [
+        Task { id: "A", writes: ["out.txt"] },
+        Task { id: "B", reads: ["out.txt"] },
+    ]
+    let want_read: std.Vec<str> = ["B reads out.txt, which A changes: name only the files B really reads; if it needs the result, put A in its needs; if not, A can name the file in shares"]
+    assert same_list(collisions_list(read), want_read)
+
+    let reverse: std.Vec<Task> = [
+        Task { id: "A", reads: ["in.txt"] },
+        Task { id: "B", writes: ["IN.TXT"] },
+    ]
+    let want_reverse: std.Vec<str> = ["A reads in.txt, which B changes: name only the files A really reads; if it needs the result, put B in its needs; if not, B can name the file in shares"]
+    assert same_list(collisions_list(reverse), want_reverse)
+
+    let both: std.Vec<Task> = [
+        Task { id: "A", writes: ["f"], reads: ["g"] },
+        Task { id: "B", writes: ["g"], reads: ["f"] },
+    ]
+    let want_both: std.Vec<str> = [
+        "B reads f, which A changes: name only the files B really reads; if it needs the result, put A in its needs; if not, A can name the file in shares",
+        "A reads g, which B changes: name only the files A really reads; if it needs the result, put B in its needs; if not, B can name the file in shares",
+    ]
+    assert same_list(collisions_list(both), want_both)
+
+    let write_and_read: std.Vec<Task> = [
+        Task { id: "A", writes: ["f"] },
+        Task { id: "B", reads: ["f"], writes: ["f"] },
+    ]
+    let want_wr: std.Vec<str> = [
+        "A and B both change f: give it to one owner, join them, or, if they change different places of one file, name that file in shares of both",
+        "B reads f, which A changes: name only the files B really reads; if it needs the result, put A in its needs; if not, A can name the file in shares",
+    ]
+    assert same_list(collisions_list(write_and_read), want_wr)
+
+    let pattern_order: std.Vec<Task> = [
+        Task { id: "A", writes: ["z.txt"] },
+        Task { id: "B", reads: ["A.TXT", "Z.TXT"] },
+    ]
+    let want_po: std.Vec<str> = ["B reads Z.TXT, which A changes: name only the files B really reads; if it needs the result, put A in its needs; if not, A can name the file in shares"]
+    assert same_list(collisions_list(pattern_order), want_po)
+}
+
+test "collisions skips independent pairs and propagates cycles" {
+    let disjoint: std.Vec<Task> = [
+        Task { id: "A", writes: ["a.txt"], reads: ["b.txt"] },
+        Task { id: "B", writes: ["c.txt"], reads: ["d.txt"] },
+    ]
+    assert collisions_list(disjoint).len() == 0
+
+    let dependent: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.txt"] },
+        Task { id: "B", needs: ["A"], reads: ["f.txt"], writes: ["f.txt"] },
+    ]
+    assert collisions_list(dependent).len() == 0
+
+    let no_glob: std.Vec<Task> = [
+        Task { id: "A", writes: ["a/*.py"] },
+        Task { id: "B", writes: ["a/b/c.py"] },
+    ]
+    assert collisions_list(no_glob).len() == 0
+
+    let share_and_read: std.Vec<Task> = [
+        Task { id: "A", shares: ["shared.txt"] },
+        Task { id: "B", reads: ["SHARED.TXT"] },
+    ]
+    assert collisions_list(share_and_read).len() == 0
+
+    let cyc: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    let path = match collisions(cyc) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+    assert path == "A -> B -> A"
+}
+
+test "waves groups earliest levels in task order" {
+    let ts: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+        Task { id: "E" },
+    ]
+    let want: std.Vec<std.Vec<str>> = [["A", "E"], ["B", "C"], ["D"]]
+    assert same_waves(waves_list(ts), want)
+
+    let ts2: std.Vec<Task> = [
+        Task { id: "D", needs: ["B"] },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "E" },
+        Task { id: "A" },
+        Task { id: "C", needs: ["A"] },
+    ]
+    let want2: std.Vec<std.Vec<str>> = [["E", "A"], ["B", "C"], ["D"]]
+    assert same_waves(waves_list(ts2), want2)
+
+    let chain: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["B"] },
+    ]
+    let want_chain: std.Vec<std.Vec<str>> = [["A"], ["B"], ["C"]]
+    assert same_waves(waves_list(chain), want_chain)
+
+    let independent: std.Vec<Task> = [Task { id: "A" }, Task { id: "B" }, Task { id: "C" }]
+    let want_ind: std.Vec<std.Vec<str>> = [["A", "B", "C"]]
+    assert same_waves(waves_list(independent), want_ind)
+
+    let single: std.Vec<Task> = [Task { id: "S" }]
+    let want_single: std.Vec<std.Vec<str>> = [["S"]]
+    assert same_waves(waves_list(single), want_single)
+
+    let none: std.Vec<Task> = []
+    assert waves_list(none).len() == 0
+}
+
+test "waves propagates cycle error" {
+    let ts: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    let path = match waves(ts) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+    assert path == "A -> B -> A"
+}
+
+test "longest_chain picks Python chain and keeps tie order" {
+    let ts: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+        Task { id: "E" },
+    ]
+    assert same_list(chain_list(ts), ["A", "B", "D"])
+
+    let tie: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["C", "B"] },
+    ]
+    assert same_list(chain_list(tie), ["A", "C", "D"])
+
+    let tie_b: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["A"] },
+        Task { id: "D", needs: ["B", "C"] },
+    ]
+    assert same_list(chain_list(tie_b), ["A", "B", "D"])
+
+    let first: std.Vec<Task> = [Task { id: "A" }, Task { id: "B" }]
+    assert same_list(chain_list(first), ["A"])
+    let second: std.Vec<Task> = [Task { id: "B" }, Task { id: "A" }]
+    assert same_list(chain_list(second), ["B"])
+
+    let deeper: std.Vec<Task> = [
+        Task { id: "A" },
+        Task { id: "B", needs: ["A"] },
+        Task { id: "C", needs: ["B"] },
+        Task { id: "D" },
+    ]
+    assert same_list(chain_list(deeper), ["A", "B", "C"])
+
+    let unknown: std.Vec<Task> = [Task { id: "A", needs: ["X"] }]
+    assert same_list(chain_list(unknown), ["X", "A"])
+
+    let none: std.Vec<Task> = []
+    assert chain_list(none).len() == 0
+}
+
+test "longest_chain propagates cycle error" {
+    let ts: std.Vec<Task> = [Task { id: "A", needs: ["B"] }, Task { id: "B", needs: ["A"] }]
+    let path = match longest_chain(ts) {
+        .Ok(_) => "",
+        .Err(e) => e.path,
+    }
+    assert path == "A -> B -> A"
+}
+
+test "needless finds dependencies without a visible reason" {
+    let visible: std.Vec<Task> = [
+        Task { id: "A", writes: ["a.py"] },
+        Task { id: "B", needs: ["A"], reads: ["a.py"] },
+    ]
+    assert same_str_pairs(needless(visible), [])
+
+    let invisible: std.Vec<Task> = [
+        Task { id: "A", writes: ["a.py"] },
+        Task { id: "B", needs: ["A"], writes: ["b.py"] },
+    ]
+    let want_inv: std.Vec<(str, str)> = [("A", "B")]
+    assert same_str_pairs(needless(invisible), want_inv)
+
+    let shares_read: std.Vec<Task> = [
+        Task { id: "A", shares: ["s.txt"] },
+        Task { id: "B", needs: ["A"], reads: ["s.txt"] },
+    ]
+    assert same_str_pairs(needless(shares_read), [])
+
+    let glob: std.Vec<Task> = [
+        Task { id: "A", writes: ["a/**/*.py"] },
+        Task { id: "B", needs: ["A"], reads: ["a/sub/x.py"] },
+    ]
+    assert same_str_pairs(needless(glob), [])
+
+    let star_stops_at_slash: std.Vec<Task> = [
+        Task { id: "A", writes: ["a/*.py"] },
+        Task { id: "B", needs: ["A"], reads: ["a/sub/x.py"] },
+    ]
+    let want_ss: std.Vec<(str, str)> = [("A", "B")]
+    assert same_str_pairs(needless(star_stops_at_slash), want_ss)
+
+    let uses_same: std.Vec<Task> = [
+        Task { id: "A", uses: ["db"] },
+        Task { id: "B", needs: ["A"], uses: ["db"] },
+    ]
+    assert same_str_pairs(needless(uses_same), [])
+
+    let uses_distinct: std.Vec<Task> = [
+        Task { id: "A", uses: ["db"] },
+        Task { id: "B", needs: ["A"], uses: ["cache"] },
+    ]
+    let want_ud: std.Vec<(str, str)> = [("A", "B")]
+    assert same_str_pairs(needless(uses_distinct), want_ud)
+
+    let cases: std.Vec<Task> = [
+        Task { id: "A", writes: ["x.txt"] },
+        Task { id: "B", needs: ["A"], reads: ["X.TXT"], writes: ["b"] },
+    ]
+    assert same_str_pairs(needless(cases), [])
+
+    let writes_overlap: std.Vec<Task> = [
+        Task { id: "A", writes: ["f"] },
+        Task { id: "B", needs: ["A"], writes: ["f"] },
+    ]
+    assert same_str_pairs(needless(writes_overlap), [])
+
+    let multi: std.Vec<Task> = [
+        Task { id: "A", writes: ["x.txt"] },
+        Task { id: "B", writes: ["y.txt"] },
+        Task { id: "C", needs: ["A", "B"], reads: ["y.txt"], writes: ["z.txt"] },
+    ]
+    let want_multi: std.Vec<(str, str)> = [("A", "C")]
+    assert same_str_pairs(needless(multi), want_multi)
+
+    let none: std.Vec<Task> = []
+    assert needless(none).len() == 0
+}
+
+test "same_file finds waits whose only link is a shared change" {
+    let basic: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], writes: ["f.py"] },
+    ]
+    let want_basic: std.Vec<(str, str, str)> = [("A", "B", "f.py")]
+    assert same_triples(same_file(basic), want_basic)
+
+    let reads: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], reads: ["f.py"], writes: ["f.py"] },
+    ]
+    assert same_triples(same_file(reads), [])
+
+    let both_share: std.Vec<Task> = [
+        Task { id: "A", shares: ["f.py"] },
+        Task { id: "B", needs: ["A"], shares: ["f.py"], writes: ["f.py"] },
+    ]
+    assert same_triples(same_file(both_share), [])
+
+    let replaced: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], writes: ["f.py"], replaces: ["A"] },
+    ]
+    assert same_triples(same_file(replaced), [])
+
+    let not_replaced: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], writes: ["f.py"], replaces: ["a"] },
+    ]
+    let want_nr: std.Vec<(str, str, str)> = [("A", "B", "f.py")]
+    assert same_triples(same_file(not_replaced), want_nr)
+
+    let uses_same: std.Vec<Task> = [
+        Task { id: "A", uses: ["db"], writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], uses: ["db"], writes: ["f.py"] },
+    ]
+    assert same_triples(same_file(uses_same), [])
+
+    let glob: std.Vec<Task> = [
+        Task { id: "A", writes: ["SRC/*.PY"] },
+        Task { id: "B", needs: ["A"], writes: ["src/x.py"] },
+    ]
+    let want_glob: std.Vec<(str, str, str)> = [("A", "B", "SRC/*.PY")]
+    assert same_triples(same_file(glob), want_glob)
+
+    let order: std.Vec<Task> = [
+        Task { id: "A", writes: ["z.txt"], shares: ["a.txt"] },
+        Task { id: "B", needs: ["A"], writes: ["a.txt", "z.txt"] },
+    ]
+    let want_order: std.Vec<(str, str, str)> = [("A", "B", "z.txt")]
+    assert same_triples(same_file(order), want_order)
+
+    let multi: std.Vec<Task> = [
+        Task { id: "A", writes: ["a.txt"] },
+        Task { id: "B", writes: ["b.txt"] },
+        Task { id: "C", needs: ["A", "B"], writes: ["a.txt", "b.txt"] },
+    ]
+    let want_multi: std.Vec<(str, str, str)> = [("A", "C", "a.txt"), ("B", "C", "b.txt")]
+    assert same_triples(same_file(multi), want_multi)
+
+    let disjoint_read: std.Vec<Task> = [
+        Task { id: "A", writes: ["f.py"] },
+        Task { id: "B", needs: ["A"], reads: ["g.py"], writes: ["f.py"] },
+    ]
+    let want_dr: std.Vec<(str, str, str)> = [("A", "B", "f.py")]
+    assert same_triples(same_file(disjoint_read), want_dr)
+
+    let no_overlap: std.Vec<Task> = [
+        Task { id: "A", writes: ["a.py"] },
+        Task { id: "B", needs: ["A"], writes: ["b.py"] },
+    ]
+    assert same_triples(same_file(no_overlap), [])
+
+    let none: std.Vec<Task> = []
+    assert same_file(none).len() == 0
+}

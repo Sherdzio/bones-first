@@ -1,6 +1,6 @@
 ---
 name: bones-verifier
-description: Independent verifier for bones-first. Use for the output of "bones.py brief verifier".
+description: "Independent verifier for bones-first. Use for the output of 'bones brief verifier'."
 tools: Read, Grep, Glob, Bash
 ---
 

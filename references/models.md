@@ -3,10 +3,10 @@
 The user chooses, before the first task. Any split works: the script knows roles, not vendors.
 
 ```
-bones.py roles                                   show the choice
-bones.py roles --set critic NAME                 the lead starts it as a fresh subagent or chat
-bones.py roles --set worker NAME "COMMAND"       it has its own command
-bones.py roles --test                            one short message to every command
+bones roles                                   show the choice
+bones roles --set critic NAME                 the lead starts it as a fresh subagent or chat
+bones roles --set worker NAME "COMMAND"       it has its own command
+bones roles --test                            one short message to every command; only right after choosing new roles
 ```
 
 A command reads the brief from **standard input**, runs in the project folder without asking questions, and prints its answer. Most command-line agents have such a mode, often called print, exec or headless. For example with Claude Code:
@@ -16,11 +16,11 @@ A command reads the brief from **standard input**, runs in the project folder wi
 | critic, verifier | `claude -p --model opus --tools Read,Grep,Glob` |
 | worker | `claude -p --model sonnet --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write` |
 
-`bones.py ask critic`, `ask worker`, `ask verifier` and `ask diagnose --say "what I think went wrong"` then do the rest. `diagnose` is played by the critic unless it gets its own entry.
+`bones ask critic`, `ask worker`, `ask verifier` and `ask diagnose --say "what I think went wrong"` then do the rest. `diagnose` is played by the critic unless it gets its own entry.
 
 ## The file
 
-The choice is kept in `~/.bones-first/roles.json` (or the file named in `BONES_ROLES`). It belongs to the user, not to the project: a project cannot bring its own commands. `context` and `context_quote` hold the limit for one agent and the user's words for it. `skip_topics` holds what every new task leaves out (`bones.py roles --skip "TOPIC" ...`). Two more fields can be added there by hand:
+The choice is kept in `~/.bones-first/roles.json` (or the file named in `BONES_ROLES`). It belongs to the user, not to the project: a project cannot bring its own commands. `context` and `context_quote` hold the limit for one agent and the user's words for it. `skip_topics` holds what every new task leaves out (`bones roles --skip "TOPIC" ...`). Two more fields can be added there by hand:
 
 | Field | Meaning |
 |---|---|

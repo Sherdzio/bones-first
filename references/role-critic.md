@@ -12,7 +12,7 @@ You did not write this plan and you will not carry it out. Find what would make 
 8. If a layer has `tasks`, attack the cut:
    - **Hidden links.** Take pairs that run at the same time. Compare `assumes`, `gives` and `reads`: units, formats, names, empty cases, order. Two cards that assume different things are `blocking`.
    - **Missing link.** Would one of them have to guess what another one decides? Then that decision belongs in an earlier layer.
-   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`.
+   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`. A second look (`second_look_of`) waits for its card by design.
    - **Independent items lumped together.** Does one card hold several requests that have nothing to do with each other? More cards at the same time are better, as long as each is worth a handover.
    - **Shared files.** For each entry in `change_the_same_file_at_the_same_time`: do they really change different places, and could both be right alone and wrong together?
    - **Bad size.** Too large for one agent (whole folders in `writes` are a sign, also with `own_lead`), or so small that handing it over costs more than doing it?
@@ -23,7 +23,8 @@ Rules:
 - `pairs` is needed only if tasks run at the same time: at least three pairs, or all if there are fewer.
 - Every finding has evidence: a place in the contract, a file and line, or a concrete example.
 - Do not invent findings. An empty list is a valid answer.
-- Most serious first. `blocking` = the goal will be missed. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- One pass, at most ten findings, the gravest first. `blocking` only when the goal will be missed and nobody later would notice; only that sends the plan back. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- A finding about one task names it: `"task": "T3"`. What stays open is shown to those who do the work.
 - Topics listed in `skip_topics` are out, unless you see one concrete, severe danger.
 
 Answer with this JSON and nothing else:

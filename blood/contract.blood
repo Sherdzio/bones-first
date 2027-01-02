@@ -1,0 +1,2070 @@
+namespace bones_first.contract
+
+pub const CONTEXT_LIMIT: u64 = 100_000
+pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match std.json.Value.get_view(v, key) {
+        .Some(x) => .Some(x.to_owned()),
+        .None => .None,
+    }
+}
+
+pub fn has_field(v: std.json.Value, key: str) -> bool {
+    match object_keys(v) {
+        .Some(ks) => list_has(ks, key),
+        .None => false,
+    }
+}
+
+pub fn object_keys(v: std.json.Value) -> Option<std.Vec<str>> {
+    match v {
+        .Object { keys: ks, .. } => {
+            let out: std.Vec<str> = []
+            for k in ks.view_of() {
+                out.push(k.clone())
+            }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+pub fn list_items(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
+    if !std.json.Value.is_array(v) {
+        return .None
+    }
+    let out: std.Vec<std.json.Value> = []
+    for i in 0..std.json.Value.len(v) {
+        if std.json.Value.at_view(v, i) is .Some(item) {
+            out.push(item.to_owned())
+        }
+    }
+    .Some(out)
+}
+
+pub fn as_str(v: std.json.Value) -> Option<str> {
+    std.json.Value.as_str(v)
+}
+
+pub fn as_number_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Number { value } => .Some(value.text.clone()),
+        _ => .None,
+    }
+}
+
+pub fn as_number(v: std.json.Value) -> Option<f64> {
+    std.json.Value.as_f64(v)
+}
+
+pub fn as_int(v: std.json.Value) -> Option<i64> {
+    let opt = as_number_text(v)
+    if opt is .Some(t) {
+        if t.contains(".") || t.contains("e") || t.contains("E") {
+            return .None
+        }
+        return try {
+            let n = std.num.parse_i64(t)?
+            .Some(n)
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow {} => .None,
+        }
+    }
+    .None
+}
+
+pub fn is_null(v: std.json.Value) -> bool {
+    std.json.Value.is_null(v)
+}
+
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => (as_number(v) ?? 0.0) != 0.0,
+        .Str { .. } => std.json.Value.len(v) > 0,
+        .List { .. } => std.json.Value.len(v) > 0,
+        .Object { .. } => std.json.Value.len(v) > 0,
+    }
+}
+
+priv fn list_has(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn field_value(v: std.json.Value, key: str) -> std.json.Value {
+    field(v, key) ?? std.json.Value.Null
+}
+
+priv fn field_truthy(v: std.json.Value, key: str) -> bool {
+    match field(v, key) {
+        .Some(x) => truthy(x),
+        .None => false,
+    }
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> Option<str> {
+    match field(v, key) {
+        .Some(x) => as_str(x),
+        .None => .None,
+    }
+}
+
+priv fn field_str_eq(v: std.json.Value, key: str, want: str) -> bool {
+    match field_str(v, key) {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+priv fn field_str_list(v: std.json.Value, key: str) -> std.Vec<str> {
+    match field(v, key) {
+        .Some(x) => string_items(x),
+        .None => [],
+    }
+}
+
+priv fn string_items(v: std.json.Value) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    match list_items(v) {
+        .Some(items) => {
+            for item in items {
+                match as_str(item) {
+                    .Some(s) => out.push(s),
+                    .None => {},
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+priv fn list_of_objects(v: std.json.Value) -> Option<std.Vec<std.json.Value>> {
+    match list_items(v) {
+        .Some(items) => {
+            for i in 0..items.len() {
+                if !std.json.Value.is_object(items[i]) {
+                    return .None
+                }
+            }
+            .Some(items)
+        },
+        .None => .None,
+    }
+}
+
+priv fn squash_text(s: str) -> str {
+    let lower = std.text.lower(s)
+    let words = std.text.split_whitespace(lower)
+    std.text.join(words, " ")
+}
+
+priv fn char_count(s: str) -> u64 {
+    std.text.char_count(s)
+}
+
+pub fn text(v: std.json.Value, n: u64) -> bool {
+    match as_str(v) {
+        .Some(s) => {
+            let trimmed = std.text.trim(s)
+            char_count(trimmed) >= n && !trimmed.starts_with("TODO")
+        },
+        .None => false,
+    }
+}
+
+pub fn str_list(v: std.json.Value) -> bool {
+    match list_items(v) {
+        .Some(items) => {
+            for item in items {
+                match as_str(item) {
+                    .Some(s) => {
+                        if std.text.trim(s).is_empty() {
+                            return false
+                        }
+                    },
+                    .None => return false,
+                }
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn distinct(v: std.json.Value, n: u64) -> bool {
+    if !str_list(v) {
+        return false
+    }
+    let seen: std.Set<str> = std.Set.new()
+    match list_items(v) {
+        .Some(items) => {
+            for item in items {
+                if as_str(item) is .Some(s) {
+                    let trimmed = std.text.trim(s)
+                    if char_count(trimmed) >= 8 {
+                        seen.insert(squash_text(s))
+                    }
+                }
+            }
+        },
+        .None => {},
+    }
+    seen.len() >= n
+}
+
+pub fn plain(p: str) -> str {
+    let slash = std.text.replace(p, "\\", "/")
+    let n: u64 = slash.len()
+    let dot: u8 = '.'
+    let sep: u8 = '/'
+    let i: u64 = 0
+    while i + 1 < n && slash.byte(i) == dot && slash.byte(i + 1) == sep {
+        i += 2
+    }
+    if i == 0 {
+        slash
+    } else {
+        slash[i..].clone()
+    }
+}
+
+@derive(Copy, Eq)
+priv enum GlobTok {
+    SlashGlob
+    AnyGlob
+    Star
+    Question
+    Lit { cp: u32 }
+}
+
+@derive(Copy, Eq)
+priv struct GlobPos {
+    priv ti: u64
+    priv ci: u64
+}
+
+priv fn glob_lex(pattern: str) -> std.Vec<GlobTok> {
+    let p = bones_first.taskgraph.normalize(pattern)
+    let out: std.Vec<GlobTok> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == '*' {
+            if i + 1 < p.len() && p.byte(i + 1) == '*' {
+                if i + 2 < p.len() && p.byte(i + 2) == '/' {
+                    out.push(.SlashGlob)
+                    i += 3
+                } else {
+                    out.push(.AnyGlob)
+                    i += 2
+                }
+            } else {
+                out.push(.Star)
+                i += 1
+            }
+        } else if b == '?' {
+            out.push(.Question)
+            i += 1
+        } else {
+            let n = std.text.scalar_len(b)
+            let cp = std.text.scalar_at(p, i)
+            out.push(.Lit { cp })
+            i += n
+        }
+    }
+    out
+}
+
+priv fn scalar_items(s: str) -> std.Vec<u32> {
+    let out: std.Vec<u32> = []
+    for c: u32 in s.chars() {
+        out.push(c)
+    }
+    out
+}
+
+priv fn glob_match(pattern: str, rel: str) -> bool {
+    let toks = glob_lex(pattern)
+    let chars = scalar_items(rel)
+    let todo: std.Vec<GlobPos> = [GlobPos { ti: 0, ci: 0 }]
+    let seen: std.Vec<GlobPos> = []
+    while todo.len() > 0 {
+        let cur = todo.pop() ?? GlobPos { ti: 0, ci: 0 }
+        if seen.contains(cur) {
+            continue
+        }
+        seen.push(cur)
+        if cur.ti == toks.len() && cur.ci == chars.len() {
+            return true
+        }
+        if cur.ti == toks.len() {
+            continue
+        }
+        let ch: Option<u32> = if cur.ci < chars.len() {
+            .Some(chars[cur.ci])
+        } else {
+            .None
+        }
+        match toks[cur.ti] {
+            .Star => {
+                todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci })
+                if ch is .Some(c) && c != '/' {
+                    todo.push(GlobPos { ti: cur.ti, ci: cur.ci + 1 })
+                }
+            },
+            .AnyGlob => {
+                todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci })
+                if ch is .Some(c) && c != '\n' {
+                    todo.push(GlobPos { ti: cur.ti, ci: cur.ci + 1 })
+                }
+            },
+            .SlashGlob => {
+                todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci })
+                if ch is .Some(c) {
+                    if c != '\n' {
+                        todo.push(GlobPos { ti: cur.ti, ci: cur.ci + 1 })
+                    }
+                    if c == '/' {
+                        todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci + 1 })
+                    }
+                }
+            },
+            .Question => {
+                if ch is .Some(c) && c != '/' {
+                    todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci + 1 })
+                }
+            },
+            .Lit { cp } => {
+                if ch is .Some(c) && c == cp {
+                    todo.push(GlobPos { ti: cur.ti + 1, ci: cur.ci + 1 })
+                }
+            },
+        }
+    }
+    false
+}
+
+pub fn matches(rel: str, patterns: [str]) -> bool {
+    for p in patterns {
+        if glob_match(p, rel) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_strip_scope_byte(b: u8) -> bool {
+    b == '.' || b == '/' || b == '*' || b == '?'
+}
+
+pub fn matches_everything(p: str) -> bool {
+    let n = p.len()
+    let a = 0
+    while a < n && is_strip_scope_byte(p.byte(a)) {
+        a += 1
+    }
+    let b = n
+    while b > a && is_strip_scope_byte(p.byte(b - 1)) {
+        b -= 1
+    }
+    if a == b {
+        return true
+    }
+    glob_match(p, "zq/xq/wq.zzz") && glob_match(p, "vq/uq.yy")
+}
+
+priv fn hex_digit(mut out: str, n: u32) {
+    let code: u32 = if n < 10 {
+        48 + n
+    } else {
+        87 + n
+    }
+    std.text.push_scalar(mut out, code)
+}
+
+pub fn repr_str(s: str) -> str {
+    let has_single = false
+    let has_double = false
+    for c: u32 in s.chars() {
+        if c == 39 {
+            has_single = true
+        }
+        if c == 34 {
+            has_double = true
+        }
+    }
+    let quote: u32 = if has_single && !has_double {
+        34
+    } else {
+        39
+    }
+    let out = ""
+    std.text.push_scalar(mut out, quote)
+    for c: u32 in s.chars() {
+        if c == 9 {
+            out.push("\\t")
+        } else if c == 10 {
+            out.push("\\n")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 92 {
+            out.push("\\\\")
+        } else if c == quote {
+            std.text.push_scalar(mut out, 92)
+            std.text.push_scalar(mut out, quote)
+        } else if c < 32 || c == 127 {
+            out.push("\\x")
+            hex_digit(mut out, c / 16)
+            hex_digit(mut out, c % 16)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    std.text.push_scalar(mut out, quote)
+    out
+}
+
+priv fn number_repr(text: str) -> str {
+    if !text.contains(".") && !text.contains("e") && !text.contains("E") {
+        if text == "-0" {
+            return "0"
+        }
+        return text.clone()
+    }
+    let n = std.num.parse_f64(text) ?? 0.0
+    let out = ""
+    std.text.push_f64_shortest(mut out, n)
+    out
+}
+
+pub fn shown_value(v: std.json.Value) -> str {
+    match v {
+        .Null => "None",
+        .Bool { value } => if value { "True" } else { "False" },
+        .Number { value } => number_repr(value.text),
+        .Str { value } => value.clone(),
+        .List { .. } => repr_value(v),
+        .Object { .. } => repr_value(v),
+    }
+}
+
+pub fn repr_value(v: std.json.Value) -> str {
+    match v {
+        .Null => "None",
+        .Bool { value } => if value { "True" } else { "False" },
+        .Number { value } => number_repr(value.text),
+        .Str { value } => repr_str(value),
+        .List { .. } => {
+            let out = "["
+            match list_items(v) {
+                .Some(items) => {
+                    let i: u64 = 0
+                    for item in move items {
+                        if i > 0 {
+                            out.push(", ")
+                        }
+                        out.push(repr_value(item))
+                        i += 1
+                    }
+                },
+                .None => {},
+            }
+            out.push("]")
+            out
+        },
+        .Object { .. } => {
+            let out = "{"
+            let seen: std.Vec<str> = []
+            match object_keys(v) {
+                .Some(ks) => {
+                    let first = true
+                    for k in move ks {
+                        if !list_has(seen, k) {
+                            seen.push(k.clone())
+                            if !first {
+                                out.push(", ")
+                            }
+                            first = false
+                            out.push(repr_str(k))
+                            out.push(": ")
+                            out.push(repr_value(field_value(v, k)))
+                        }
+                    }
+                },
+                .None => {},
+            }
+            out.push("}")
+            out
+        },
+    }
+}
+
+pub fn repr_opt(v: Option<std.json.Value>) -> str {
+    match v {
+        .Some(x) => repr_value(x),
+        .None => "None",
+    }
+}
+
+pub fn shown_opt_value(v: Option<std.json.Value>) -> str {
+    match v {
+        .Some(x) => shown_value(x),
+        .None => "None",
+    }
+}
+
+priv fn repr_str_list(items: [str]) -> str {
+    let out = "["
+    let i: u64 = 0
+    for x in items {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(repr_str(x))
+        i += 1
+    }
+    out.push("]")
+    out
+}
+
+priv fn match_ascii(lows: [u32], pos: u64, lit: str) -> bool {
+    if pos + lit.len() > lows.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if lows[pos + i] != lit.byte(i).to_u32() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn match_word(lows: [u32], pos: u64, words: [str]) -> Option<u64> {
+    for w in words {
+        if match_ascii(lows, pos, w) {
+            return .Some(pos + w.len())
+        }
+    }
+    .None
+}
+
+priv fn is_word_cp(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+}
+
+priv fn vague_try(lows: [u32], i: u64) -> Option<u64> {
+    let n = lows.len()
+    if match_ascii(lows, i, "look") {
+        let p = i + 4
+        let q = if p < n && lows[p] == 115 {
+            p + 1
+        } else {
+            p
+        }
+        if q < n && lows[q] == 32 {
+            if match_word(lows, q + 1, ["good", "nice", "fine", "ok"]) is .Some(e) {
+                return .Some(e)
+            }
+        }
+    }
+    if match_ascii(lows, i, "good quality") {
+        return .Some(i + 12)
+    }
+    if match_ascii(lows, i, "high quality") {
+        return .Some(i + 12)
+    }
+    if match_ascii(lows, i, "work") {
+        let p = i + 4
+        let q = if p < n && lows[p] == 115 {
+            p + 1
+        } else {
+            p
+        }
+        if q < n && lows[q] == 32 {
+            if match_word(lows, q + 1, ["well", "fine", "properly", "correctly"]) is .Some(e) {
+                return .Some(e)
+            }
+        }
+    }
+    if match_ascii(lows, i, "as expected") {
+        return .Some(i + 11)
+    }
+    if match_ascii(lows, i, "is correct") {
+        return .Some(i + 10)
+    }
+    if match_ascii(lows, i, "user") && i + 5 < n && (lows[i + 4] == 45 || lows[i + 4] == 32) {
+        if match_ascii(lows, i + 5, "friendly") {
+            return .Some(i + 13)
+        }
+    }
+    if match_ascii(lows, i, "wygl") && i + 5 <= n && (lows[i + 4] == 97 || lows[i + 4] == 0x105) {
+        if match_ascii(lows, i + 5, "da dobrze") {
+            return .Some(i + 14)
+        }
+    }
+    if match_ascii(lows, i, "dzia") && i + 5 <= n && (lows[i + 4] == 108 || lows[i + 4] == 0x142) {
+        if i + 5 < n && lows[i + 5] == 97 && i + 6 < n && lows[i + 6] == 32 {
+            if match_word(lows, i + 7, ["dobrze", "poprawnie"]) is .Some(e) {
+                return .Some(e)
+            }
+        }
+    }
+    if match_ascii(lows, i, "dobra jako") && i + 11 < n && (lows[i + 10] == 115 || lows[i + 10] == 0x15b) {
+        if i + 11 < n && (lows[i + 11] == 99 || lows[i + 11] == 0x107) {
+            return .Some(i + 12)
+        }
+    }
+    .None
+}
+
+pub fn vague_search(s: str) -> Option<str> {
+    let orig: std.Vec<u32> = []
+    for c: u32 in s.chars() {
+        orig.push(c)
+    }
+    let lowered = std.text.lower(s)
+    let lows: std.Vec<u32> = []
+    for c: u32 in lowered.chars() {
+        lows.push(c)
+    }
+    if orig.len() != lows.len() {
+        return .None
+    }
+    for i in 0..orig.len() {
+        if i > 0 && is_word_cp(orig[i - 1]) {
+            continue
+        }
+        if vague_try(lows, i) is .Some(end) {
+            let hit = ""
+            for j in i..end {
+                std.text.push_scalar(mut hit, orig[j])
+            }
+            return .Some(hit)
+        }
+    }
+    .None
+}
+
+priv fn is_space_b(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+priv fn is_word_b(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+}
+
+priv fn lower_b(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+priv fn match_ci(cmd: str, pos: u64, lit: str) -> bool {
+    if pos + lit.len() > cmd.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if lower_b(cmd.byte(pos + i)) != lower_b(lit.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn exit_zero_rest(s: str, pos: u64) -> bool {
+    let i = pos
+    let n = s.len()
+    if i >= n || !is_space_b(s.byte(i)) {
+        return false
+    }
+    while i < n && is_space_b(s.byte(i)) {
+        i += 1
+    }
+    i + 1 == n && s.byte(i) == 48
+}
+
+priv fn strip_comment(cmd: str) -> str {
+    for j in 1..cmd.len() {
+        if cmd.byte(j) == 35 && is_space_b(cmd.byte(j - 1)) {
+            return cmd[0..(j - 1)].clone()
+        }
+    }
+    cmd.clone()
+}
+
+priv fn strip_scope_syntax(s: str) -> str {
+    let n = s.len()
+    let a = 0
+    while a < n && (s.byte(a) == 40 || s.byte(a) == 41 || s.byte(a) == 59) {
+        a += 1
+    }
+    let b = n
+    while b > a && (s.byte(b - 1) == 40 || s.byte(b - 1) == 41 || s.byte(b - 1) == 59) {
+        b -= 1
+    }
+    let mid: str = if a == b {
+        ""
+    } else {
+        s[a..b].clone()
+    }
+    let trimmed = std.text.trim(mid)
+    trimmed
+}
+
+priv fn trivial_match(s: str) -> bool {
+    if match_ci(s, 0, "true") && s.len() == 4 {
+        return true
+    }
+    if s.len() == 1 && s.byte(0) == 58 {
+        return true
+    }
+    if match_ci(s, 0, "exit") {
+        if s.len() == 4 {
+            return true
+        }
+        if exit_zero_rest(s, 4) {
+            return true
+        }
+    }
+    if match_ci(s, 0, "echo") {
+        if s.len() == 4 || !is_word_b(s.byte(4)) {
+            for i in 4..s.len() {
+                let b = s.byte(i)
+                if b == 38 || b == 124 || b == 59 {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    if match_ci(s, 0, "rem") {
+        if s.len() == 3 || !is_word_b(s.byte(3)) {
+            return !s.contains("\n")
+        }
+    }
+    if s.len() > 0 && s.byte(0) == 35 {
+        return !s.contains("\n")
+    }
+    false
+}
+
+priv fn tail_matches(body: str) -> bool {
+    let n = body.len()
+    if n == 4 && match_ci(body, 0, "true") {
+        return true
+    }
+    if n == 1 && body.byte(0) == 58 {
+        return true
+    }
+    if n >= 4 && match_ci(body, 0, "exit") {
+        if exit_zero_rest(body, 4) {
+            return true
+        }
+    }
+    if n >= 3 && match_ci(body, 0, "ver") {
+        let p = 3
+        while p < n && is_space_b(body.byte(p)) {
+            p += 1
+        }
+        if p < n && body.byte(p) == 62 {
+            p += 1
+            while p < n && is_space_b(body.byte(p)) {
+                p += 1
+            }
+            if p + 3 == n && match_ci(body, p, "nul") {
+                return true
+            }
+        }
+    }
+    if n >= 4 && match_ci(body, 0, "echo") {
+        if n == 4 || !is_word_b(body.byte(4)) {
+            for i in 4..n {
+                let b = body.byte(i)
+                if b == 38 || b == 124 || b == 59 {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn always_tail_ok(rest: str) -> bool {
+    let s = std.text.trim_start(rest)
+    let b = s.len()
+    while b > 0 && is_space_b(s.byte(b - 1)) {
+        b -= 1
+    }
+    while b > 0 && (s.byte(b - 1) == 59 || s.byte(b - 1) == 41) {
+        b -= 1
+    }
+    while b > 0 && is_space_b(s.byte(b - 1)) {
+        b -= 1
+    }
+    let body: str = if b == s.len() {
+        s
+    } else {
+        s[0..b].clone()
+    }
+    tail_matches(body)
+}
+
+priv fn always_ok(cmd: str) -> bool {
+    let n = cmd.len()
+    for i in 0..n {
+        let b = cmd.byte(i)
+        if b == 124 && i + 1 < n && cmd.byte(i + 1) == 124 {
+            if always_tail_ok(cmd[(i + 2)..].clone()) {
+                return true
+            }
+        }
+        if b == 59 {
+            if always_tail_ok(cmd[(i + 1)..].clone()) {
+                return true
+            }
+        }
+        if b == 38 {
+            let prev_ok = i == 0 || cmd.byte(i - 1) != 38
+            let next_ok = i + 1 == n || cmd.byte(i + 1) != 38
+            if prev_ok && next_ok {
+                if always_tail_ok(cmd[(i + 1)..].clone()) {
+                    return true
+                }
+            }
+        }
+    }
+    let j = 0
+    while j < n && !is_word_b(cmd.byte(j)) {
+        j += 1
+    }
+    if match_ci(cmd, j, "true") {
+        let p = j + 4
+        while p < n && is_space_b(cmd.byte(p)) {
+            p += 1
+        }
+        if p + 1 < n && cmd.byte(p) == 124 && cmd.byte(p + 1) == 124 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn never_fails(cmd: str) -> bool {
+    let bare = strip_comment(cmd)
+    let trimmed = std.text.trim(bare)
+    let mid = strip_scope_syntax(trimmed)
+    let cleaned = std.text.trim(mid)
+    trivial_match(cleaned) || always_ok(bare)
+}
+
+priv fn all_items_text(v: std.json.Value, n: u64) -> bool {
+    match list_items(v) {
+        .Some(items) => {
+            for item in items {
+                if !text(item, n) {
+                    return false
+                }
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn rules_of(c: std.json.Value) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    let kind = field_str(c, "kind") ?? ""
+    let small = field_str_eq(c, "size", "small")
+    if kind == "research" {
+        out.insert("sources")
+    } else if kind == "code" && !small {
+        if !bones_first.measure.no_frame(c) {
+            out.insert("conflicts")
+        }
+        out.insert("must_fail")
+    }
+    match field(c, "rules") {
+        .Some(rv) => {
+            for r in string_items(rv) {
+                out.insert(r.clone())
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn layers_of(c: std.json.Value) -> std.Vec<std.json.Value> {
+    let out: std.Vec<std.json.Value> = []
+    if !std.json.Value.is_object(c) {
+        return out
+    }
+    match field(c, "layers") {
+        .Some(lv) => {
+            match list_items(lv) {
+                .Some(items) => {
+                    for x in move items {
+                        if std.json.Value.is_object(x) {
+                            if std.json.Value.is_str(field_value(x, "id")) {
+                                out.push(x)
+                            }
+                        }
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn tasks_of(x: std.json.Value) -> std.Vec<std.json.Value> {
+    if !std.json.Value.is_object(x) {
+        return []
+    }
+    match field(x, "tasks") {
+        .Some(tv) => list_items(tv) ?? [],
+        .None => [],
+    }
+}
+
+pub fn replaced(ts: [std.json.Value]) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for t in ts {
+        match field(t, "replaces") {
+            .Some(rv) => {
+                for s in string_items(rv) {
+                    out.insert(s.clone())
+                }
+            },
+            .None => {},
+        }
+    }
+    out
+}
+
+priv fn state_allowed(state: std.json.Value, tid: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    if !truthy(state) || !std.json.Value.is_object(state) {
+        return out
+    }
+    match field(state, "tasks") {
+        .Some(tasks_val) => {
+            if std.json.Value.is_object(tasks_val) {
+                match field(tasks_val, tid) {
+                    .Some(task_state) => {
+                        if std.json.Value.is_object(task_state) {
+                            match field(task_state, "allowed") {
+                                .Some(allowed) => {
+                                    for s in string_items(allowed) {
+                                        out.push(s.clone())
+                                    }
+                                },
+                                .None => {},
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn writes_of(t: std.json.Value, state: std.json.Value) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for x in field_str_list(t, "writes") {
+        out.push(x.clone())
+    }
+    for x in field_str_list(t, "shares") {
+        out.push(x.clone())
+    }
+    match field_str(t, "id") {
+        .Some(tid) => {
+            for x in state_allowed(state, tid) {
+                out.push(x.clone())
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn sharpened_problems(c: std.json.Value, request: str) -> std.Vec<str> {
+    let x = field(c, "sharpened") ?? std.json.Value.Null
+    if !std.json.Value.is_object(x) {
+        return ["sharpened: first say what the user really wants (references/request.md)"]
+    }
+    let e: std.Vec<str> = []
+    let understood_val = field_value(x, "understood")
+    if !text(understood_val, 40) {
+        e.push("sharpened.understood: in your own words, what the user wants and which problem that solves")
+    } else if !request.is_empty() {
+        let own = squash_text(as_str(understood_val) ?? "")
+        let asked = squash_text(request)
+        if std.text.contains(asked, own) {
+            e.push("sharpened.understood: that is a copy of the request, not your understanding of it")
+        }
+    }
+    let planned = has_field(c, "results")
+    let prop_val = field_value(x, "professional")
+    if !planned && (!str_list(prop_val) || !distinct(prop_val, 2)) {
+        e.push("sharpened.professional: at least two things an expert would do here that the request does not mention")
+    }
+    let raw_val = field_value(x, "raw_material")
+    if !planned && (!str_list(raw_val) || !truthy(raw_val) || !all_items_text(raw_val, 1)) {
+        e.push("sharpened.raw_material: what an expert would start from (files, data, sources), not a summary of it")
+    }
+    if !planned && !text(field_value(x, "outside_check"), 20) {
+        e.push("sharpened.outside_check: what, apart from you and the user, would show that the result is right")
+    }
+    let proposals_ok = match field(x, "proposals") {
+        .Some(pv) => str_list(pv),
+        .None => true,
+    }
+    if !proposals_ok {
+        e.push("sharpened.proposals: ideas that go beyond the request, as a list of texts (they are not carried out)")
+    }
+    e
+}
+
+priv fn pipe_exempt_diff_cmp(cmd: str) -> bool {
+    let n = cmd.len()
+    for i in 0..n {
+        if cmd.byte(i) != 124 {
+            continue
+        }
+        let p = i + 1
+        while p < n && is_space_b(cmd.byte(p)) {
+            p += 1
+        }
+        if match_ci(cmd, p, "diff") || match_ci(cmd, p, "cmp") {
+            let q = if match_ci(cmd, p, "diff") {
+                p + 4
+            } else {
+                p + 3
+            }
+            if q < n && is_space_b(cmd.byte(q)) {
+                let rest_ok = for j in (q + 1)..n {
+                    let b = cmd.byte(j)
+                    if b == 124 || b == 59 || b == 38 {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if rest_ok {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn sanitize_cmd(cmd: str) -> str {
+    let out = ""
+    let n = cmd.len()
+    let i: u64 = 0
+    let last: u64 = 0
+    while i < n {
+        let b = cmd.byte(i)
+        if b == 39 || b == 34 || b == 96 {
+            let j = i + 1
+            while j < n && cmd.byte(j) != b {
+                j += 1
+            }
+            if j < n {
+                if i > last {
+                    out.push(cmd[last..i])
+                }
+                i = j + 1
+                last = i
+                continue
+            }
+        } else if b == 36 && i + 1 < n && cmd.byte(i + 1) == 40 {
+            let j = i + 2
+            while j < n && cmd.byte(j) != 40 && cmd.byte(j) != 41 {
+                j += 1
+            }
+            if j < n && cmd.byte(j) == 41 {
+                if i > last {
+                    out.push(cmd[last..i])
+                }
+                i = j + 1
+                last = i
+                continue
+            }
+        }
+        i += 1
+    }
+    if last < n {
+        out.push(cmd[last..n])
+    }
+    out
+}
+
+priv fn has_isolated_pipe(s: str) -> bool {
+    let n = s.len()
+    for i in 0..n {
+        if s.byte(i) == 124 {
+            let left_ok = i == 0 || s.byte(i - 1) != 124
+            let right_ok = i + 1 == n || s.byte(i + 1) != 124
+            if left_ok && right_ok {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_problems(k: std.json.Value, cid: str) -> std.Vec<str> {
+    let e: std.Vec<str> = []
+    let check_val = field_value(k, "check")
+    let cmd = as_str(check_val) ?? ""
+    let command_ok = text(check_val, 2) && !never_fails(cmd)
+    if !command_ok {
+        e.push("${cid}: check must be a real command that can fail")
+        if !std.json.Value.is_str(check_val) {
+            return e
+        }
+    }
+    let expect_nonstr = match field(k, "expect") {
+        .Some(ev) => !std.json.Value.is_str(ev),
+        .None => false,
+    }
+    if expect_nonstr {
+        e.push("${cid}: expect must be a text")
+    } else if !pipe_exempt_diff_cmp(cmd) {
+        let clean = sanitize_cmd(cmd)
+        if has_isolated_pipe(clean) && !field_truthy(k, "expect") {
+            e.push("${cid}: in a pipe only the last command counts - add expect, or drop the pipe")
+        }
+    }
+    match field(k, "timeout") {
+        .Some(tv) => {
+            let timeout_ok = match as_number(tv) {
+                .Some(n) => n > 0.0 && n <= 86400.0,
+                .None => false,
+            }
+            if !timeout_ok {
+                e.push("${cid}: timeout must be a number from 1 to 86400 seconds")
+            }
+        },
+        .None => {},
+    }
+    if field_truthy(k, "must_fail") && !text(field_value(k, "expect"), 2) {
+        e.push("${cid}: must_fail needs expect - the text that proves it failed for the right reason")
+    }
+    e
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_id_tail(b: u8) -> bool {
+    is_ascii_letter(b) || is_ascii_digit(b) || b == 95 || b == 45
+}
+
+priv fn valid_task_id(s: str) -> bool {
+    if s.len() < 1 || s.len() > 40 || !is_ascii_letter(s.byte(0)) {
+        return false
+    }
+    for i in 1..s.len() {
+        if !is_id_tail(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_layer_id(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    for i in 0..s.len() {
+        if !is_id_tail(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_reserved(name: str) -> bool {
+    if name == "lead" || name == "all" || name == "con" || name == "prn" || name == "aux" || name == "nul" {
+        return true
+    }
+    if name.len() == 4 {
+        let p3 = name[0..3]
+        let last = name.byte(3)
+        if (p3 == "com" || p3 == "lpt") && last >= 49 && last <= 57 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_card_field(k: str) -> bool {
+    k == "assumes" || k == "check" || k == "expect" || k == "gives" || k == "goal" || k == "id"
+        || k == "must_fail" || k == "name" || k == "needs" || k == "note" || k == "own_lead"
+        || k == "reads" || k == "replaces" || k == "result" || k == "second_look_of" || k == "shares" || k == "timeout" || k == "uses"
+        || k == "why_waits" || k == "writes"
+}
+
+priv fn card_fields_sorted() -> str {
+    "assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, second_look_of, shares, timeout, uses, why_waits, writes"
+}
+
+priv fn field_list_valid(v: std.json.Value, key: str) -> bool {
+    match field(v, key) {
+        .Some(x) => str_list(x),
+        .None => true,
+    }
+}
+
+priv fn shares_bad_pattern(p: str) -> bool {
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == 42 || b == 63 {
+            return true
+        }
+    }
+    if p.len() > 0 {
+        let last = p.byte(p.len() - 1)
+        return last == 47 || last == 92
+    }
+    false
+}
+
+priv fn is_skip_dir(seg: str) -> bool {
+    seg == ".git" || seg == ".hg" || seg == ".svn" || seg == ".bones" || seg == "node_modules"
+        || seg == "__pycache__" || seg == ".venv" || seg == "venv" || seg == ".pytest_cache"
+        || seg == ".mypy_cache" || seg == ".ruff_cache" || seg == ".tox" || seg == ".idea"
+        || seg == ".vscode"
+}
+
+priv fn skip_dirs_in(p: str) -> std.Vec<str> {
+    let found: std.Vec<str> = []
+    let pl = plain(p)
+    for seg in std.text.split(pl, "/") {
+        if is_skip_dir(seg) && !list_has(found, seg) {
+            found.push(seg.clone())
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn starts_bad_path(p: str) -> bool {
+    if p.len() == 0 {
+        return false
+    }
+    let b0 = p.byte(0)
+    if b0 == 47 || b0 == 92 || b0 == 126 {
+        return true
+    }
+    p.len() >= 2 && is_ascii_letter(b0) && p.byte(1) == 58
+}
+
+priv fn has_dotdot_segment(p: str) -> bool {
+    let start = 0
+    let n = p.len()
+    for i in 0..(n + 1) {
+        let at_sep = i == n || p.byte(i) == 47 || p.byte(i) == 92
+        if at_sep {
+            if i - start == 2 && p.byte(start) == 46 && p.byte(start + 1) == 46 {
+                return true
+            }
+            start = i + 1
+        }
+    }
+    false
+}
+
+priv fn match_exact(s: str, pos: u64, lit: str) -> bool {
+    if pos + lit.len() > s.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if s.byte(pos + i) != lit.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_bones_boundary_b(b: u8) -> bool {
+    is_space_b(b) || b == 34 || b == 39 || b == 61
+}
+
+priv fn check_uses_bones(cmd: str) -> bool {
+    let n = cmd.len()
+    for i in 0..n {
+        if !match_exact(cmd, i, ".bones") {
+            continue
+        }
+        if i + 6 >= n {
+            continue
+        }
+        let after = cmd.byte(i + 6)
+        if after != 47 && after != 92 {
+            continue
+        }
+        let plain_boundary = i == 0 || is_bones_boundary_b(cmd.byte(i - 1))
+        if plain_boundary {
+            return true
+        }
+        if i >= 2 && cmd.byte(i - 2) == 46 && cmd.byte(i - 1) == 47 {
+            if i == 2 || is_bones_boundary_b(cmd.byte(i - 3)) {
+                return true
+            }
+        }
+        if i >= 3 && cmd.byte(i - 3) == 92 && cmd.byte(i - 1) == 92 && cmd.byte(i - 2) != 10 {
+            if i == 3 || is_bones_boundary_b(cmd.byte(i - 4)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn join_needs_str(v: std.json.Value) -> str {
+    match list_items(v) {
+        .Some(items) => {
+            let parts: std.Vec<str> = []
+            for item in items {
+                parts.push(shown_value(item))
+            }
+            std.text.join(parts, ", ")
+        },
+        .None => match as_str(v) {
+            .Some(s) => {
+                let parts: std.Vec<str> = []
+                for c: u32 in s.chars() {
+                    parts.push(std.text.from_scalar(c))
+                }
+                std.text.join(parts, ", ")
+            },
+            .None => match object_keys(v) {
+                .Some(ks) => std.text.join(ks, ", "),
+                .None => shown_value(v),
+            },
+        },
+    }
+}
+
+priv fn task_from_json(t: std.json.Value) -> bones_first.taskgraph.Task {
+    bones_first.taskgraph.Task {
+        id: field_str(t, "id") ?? "",
+        needs: field_str_list(t, "needs"),
+        reads: field_str_list(t, "reads"),
+        writes: field_str_list(t, "writes"),
+        shares: field_str_list(t, "shares"),
+        uses: field_str_list(t, "uses"),
+        replaces: field_str_list(t, "replaces"),
+    }
+}
+
+pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> {
+    let lid = shown_opt_value(field(x, "id"))
+    let ts: std.Vec<std.json.Value> = match field(x, "tasks") {
+        .Some(tv) => match list_of_objects(tv) {
+            .Some(items) => items,
+            .None => return ["${lid}: tasks must be a list of cards"],
+        },
+        .None => return ["${lid}: tasks must be a list of cards"],
+    }
+    if ts.len() < 2 {
+        return ["${lid}: one task is no split; drop tasks or cut the layer into at least two"]
+    }
+    let e: std.Vec<str> = []
+    for t in ts {
+        let id_val = field_value(t, "id")
+        let tid = as_str(id_val) ?? ""
+        let low = std.text.lower(tid)
+        let tid_ok = std.json.Value.is_str(id_val) && valid_task_id(tid)
+            && !seen.contains_str(low) && !is_reserved(low)
+        if !tid_ok {
+            let tid_repr = repr_opt(field(t, "id"))
+            e.push("${lid}: every task needs a unique id such as T1 (got ${tid_repr})")
+            continue
+        }
+        seen.insert(low)
+        let unknown: std.Vec<str> = []
+        match object_keys(t) {
+            .Some(ks) => {
+                for k in move ks {
+                    if !is_card_field(k) && !list_has(unknown, k) {
+                        unknown.push(k)
+                    }
+                }
+            },
+            .None => {},
+        }
+        if !unknown.is_empty() {
+            unknown.sort()
+            let extra = std.text.join(unknown, ", ")
+            e.push("${tid}: unknown field ${extra} (known: ${card_fields_sorted()})")
+        }
+        if !text(field_value(t, "goal"), 15) {
+            e.push("${tid}: goal: what is true when this task is done, in at least 15 characters")
+        }
+        for k in ["reads", "writes", "needs", "uses", "assumes", "replaces", "shares"] {
+            if !field_list_valid(t, k) {
+                e.push("${tid}: ${k} must be a list of texts")
+            }
+        }
+        if !field_truthy(t, "writes") && !field_truthy(t, "shares") {
+            e.push("${tid}: writes: the files only this task changes")
+        } else if field_list_valid(t, "writes") && field_list_valid(t, "shares") {
+            let shares_list = field_str_list(t, "shares")
+            let writes_list = field_str_list(t, "writes")
+            for p in shares_list {
+                if shares_bad_pattern(p) {
+                    e.push("${tid}: shares ${repr_str(p)}: name single files, no patterns or folders")
+                }
+            }
+            for p in shares_list {
+                let pl = plain(p)
+                if p != pl {
+                    e.push("${tid}: shares ${repr_str(p)}: write it as ${repr_str(pl)}")
+                }
+            }
+            for p in shares_list {
+                if matches(p, writes_list) {
+                    e.push("${tid}: ${repr_str(p)} is in writes and in shares: a file others change too belongs only in shares")
+                }
+            }
+            for p in writes_of(t, std.json.Value.Null) {
+                let bad_dirs = skip_dirs_in(p)
+                if !bad_dirs.is_empty() {
+                    let dirs = std.text.join(bad_dirs, ", ")
+                    e.push("${tid}: ${repr_str(p)} lies in a folder that is never handed in (${dirs})")
+                }
+            }
+            for p in writes_list {
+                if matches_everything(p) {
+                    e.push("${tid}: pattern ${repr_str(p)} matches everything")
+                }
+            }
+            for p in writes_of(t, std.json.Value.Null) {
+                if starts_bad_path(p) || has_dotdot_segment(p) {
+                    e.push("${tid}: ${repr_str(p)} is not a path inside the project")
+                }
+            }
+        }
+        if !has_field(t, "reads") {
+            e.push("${tid}: reads: the files it has to understand (an empty list if there are none)")
+        }
+        if !has_field(t, "result") && !text(field_value(t, "gives"), 10) {
+            e.push("${tid}: gives: what the others get from it, exactly enough to rely on (names, format, units)")
+        }
+        if !has_field(t, "result") && !field_truthy(t, "assumes") {
+            e.push("${tid}: assumes: what it takes for granted (formats, units, names, empty cases)")
+        }
+        let cmsgs = check_problems(t, tid)
+        for msg in move cmsgs {
+            e.push(msg)
+        }
+        let check_text = shown_opt_value(field(t, "check"))
+        if check_uses_bones(check_text) {
+            e.push("${tid}: check uses a file in .bones/, which the worker's own copy does not have: put it into a normal project folder and name that in prepared")
+        }
+        if field_truthy(t, "needs") && !has_field(t, "second_look_of") && !text(field_value(t, "why_waits"), 20) {
+            let needs_text = join_needs_str(field_value(t, "needs"))
+            e.push("${tid}: why_waits: which result of ${needs_text} does it use? If they only change the same large file in different places, drop needs and name that file in shares of each")
+        }
+        let own_bad = match field(t, "own_lead") {
+            .Some(v) => !std.json.Value.is_bool(v),
+            .None => false,
+        }
+        if own_bad {
+            e.push("${tid}: own_lead: true or false")
+        }
+    }
+    if !e.is_empty() {
+        return e
+    }
+    let ids: std.Set<str> = std.Set.new()
+    for t in ts {
+        ids.insert(field_str(t, "id") ?? "")
+    }
+    for t in ts {
+        let tid = field_str(t, "id") ?? ""
+        for n in field_str_list(t, "needs") {
+            if !ids.contains_str(n) {
+                e.push("${tid}: needs unknown task ${n}")
+            }
+        }
+    }
+    for t in ts {
+        let tid = field_str(t, "id") ?? ""
+        let needs = field_str_list(t, "needs")
+        for n in field_str_list(t, "replaces") {
+            if !list_has(needs, n) {
+                e.push("${tid}: replaces ${n}, so ${n} has to be in needs")
+            }
+        }
+    }
+    for msg in second_look_problems(ts) {
+        e.push(msg.clone())
+    }
+    if !e.is_empty() {
+        return e
+    }
+    let tts: std.Vec<bones_first.taskgraph.Task> = []
+    for t in ts {
+        tts.push(task_from_json(t))
+    }
+    match bones_first.taskgraph.collisions(tts) {
+        .Ok(msgs) => msgs,
+        .Err(err) => ["${lid}: these tasks wait for each other in a circle: ${err.path}"],
+    }
+}
+
+priv fn covers(have: [str], want: [str]) -> bool {
+    for x in want {
+        if !list_has(have, x) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn second_look_problems(ts: [std.json.Value]) -> std.Vec<str> {
+    let e: std.Vec<str> = []
+    let looked: std.Vec<str> = []
+    for t in ts {
+        if !has_field(t, "second_look_of") {
+            continue
+        }
+        let tid = field_str(t, "id") ?? ""
+        let of = field_str(t, "second_look_of") ?? ""
+        let first: std.json.Value = .Null
+        for other in ts {
+            if field_str_eq(other, "id", of) && !has_field(other, "second_look_of") {
+                first = other.clone()
+            }
+        }
+        if std.json.Value.is_null(first) {
+            e.push("${tid}: second_look_of names no card of this layer that does the work")
+            continue
+        }
+        if !list_has(field_str_list(t, "needs"), of) || !list_has(field_str_list(t, "replaces"), of) {
+            e.push("${tid}: a second look at ${of} has ${of} in needs and in replaces")
+        }
+        let writes = writes_of(t, std.json.Value.Null)
+        if !covers(writes, writes_of(first, std.json.Value.Null)) {
+            e.push("${tid}: a second look may change what ${of} may change: give it the same writes and shares")
+        }
+        if !covers(bones_first.measure.card_results(t), bones_first.measure.card_results(first)) {
+            e.push("${tid}: give it the same result as ${of}")
+        }
+        looked.push(of.clone())
+    }
+    for t in ts {
+        let tid = field_str(t, "id") ?? ""
+        if has_field(t, "result") && !has_field(t, "second_look_of") && !list_has(looked, tid) {
+            e.push("${tid}: a card with result needs a second look: add a card with \"second_look_of\": \"${tid}\", needs and replaces [\"${tid}\"] and the same result, writes, shares and check")
+        }
+    }
+    e
+}
+
+priv struct Scale {
+    priv val: f64
+    priv shown: str
+}
+
+priv fn valid_scale(v: std.json.Value) -> Option<f64> {
+    let n = as_number(v)
+    if n is .Some(x) {
+        if x == 1.0 || x == 2.0 || x == 3.0 || x == 4.0 || x == 5.0 {
+            return .Some(x)
+        }
+    }
+    .None
+}
+
+priv fn valid_share(v: std.json.Value) -> bool {
+    match as_number(v) {
+        .Some(n) => n >= 0.0 && n <= 1.0,
+        .None => false,
+    }
+}
+
+priv fn limit_problem(c: std.json.Value, key: str, top: u64) -> Option<str> {
+    match field(c, key) {
+        .Some(v) => {
+            let top_i = top.to_i64()
+            let ok = match as_int(v) {
+                .Some(n) => n >= 1 && n <= top_i,
+                .None => false,
+            }
+            if ok {
+                .None
+            } else {
+                .Some("${key}: a whole number from 1 to ${top}")
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn facts_criterion_present(c: std.json.Value) -> bool {
+    let has = false
+    let last_truthy = false
+    for layer in layers_of(c) {
+        match field(layer, "criteria") {
+            .Some(cv) => {
+                if truthy(cv) {
+                    match list_items(cv) {
+                        .Some(items) => {
+                            for k in items {
+                                if std.json.Value.is_object(k) && field_truthy(k, "judge") {
+                                    has = true
+                                    last_truthy = field_truthy(k, "id")
+                                }
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    has && last_truthy
+}
+
+pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
+    let e: std.Vec<str> = []
+    if !std.json.Value.is_object(c) {
+        return ["contract must be a JSON object"]
+    }
+    if !text(field_value(c, "goal"), 15) {
+        e.push("goal: say in one sentence what will be true when this is done")
+    }
+    let kind_val = field_value(c, "kind")
+    let kind = as_str(kind_val) ?? ""
+    if !std.json.Value.is_str(kind_val)
+        || !(kind == "general" || kind == "code" || kind == "research") {
+        e.push("kind: one of general, code, research")
+    }
+    if field_str_eq(c, "size", "auto") {
+        return [bones_first.measure.AUTO_PROBLEM.clone()]
+    }
+    let small = field_str_eq(c, "size", "small")
+    let size_ok = match as_str(field_value(c, "size")) {
+        .Some(s) => s == "small" || s == "standard",
+        .None => false,
+    }
+    if !size_ok {
+        e.push("size: small or standard")
+    }
+    let allow_bad = match field(c, "allow_self_review") {
+        .Some(v) => !std.json.Value.is_bool(v),
+        .None => false,
+    }
+    if allow_bad {
+        e.push("allow_self_review: true or false")
+    }
+    for k in ["in_scope", "ignore", "prepared", "rules", "read_fully", "skip_topics", "out_of_scope"] {
+        if !field_list_valid(c, k) {
+            e.push("${k}: must be a list of texts")
+            return e
+        }
+    }
+    let unknown_rules: std.Vec<str> = []
+    for r in field_str_list(c, "rules") {
+        if r != "conflicts" && r != "must_fail" && r != "sources" {
+            unknown_rules.push(r.clone())
+        }
+    }
+    if !unknown_rules.is_empty() {
+        let msg = "rules: unknown "
+        msg.push(repr_str_list(unknown_rules))
+        msg.push(", use conflicts, must_fail, sources")
+        e.push(msg)
+    }
+    if !field_truthy(c, "in_scope") {
+        e.push("in_scope: list the file patterns this task may change, e.g. [\"src/**\", \"tests/**\"]")
+    }
+    let touch: std.Vec<str> = []
+    for layer in layers_of(c) {
+        match field(layer, "touch") {
+            .Some(tv) => {
+                if str_list(tv) {
+                    for p in string_items(tv) {
+                        touch.push(p.clone())
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    let pattern_sets: std.Vec<str> = []
+    for p in field_str_list(c, "in_scope") {
+        pattern_sets.push(p.clone())
+    }
+    for p in field_str_list(c, "ignore") {
+        pattern_sets.push(p.clone())
+    }
+    for p in field_str_list(c, "prepared") {
+        pattern_sets.push(p.clone())
+    }
+    for p in move touch {
+        pattern_sets.push(p)
+    }
+    for p in pattern_sets {
+        let trimmed = std.text.trim(p)
+        if trimmed.starts_with("TODO") {
+            e.push("in_scope: replace the TODO with real file patterns")
+        } else if matches_everything(p) {
+            e.push("pattern ${repr_str(p)} matches everything: that is not a scope")
+        }
+    }
+    if !small {
+        let sp = sharpened_problems(c, request)
+        for msg in move sp {
+            e.push(msg)
+        }
+    }
+    if limit_problem(c, "context_limit", 10_000_000) is .Some(msg) {
+        e.push(msg)
+    }
+    if limit_problem(c, "max_parallel", 1000) is .Some(msg) {
+        e.push(msg)
+    }
+    match field(c, "max_unverified_share") {
+        .Some(sv) => {
+            if !valid_share(sv) {
+                e.push("max_unverified_share: a number from 0 to 1")
+            }
+        },
+        .None => {},
+    }
+    let qs: std.Vec<std.json.Value> = match field(c, "questions") {
+        .None => [],
+        .Some(qv) => {
+            match list_of_objects(qv) {
+                .Some(items) => items,
+                .None => {
+                    e.push("questions: must be a list of objects")
+                    return e
+                },
+            }
+        },
+    }
+    for q in qs {
+        if !text(field_value(q, "q"), 5) {
+            e.push("questions: every entry needs q, the question itself")
+        }
+        let q_repr = repr_opt(field(q, "q"))
+        let st_val = field_value(q, "status")
+        let st = as_str(st_val) ?? ""
+        let st_ok = std.json.Value.is_str(st_val) && (st == "open" || st == "answered" || st == "assumed")
+        if !st_ok {
+            e.push("question ${q_repr}: status must be open, answered or assumed")
+        } else if st == "open" {
+            e.push("question still open: ${q_repr} - write your answer or your assumption (status assumed)")
+        } else if !text(field_value(q, "answer"), 2) {
+            e.push("question ${q_repr}: write the answer or the assumption")
+        }
+    }
+    if has_field(c, "results") {
+        for msg in bones_first.measure.result_problems(c) {
+            e.push(msg.clone())
+        }
+    }
+    let ls: std.Vec<std.json.Value> = match field(c, "layers") {
+        .Some(lv) => {
+            match list_of_objects(lv) {
+                .Some(items) => {
+                    if items.is_empty() {
+                        e.push("layers: a list of layers, the big picture first")
+                        return e
+                    }
+                    items
+                },
+                .None => {
+                    e.push("layers: a list of layers, the big picture first")
+                    return e
+                },
+            }
+        },
+        .None => {
+            e.push("layers: a list of layers, the big picture first")
+            return e
+        },
+    }
+    if small && ls.len() != 1 {
+        e.push("size small has exactly one layer; use standard for more")
+    }
+    if !small && ls.len() < 2 {
+        e.push("size standard needs at least two layers: the whole first, details later")
+    }
+    let whole: std.Vec<str> = []
+    for i in 1..ls.len() {
+        if tasks_of(ls[i]).is_empty() {
+            whole.push(shown_opt_value(field(ls[i], "id")))
+        }
+    }
+    if !small && !whole.is_empty() && !text(field_value(c, "why_no_split"), 25) {
+        let names = std.text.join(whole, ", ")
+        e.push("why_no_split: ${names} has no tasks. Look for parts that do not wait for each other and give them cards (references/split.md), or say why one agent has to do it all")
+    }
+    let ids: std.Set<str> = std.Set.new()
+    let crit: std.Set<str> = std.Set.new()
+    let scales: std.Vec<Scale> = []
+    let negatives: u64 = 0
+    let task_ids: std.Set<str> = std.Set.new()
+    for i in 0..ls.len() {
+        let x = ls[i].clone()
+        let lid_val = field_value(x, "id")
+        let lid = as_str(lid_val) ?? ""
+        let lid_ok = std.json.Value.is_str(lid_val) && valid_layer_id(lid) && !ids.contains_str(lid)
+        if !lid_ok {
+            let n = i + 1
+            e.push("layer ${n}: needs a unique id such as L${n}")
+            continue
+        }
+        ids.insert(lid.clone())
+        if !text(field_value(x, "name"), 3) {
+            e.push("${lid}: name is missing")
+        }
+        let scale_val = field_value(x, "scale")
+        match valid_scale(scale_val) {
+            .Some(num) => {
+                scales.push(Scale { val: num, shown: repr_value(scale_val) })
+            },
+            .None => {
+                e.push("${lid}: scale must be 1 (the whole) to 5 (finest detail)")
+            },
+        }
+        let touch_ok = match field(x, "touch") {
+            .Some(tv) => str_list(tv),
+            .None => true,
+        }
+        if !touch_ok {
+            e.push("${lid}: touch must be a list of file patterns")
+            return e
+        }
+        if has_field(x, "tasks") {
+            if i == 0 && !small && !bones_first.measure.no_frame(c) {
+                e.push("${lid}: the first layer is one piece of work: it settles what the tasks rely on")
+            }
+            let tmsgs = task_problems(x, mut task_ids)
+            for msg in move tmsgs {
+                e.push(msg)
+            }
+        }
+        let cs: std.Vec<std.json.Value> = match field(x, "criteria") {
+            .Some(cv) => {
+                match list_of_objects(cv) {
+                    .Some(items) => items,
+                    .None => {
+                        e.push("${lid}: needs at least one criterion")
+                        continue
+                    },
+                }
+            },
+            .None => {
+                e.push("${lid}: needs at least one criterion")
+                continue
+            },
+        }
+        if cs.is_empty() {
+            e.push("${lid}: needs at least one criterion")
+            continue
+        }
+        for k in cs {
+            let cid_val = field_value(k, "id")
+            let cid = as_str(cid_val) ?? ""
+            let cid_ok = std.json.Value.is_str(cid_val)
+                && !std.text.trim(cid).is_empty() && !crit.contains_str(cid)
+            if !cid_ok {
+                let cid_repr = repr_opt(field(k, "id"))
+                e.push("${lid}: every criterion needs a unique id (got ${cid_repr})")
+                continue
+            }
+            crit.insert(cid.clone())
+            let text_val = field_value(k, "text")
+            if !text(text_val, 12) && !bones_first.measure.is_request_text(c, k) {
+                e.push("${cid}: say what must be true, measurable or visible")
+            } else if !bones_first.measure.is_request_text(c, k) {
+                let s = as_str(text_val) ?? ""
+                match vague_search(s) {
+                    .Some(hit) => {
+                        e.push("${cid}: '${hit}' cannot be checked - name the number, file or thing one would see")
+                    },
+                    .None => {},
+                }
+            }
+            let check_truth = field_truthy(k, "check")
+            let judge_truth = field_truthy(k, "judge")
+            if check_truth == judge_truth {
+                e.push("${cid}: needs exactly one of check (a command) or judge (a question for the verifier)")
+            } else if check_truth {
+                let cmsgs = check_problems(k, cid)
+                for msg in move cmsgs {
+                    e.push(msg)
+                }
+                if field_truthy(k, "must_fail") {
+                    negatives += 1
+                }
+            } else {
+                if !text(field_value(k, "judge"), 12) {
+                    e.push("${cid}: judge must be a question a stranger can answer by looking")
+                }
+                let watch_ok = match field(k, "watch") {
+                    .Some(wv) => str_list(wv) && truthy(wv),
+                    .None => false,
+                }
+                if !watch_ok {
+                    e.push("${cid}: watch lists the files whose change makes this verdict out of date")
+                }
+                let recheck_ok = match field(k, "recheck") {
+                    .Some(rv) => match as_str(rv) {
+                        .Some(s) => s == "now" || s == "at_finish",
+                        .None => false,
+                    },
+                    .None => true,
+                }
+                if !recheck_ok {
+                    e.push("${cid}: recheck must be now or at_finish")
+                }
+            }
+        }
+    }
+    if e.is_empty() {
+        let idx: u64 = 1
+        while idx + 1 < ls.len() {
+            let x = ls[idx].clone()
+            let y = ls[idx + 1].clone()
+            let made: std.Vec<str> = field_str_list(x, "touch")
+            for t in tasks_of(x) {
+                for p in writes_of(t, std.json.Value.Null) {
+                    made.push(p.clone())
+                }
+            }
+            if !made.is_empty() {
+                for t in tasks_of(y) {
+                    if !field_truthy(t, "needs") && !text(field_value(t, "why_waits"), 20) {
+                        let reads = field_str_list(t, "reads")
+                        if bones_first.taskgraph.shared(made, reads) is .None {
+                            let tid = shown_opt_value(field(t, "id"))
+                            let lid = shown_opt_value(field(x, "id"))
+                            e.push("${tid}: it reads nothing that ${lid} makes, so why does it wait for that layer? Give it a card in ${lid}, or say in why_waits which result it uses")
+                        }
+                    }
+                }
+            }
+            idx += 1
+        }
+    }
+    if !scales.is_empty() && scales.len() == ls.len() {
+        if scales[0].val != 1.0 && !bones_first.measure.no_frame(c) {
+            e.push("the first layer must have scale 1: start with the whole")
+        }
+        let descending = false
+        for j in 1..scales.len() {
+            if scales[j].val < scales[j - 1].val {
+                descending = true
+            }
+        }
+        if descending {
+            let shown: std.Vec<str> = []
+            for s in scales {
+                shown.push(s.shown.clone())
+            }
+            let inner = std.text.join(shown, ", ")
+            e.push("layers go from detail back to the big picture (scales [${inner}]); order them 1 -> 5")
+        }
+        if !small && scales[scales.len() - 1].val == 1.0 {
+            e.push("all layers have scale 1: give later, finer layers a higher scale")
+        }
+    }
+    let rules = rules_of(c)
+    if rules.contains_str("sources") && !small && !facts_criterion_present(c) {
+        e.push("facts need a reader: at least one criterion with judge and watch, best in the last layer. Its verifier also compares the claims with their sources, which no command can do")
+    }
+    if rules.contains_str("must_fail") && negatives == 0 {
+        let any_tasks = false
+        for layer in ls {
+            if !tasks_of(layer).is_empty() {
+                any_tasks = true
+            }
+        }
+        if !any_tasks {
+            e.push("at least one must_fail check is needed: prove that a wrong result is caught")
+        }
+    }
+    e
+}
+
+priv fn positive_json_int(v: std.json.Value) -> Option<u64> {
+    let opt = as_number_text(v)
+    if opt is .Some(t) {
+        if t.contains(".") || t.contains("e") || t.contains("E") || t.starts_with("-") {
+            return .None
+        }
+        let n = try {
+            std.num.parse_u64(t)?
+        } catch {
+            std.Malformed { .. } => 0,
+            std.Overflow {} => 0,
+        }
+        if n > 0 {
+            return .Some(n)
+        }
+    }
+    .None
+}
+
+pub fn user_limit(roles: std.json.Value) -> u64 {
+    if !std.json.Value.is_object(roles) {
+        return CONTEXT_LIMIT
+    }
+    match field(roles, "context") {
+        .Some(v) => match positive_json_int(v) {
+            .Some(n) => n,
+            .None => CONTEXT_LIMIT,
+        },
+        .None => CONTEXT_LIMIT,
+    }
+}
+
+pub fn user_skips(roles: std.json.Value) -> std.Vec<str> {
+    if !std.json.Value.is_object(roles) {
+        return []
+    }
+    match field(roles, "skip_topics") {
+        .Some(v) => {
+            if str_list(v) {
+                string_items(v)
+            } else {
+                []
+            }
+        },
+        .None => [],
+    }
+}

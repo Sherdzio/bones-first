@@ -1,0 +1,587 @@
+namespace bones_first.io
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn put_bytes(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    match try std.path.parent_in(std.path.host_flavor(), path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.Fs.write(path, bytes)?
+}
+
+priv fn append_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+priv fn read_text_at(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn exit_cmd(code: i64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "exit /b ${code}"
+    } else {
+        "exit ${code}"
+    }
+}
+
+priv fn sleep_cmd(seconds: u64) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "ping -n ${seconds + 1} 127.0.0.1 > nul"
+    } else {
+        "sleep ${seconds}"
+    }
+}
+
+priv fn echo_var_cmd(name: str) -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        "echo %${name}%"
+    } else {
+        "echo $$$name"
+    }
+}
+
+priv fn lock_serializes(lockpath: str) -> bool needs { std.sys.Fs } fails { Error } {
+    match try_lock(lockpath)? {
+        .Some(held) => {
+            defer unlock(move held)
+            match try_lock(lockpath)? {
+                .Some(second) => {
+                    unlock(move second)
+                    false
+                }
+                .None => true,
+            }
+        }
+        .None => false,
+    }
+}
+
+priv fn lock_once(lockpath: str) -> bool needs { std.sys.Fs } fails { Error } {
+    match try_lock(lockpath)? {
+        .Some(held) => {
+            unlock(move held)
+            true
+        }
+        .None => false,
+    }
+}
+
+priv fn log_once(root: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let held = log_lock(root, "log.lock", 1000)?
+    unlock(move held)
+    true
+}
+
+test "digest matches the golden values" {
+    let v0 = std.json.Value.parse("{\"b\": 1, \"a\": [true, null, \"x\"], \"c\": {\"z\": 2, \"y\": 3}}")?
+    assert digest(v0) == "d3c7c219f797f32c"
+    let v1 = std.json.Value.parse("{\"msg\": \"héllo 😀\\n\\t\", \"n\": -12, \"f\": 1.5}")?
+    assert digest(v1) == "a76a30342951fa06"
+    let v2 = std.json.Value.parse("{\"empty_list\": [], \"empty_obj\": {}, \"zero\": 0, \"negzero\": -0.0}")?
+    assert digest(v2) == "ab1a2f55980eb0e0"
+    let v3 = std.json.Value.parse("{\"floats\": [1.0, 0.1, 1e20, 1e-5, 1.5e-7, 100.0]}")?
+    assert digest(v3) == "5bfaacecac50aa54"
+    let v4 = std.json.Value.parse("{\"key\\u00e9\": \"v\\u4e2d\", \"z\": null}")?
+    assert digest(v4) == "a864a74a5830e6d6"
+    let v5 = std.json.Value.parse("{\"control\": \"\\u0000\\b\\u000b\\u001f\\u007f\"}")?
+    assert digest(v5) == "12a4abd2a4e7263d"
+}
+
+test "write_json pretty and read_json round trip" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-json")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let path: str = std.path.join_in(std.path.host_flavor(), root, "state.json")
+        let value = std.json.Value.parse("{\"b\": 1, \"a\": [true, null, \"x\"], \"c\": {\"z\": 2, \"y\": 3}}")?
+        write_json(path, value)?
+        let text = read_text_at(root, "state.json")?
+        let want = "{\n  \"b\": 1,\n  \"a\": [\n    true,\n    null,\n    \"x\"\n  ],\n  \"c\": {\n    \"z\": 2,\n    \"y\": 3\n  }\n}\n"
+        assert text == want
+        let back = read_json(path, "state")?
+        assert digest(back) == "d3c7c219f797f32c"
+        let upath: str = std.path.join_in(std.path.host_flavor(), root, "unicode.json")
+        let uvalue = std.json.Value.parse("{\"msg\": \"héllo 😀\\n\\t\", \"n\": -12, \"f\": 1.5}")?
+        write_json(upath, uvalue)?
+        let utext = read_text_at(root, "unicode.json")?
+        assert utext == "{\n  \"msg\": \"héllo 😀\\n\\t\",\n  \"n\": -12,\n  \"f\": 1.5\n}\n"
+        assert digest(read_json(upath, "unicode")?) == "a76a30342951fa06"
+    }
+}
+
+test "read_json errors and BOM" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-jsonerr")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let missing: str = std.path.join_in(std.path.host_flavor(), root, "missing.json")
+        let missing_ok = match try read_json(missing, "config") {
+            .Ok(_) => false,
+            .Err(e) => e.kind == .Missing,
+        }
+        assert missing_ok
+        let badpath: str = std.path.join_in(std.path.host_flavor(), root, "bad.json")
+        put_text(root, "bad.json", "{not json")?
+        let bad_ok = match try read_json(badpath, "config") {
+            .Ok(_) => false,
+            .Err(e) => e.kind == .BadJson,
+        }
+        assert bad_ok
+        let bom: Vec<u8> = b"\xef\xbb\xbf{\"a\": 1}"
+        put_bytes(root, "bom.json", bom)?
+        let bompath: str = std.path.join_in(std.path.host_flavor(), root, "bom.json")
+        let v = read_json(bompath, "config")?
+        assert field_value(v, "a") is .Some(_)
+    }
+}
+
+test "file_hash text CRLF binary and quick_hash" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-hash")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "crlf.txt", "hello\r\nworld\r\n")?
+        put_text(root, "lf.txt", "hello\nworld\n")?
+        let binv: Vec<u8> = b"\x00\r\nA"
+        put_bytes(root, "bin.dat", binv)?
+        let p1: str = std.path.join_in(std.path.host_flavor(), root, "crlf.txt")
+        let p2: str = std.path.join_in(std.path.host_flavor(), root, "lf.txt")
+        let p3: str = std.path.join_in(std.path.host_flavor(), root, "bin.dat")
+        assert file_hash(p1)? == "4a1e67f2fe1d1cc7"
+        assert file_hash(p2)? == "4a1e67f2fe1d1cc7"
+        assert file_hash(p3)? == "338e4b4376d1b0e8"
+        assert quick_hash(p1)? == "4a1e67f2fe1d1cc7"
+        let missing_ok = match try file_hash(std.path.join_in(std.path.host_flavor(), root, "gone.txt")) {
+            .Ok(_) => false,
+            .Err(e) => e.kind == .Missing,
+        }
+        assert missing_ok
+    }
+}
+
+test "glob matching follows the golden rules" {
+    assert !glob_match("src/a.py", "*.py")
+    assert glob_match("src/a.py", "src/*.py")
+    assert glob_match("src/a.py", "**/*.py")
+    assert glob_match("a.py", "**/*.py")
+    assert glob_match("src/sub/a.py", "src/**")
+    assert glob_match("src/sub/a.py", "src/")
+    assert glob_match("src/a/b.txt", "src/**/b.txt")
+    assert glob_match("src/a/b.txt", "src/**b.txt")
+    assert glob_match("abc.txt", "a?c.txt")
+    assert !glob_match("abc.txt", "a[b]c.txt")
+    assert glob_match("x/y/z", "./x/**")
+    assert glob_match("x/y/z", "x\\**")
+    assert matches("src/a.py", ["*.py", "src/*.py"])
+    assert !matches("src/a.py", ["*.py"])
+    assert matches_everything("*")
+    assert !matches_everything("src/*.rs")
+}
+
+test "manifest skip ignore changed and watch_hash" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-man")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "src/a.txt", "hello\r\nworld\r\n")?
+        let binv: Vec<u8> = b"\x00\r\nA"
+        put_bytes(root, "src/b.bin", binv)?
+        put_text(root, "docs/readme.md", "doc\n")?
+        put_text(root, "docs/other.md", "other\r\n")?
+        put_text(root, "src/.hidden.txt", "hidden\n")?
+        put_text(root, "src/note.tmp", "tmp\n")?
+        put_text(root, "build/tmp.txt", "build\n")?
+        put_text(root, "node_modules/x.js", "x\n")?
+        put_text(root, ".git/config", "cfg\n")?
+        put_text(root, ".DS_Store", "ds\n")?
+        put_text(root, "skip.pyc", "pyc\n")?
+        let man = manifest(root, ["build/**", "*.tmp"])
+        let expected: Vec<(str, str)> = [
+            ("docs/other.md", "7e4fa2eb8c7ac089"),
+            ("docs/readme.md", "30a4ab973ef8fd56"),
+            ("src/.hidden.txt", "e084a3683ef795d1"),
+            ("src/a.txt", "4a1e67f2fe1d1cc7"),
+            ("src/b.bin", "338e4b4376d1b0e8"),
+            ("src/note.tmp", "613306d0912cda4c"),
+        ]
+        assert man == expected
+        assert watch_hash(man, ["**"]) == "86ae33bcfe48bd49"
+        assert watch_hash(man, ["src/*.txt", "docs/**"]) == "44fccee99f3a65a3"
+        let old: Vec<(str, str)> = [("a", "1"), ("b", "2"), ("gone", "x")]
+        let nw: Vec<(str, str)> = [("b", "3"), ("c", "4")]
+        let diff = changed(old, nw)
+        let want_diff: Vec<str> = ["a", "b", "c", "gone"]
+        assert diff == want_diff
+        let same: Vec<(str, str)> = [("a", "1")]
+        assert changed(same, same).len() == 0
+    }
+}
+
+test "inside find_root and P" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-path")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, ".bones/state", "x\n")?
+        put_text(root, "nested/deep/file.txt", "hi\n")?
+        let root_resolved: str = std.path.resolve(root)?
+        let nested: str = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), root, "nested"), "deep")
+        assert find_root(nested) == .Some(root_resolved.clone())
+        let in_ok = inside(root, "nested/deep/file.txt")
+        let want_full: str = std.path.resolve(std.path.join_in(std.path.host_flavor(), root, "nested/deep/file.txt"))?
+        match in_ok {
+            .Some(p) => assert p == want_full,
+            .None => assert false,
+        }
+        assert inside(root, "../escape.txt") is .None
+        assert inside(root, ".") == .Some(root_resolved.clone())
+        let base_bones: str = std.path.join_in(std.path.host_flavor(), root, ".bones")
+        assert P(root, []) == base_bones
+        let out_file: str = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base_bones, "out"), "1.txt")
+        assert P(root, ["out", "1.txt"]) == out_file
+    }
+}
+
+test "try_lock and log_lock serialize and unlock" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-lock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, ".bones/state", "x\n")?
+        let lockpath: str = P(root, ["test.lock"])
+        assert lock_serializes(lockpath)?
+        assert lock_once(lockpath)?
+        assert log_once(root)?
+        assert log_once(root)?
+    }
+}
+
+test "load_log record chain partial line and tamper" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-log")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, ".bones/state", "x\n")?
+        let d1 = std.json.Value.parse("{\"a\": 1}")?
+        record(root, "start", d1)?
+        let d2 = std.json.Value.parse("{\"msg\": \"next\"}")?
+        record(root, "step", d2)?
+        let log = load_log(root)?
+        assert log.len() == 2
+        let n1 = field_value(log[0], "n")
+        match n1 {
+            .Some(v) => assert v.as_u64() == .Some(1),
+            .None => assert false,
+        }
+        let t1 = field_value(log[0], "type")
+        match t1 {
+            .Some(v) => assert v.as_str() == .Some("start"),
+            .None => assert false,
+        }
+        let prev2 = field_value(log[1], "prev")
+        let hash1 = field_value(log[0], "hash")
+        match prev2 {
+            .Some(pv) => match hash1 {
+                .Some(hv) => assert pv.as_str() == hv.as_str(),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+        append_text(root, ".bones/log.jsonl", "{\"partial\":")?
+        let log2 = load_log(root)?
+        assert log2.len() == 2
+        let d3 = std.json.Value.parse("{\"a\": 3}")?
+        record(root, "after_partial", d3)?
+        let log3 = load_log(root)?
+        assert log3.len() == 3
+        let text = read_text_at(root, ".bones/log.jsonl")?
+        assert !std.text.contains(text, "{\"partial\":")
+        assert std.text.ends_with(text, "\n")
+        let path: str = P(root, ["log.jsonl"])
+        let tampered: str = text.replace("\"data\": {\"a\": 1}", "\"data\": {\"a\": 9}")
+        assert tampered != text
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(tampered))?
+        let bad = match try load_log(root) {
+            .Ok(_) => false,
+            .Err(e) => e.kind == .CorruptLog,
+        }
+        assert bad
+        let ok_entry = std.json.Value.parse("{\"n\": 1, \"time\": \"2020-01-01T00:00:00Z\", \"type\": \"x\", \"data\": {\"a\": 1}, \"prev\": \"0000000000000000\"}")?
+        assert entry_hash(ok_entry) == "702e298a1b53e56a"
+    }
+}
+
+test "run_command echo code stderr env stdin timeout" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-cmd")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let noenv: [(str, Option<str>)] = []
+        let (code, out) = run_command("echo hello", root, 10, .None, noenv)?
+        assert code == .Some(0)
+        assert std.text.contains(out, "hello")
+        let (code2, _) = run_command(exit_cmd(3), root, 10, .None, [])?
+        assert code2 == .Some(3)
+        let mix = if std.sys.host_is_windows() { "echo out & echo err 1>&2" } else { "echo out; echo err 1>&2" }
+        let (code3, out3) = run_command(mix, root, 10, .None, [])?
+        assert code3 == .Some(0)
+        assert std.text.contains(out3, "out")
+        assert std.text.contains(out3, "err")
+        let reader = if std.sys.host_is_windows() { "findstr \"^\"" } else { "cat" }
+        let (code4, out4) = run_command(reader, root, 10, .Some("alpha\nbeta\n"), [])?
+        assert code4 == .Some(0)
+        assert std.text.contains(out4, "alpha")
+        assert std.text.contains(out4, "beta")
+        let env_override: [(str, Option<str>)] = [("BONES_IO_TEST_VAR", .Some("xyz"))]
+        let (code5, out5) = run_command(echo_var_cmd("BONES_IO_TEST_VAR"), root, 10, .None, env_override)?
+        assert code5 == .Some(0)
+        assert std.text.contains(out5, "xyz")
+        let (code6, out6) = run_command(echo_var_cmd("BONES"), root, 10, .None, [])?
+        assert code6 == .Some(0)
+        assert std.text.contains(out6, "1")
+        let (code7, _) = run_command(sleep_cmd(6), root, 1, .None, [])?
+        assert code7 is .None
+    }
+}
+
+test "run_command timeout kills descendants and keeps partial output" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-timeout")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let cmd = if std.sys.host_is_windows() {
+            "echo partial-before-timeout & ping -n 3 127.0.0.1 > nul & echo alive > marker.txt".clone()
+        } else {
+            "echo partial-before-timeout; sleep 2; echo alive > marker.txt".clone()
+        }
+        let (code, out) = run_command(cmd.clone(), root, 1, .None, [])?
+        assert code is .None
+        assert std.text.contains(out.clone(), "partial-before-timeout")
+        let n = keep_output(root, cmd, code, out)?
+        assert n == 1
+        let kept = read_text_at(root, ".bones/out/1.txt")?
+        assert std.text.contains(kept, "partial-before-timeout")
+        std.sys.Clock.sleep(std.time.millis(1800))
+        let marker = std.path.join_in(std.path.host_flavor(), root, "marker.txt")
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "run_command sets git ceiling in task copies" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-git")?
+        defer std.test.TempDir.close_quiet(move t)
+        let proj: str = t.path()
+        let noenv: [(str, Option<str>)] = []
+        let (init_code, _) = run_command("git init -q", proj, 20, .None, [])?
+        assert init_code == .Some(0)
+        let work = std.path.join_in(std.path.host_flavor(), proj, ".bones")
+        let work2 = std.path.join_in(std.path.host_flavor(), work, "work")
+        let copy = std.path.join_in(std.path.host_flavor(), work2, "T1")
+        std.sys.Fs.make_dir_all(copy.clone())?
+        let (code, out) = run_command("git rev-parse --show-toplevel", copy, 20, .None, [])?
+        assert code != .Some(0)
+        assert !std.text.contains(out, "bones-io-git")
+    }
+}
+
+test "task copy path detection covers both separators" {
+    assert is_task_copy_path("C:\\proj\\.bones\\work\\T1")
+    assert is_task_copy_path("/home/p/.bones/work/T1/sub")
+    assert is_task_copy_path("/home/p/.bones/work")
+    assert !is_task_copy_path("/home/p/.bones/workx/T1")
+    assert !is_task_copy_path("/home/p/proj")
+}
+
+test "keep_output numbering and normalized newlines" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-out")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let n1 = keep_output(root, "echo hi", .Some(0), "hello\r\nworld\n")?
+        assert n1 == 1
+        let got1 = read_text_at(root, ".bones/out/1.txt")?
+        assert got1 == "$ echo hi\n[exit 0]\nhello\nworld\n"
+        let n2 = keep_output(root, "bad", .None, "oops\n")?
+        assert n2 == 2
+        let got2 = read_text_at(root, ".bones/out/2.txt")?
+        assert got2 == "$ bad\n[exit None]\noops\n"
+        put_text(root, ".bones/out/7.txt", "existing\n")?
+        let n8 = keep_output(root, "next", .Some(2), "hi\n")?
+        assert n8 == 8
+        assert read_text_at(root, ".bones/out/8.txt")? == "$ next\n[exit 2]\nhi\n"
+    }
+}
+
+test "digest_output golden samples" {
+    let small = digest_output("ok\nwarning: watch out\nfine\nok\n", 12)
+    let want_small: Vec<str> = ["ok", "warning: watch out", "fine", "ok"]
+    assert small == want_small
+    let many = ""
+    many.push("start\n")
+    for i in 0..20 {
+        many.push("line ")
+        many.push_u64(i)
+        many.push_byte('\n')
+    }
+    many.push("end\n")
+    let got_many = digest_output(many, 12)
+    let want_many: Vec<str> = [
+        "... 17 more lines ...",
+        "line 16",
+        "line 17",
+        "line 18",
+        "line 19",
+        "end",
+    ]
+    assert got_many == want_many
+    let noisy = "start\nerror: one\nok\nfail\nwarning x\nerror: one\nFailure: big\nassert_eq broke\nok2\nfatal\nnoise 0\nnoise 1\nnoise 2\nnoise 3\nnoise 4\nnoise 5\ntail1\ntail2\ntail3\ntail4\ntail5\n"
+    let got_noisy = digest_output(noisy, 12)
+    let want_noisy: Vec<str> = [
+        "error: one",
+        "fail",
+        "warning x",
+        "Failure: big",
+        "assert_eq broke",
+        "fatal",
+        "... 10 more lines ...",
+        "tail1",
+        "tail2",
+        "tail3",
+        "tail4",
+        "tail5",
+    ]
+    assert got_noisy == want_noisy
+    let long = ""
+    for _ in 0..300 {
+        long.push_byte('x')
+    }
+    long.push("\n  spaced   \n\r\n")
+    let got_long = digest_output(long, 12)
+    assert got_long.len() == 2
+    assert got_long[0].len() == 240
+    assert got_long[1] == "  spaced"
+}
+
+test "show_output prints digest lines" {
+    provide { std.sys.Stdio.Capture } {
+        show_output(7, "ok\nwarning: x\n")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "  | ok\n  | warning: x\n"
+    }
+}
+
+test "program_missing rules" {
+    provide { std.sys.Host } {
+        assert program_missing("anything", .Some(126))
+        assert program_missing("anything", .Some(127))
+        assert program_missing("anything", .Some(9009))
+        assert !program_missing("echo hi", .Some(0))
+        assert !program_missing("echo hi", .Some(1))
+        assert !program_missing("cmd.exe /C echo hi", .Some(1))
+        assert program_missing("definitely_not_a_real_program_xyz_123", .Some(1)) == std.sys.host_is_windows()
+        assert !program_missing("anything", .None)
+    }
+}
+
+test "run_command gives the exit code of a command that does not read its input" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-unread")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let input = ""
+        for _ in 0..200000 {
+            input.push("0123456789\n")
+        }
+        let (code, out) = run_command("echo done", root, 20, .Some(input), [])?
+        assert code == .Some(0)
+        assert std.text.contains(out, "done")
+    }
+}
+
+test "run_command passes a large input through a command that answers as it reads" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-large")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let input = ""
+        for _ in 0..200000 {
+            input.push("0123456789\n")
+        }
+        let reader = if std.sys.host_is_windows() { "findstr \"^\"" } else { "cat" }
+        let (code, out) = run_command(reader, root, 20, .Some(input.clone()), [])?
+        assert code == .Some(0)
+        assert out.len() >= 2200000
+    }
+}
+
+test "read_json says that Infinity and NaN are not allowed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-constants")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let path = std.path.join_in(std.path.host_flavor(), root, "c.json")
+        for token in ["Infinity", "-Infinity", "NaN"] {
+            std.sys.Fs.write(path, std.bytes.of_str("{\"s\": \"NaN\", \"t\": [1, ${token}]}"))?
+            let said = match try read_json(path, "config") {
+                .Ok(_) => "".clone(),
+                .Err(e) => e.message.clone(),
+            }
+            assert said == "config is not valid JSON: ${token} is not allowed"
+        }
+        std.sys.Fs.write(path, std.bytes.of_str("{\"a\" 1, \"b\": NaN}"))?
+        let other = match try read_json(path, "config") {
+            .Ok(_) => "".clone(),
+            .Err(e) => e.message.clone(),
+        }
+        assert other.starts_with("config is not valid JSON: ") && !other.contains("not allowed")
+    }
+}
+
+test "a signal that asks the program to stop ends the running command" {
+    provide { std.sys.Host } {
+        if !std.sys.host_is_windows() {
+            let t = std.test.TempDir.with_prefix("bones-io-stop")?
+            defer std.test.TempDir.close_quiet(move t)
+            let root: str = t.path()
+            for name in ["TERM", "INT"] {
+                let watcher = watch_stop()
+                defer unwatch_stop(move watcher)
+                let spec = JobSpec {
+                    id: "stop".clone(),
+                    cmd: "kill -${name} $$PPID; sleep 2; echo alive > marker.txt",
+                    root: root.clone(),
+                    timeout_s: 20,
+                    text_in: .None,
+                    env: [],
+                    uses: [],
+                }
+                let res = wait_job(start_job(spec)?, watcher)
+                assert res.stopped
+            }
+            std.sys.Clock.sleep(std.time.millis(2300))
+            assert !std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), root, "marker.txt"))?
+        }
+    }
+}

@@ -6,16 +6,33 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15-intel]
-        python: ["3.9", "3.13"]
-    runs-on: ${{ matrix.os }}
+  blood:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - name: No Python in the repository
+        run: |
+          found="$(git ls-files '*.py')"
+          if [ -n "$found" ]; then echo "$found"; exit 1; fi
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.30
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        working-directory: blood
+        run: blood check
+      - name: Build
+        working-directory: blood
+        run: blood build bones_first.main -o bones
+      - name: Test
+        working-directory: blood
+        run: blood test
+      - name: Run the program in an empty folder
+        run: |
+          mkdir "$RUNNER_TEMP/empty"
+          cd "$RUNNER_TEMP/empty"
+          # status exits 1 here (there is no task yet); what counts is the next step it names
+          out="$("$GITHUB_WORKSPACE/blood/bones" status || true)"
+          echo "$out"
+          echo "$out" | grep '^NEXT:'

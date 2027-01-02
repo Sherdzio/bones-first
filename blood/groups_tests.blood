@@ -1,0 +1,218 @@
+namespace bones_first.groups_tests
+
+priv const REQUEST: str = "Please write the guide and answer every one of my fourteen questions in it"
+
+priv const FAKE: str = r#"#!/bin/sh
+brief=$(cat)
+marks=.bones/evidence
+mkdir -p "$marks"
+contract=$(printf '%s' "$brief" | grep -o '"contract": "[0-9a-f]*"' | head -1)
+ids=$(printf '%s' "$brief" | grep -o '"id": "L1\.[0-9]*"' | cut -d'"' -f4)
+first=$(printf '%s\n' "$ids" | head -1)
+printf '%s' "$brief" > "$marks/brief-$first.txt"
+: > "$marks/here-$first"
+if [ -n "$1" ]; then
+    n=0
+    while [ "$(ls "$marks" | grep -c '^here-')" -lt "$1" ] && [ $n -lt 100 ]; do
+        sleep 0.1
+        n=$((n+1))
+    done
+    [ "$(ls "$marks" | grep -c '^here-')" -ge "$1" ] || exit 7
+fi
+[ "$first" = "$FAIL_AT" ] && exit 3
+printf '{"layer": "L1", %s, "by": "x", "tried_to_break": ["an empty guide for %s", "a second reading of %s"], "verdicts": [' "$contract" "$first" "$first"
+sep=""
+for id in $ids; do
+    printf '%s{"criterion": "%s", "pass": true, "observed": "the guide answers question %s in line 1", "evidence": ["docs/guide.md"]}' "$sep" "$id" "$id"
+    sep=", "
+done
+printf ']'
+if printf '%s' "$brief" | grep -q '"open_blocking_doubts": \['; then
+    printf ', "doubts": [{"claim": "the guide may stay empty", "holds": false, "observed": "the guide has a heading in line one"}]'
+fi
+printf '}\n'
+"#
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root.clone(), rel.clone())
+    match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+        .Ok(parent) => if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn criterion(n: u64) -> str {
+    "{\"id\":\"L1.${n}\",\"text\":\"question number ${n} is answered\",\"judge\":\"Is question number ${n} answered in the guide?\",\"watch\":[\"docs/guide.md\"]}"
+}
+
+priv fn roles(root: str, args: str, fail_at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let script = join_path(root, "fake.sh")
+    put_text(root, "fake.sh", FAKE)?
+    let cmd = "FAIL_AT=${fail_at} sh '${script}' ${args}"
+    let o = std.json.object()
+    for role in ["critic", "worker", "verifier"] {
+        let r = std.json.object()
+        r.push("name", .Str("Vera".clone()))
+        r.push("command", .Str(cmd.clone()))
+        o.push(role.clone(), r.finish())
+    }
+    put_text(root, "roles.json", bones_first.brief.pretty_json(o.finish()))?
+}
+
+priv fn setup(root: str, count: u64, doubted: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bones_first.io.Error } {
+    roles(root, "", "none")?
+    std.sys.Env.Test.set("BONES_ROLES", join_path(root, "roles.json"))
+    put_text(root, "docs/guide.md", "# Guide\n")?
+    let res = bones_first.commands_core.cmd_init(.Some(root.clone()), bones_first.cli.InitOptions {
+        goal: .Some("The guide answers every question of the user".clone()),
+        request: .Some(REQUEST.clone()),
+        request_file: .None,
+        kind: "general".clone(),
+        size: "auto".clone(),
+        worker: "Wendy".clone(),
+    })
+    assert res.error is .None
+    let criteria: Vec<str> = []
+    criteria.push("{\"id\":\"L1.1\",\"text\":\"write the guide\",\"result\":\"R1\",\"judge\":\"Does the guide do what was asked for?\",\"watch\":[\"docs/guide.md\"]}".clone())
+    for i in 2..=count {
+        criteria.push(criterion(i))
+    }
+    let c = "{\"goal\":\"The guide answers every question of the user\",\"kind\":\"general\",\"size\":\"small\",\"in_scope\":[\"docs/**\"],\"results\":[{\"id\":\"R1\",\"what\":\"write the guide\",\"files\":[\"docs/guide.md\"]}],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Result\",\"criteria\":[${std.text.join(criteria, ",")}]}]}"
+    put_text(root, ".bones/contract.json", c)?
+    if doubted {
+        let parsed = std.json.Value.parse(c) ?? std.json.Value.Null
+        let review = "{\"contract\":\"${bones_first.io.digest(parsed)}\",\"by\":\"Rita\",\"examined\":[\"the order holds\",\"the checks can fail\",\"nothing is missing\"],\"order_risk\":\"a wrong first layer wastes everything above it\",\"against_request\":\"nothing is missing and nothing was added\",\"findings\":[{\"severity\":\"blocking\",\"claim\":\"the guide may stay empty\",\"evidence\":\"seen in the contract\",\"status\":\"open\"}]}"
+        put_text(root, ".bones/review.json", review)?
+        for _ in 0..2 {
+            let _ = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: bones_first.io.P(root.clone(), ["review.json"]) })
+        }
+    }
+    let lock = bones_first.commands_core.cmd_lock(root.clone())
+    assert lock.error is .None
+}
+
+priv fn ask(root: str, only: Option<str>) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+    bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "verifier".clone(), only: only.clone(), timeout: 60 })?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+test "more than six open questions go to several verifiers at the same time" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("groups-many")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root, 14, false)?
+        let groups = bones_first.groups.verifier_groups(root, .None, .None)?
+        assert groups.len() == 3 && groups[0].len() == 6 && groups[1].len() == 6 && groups[2].len() == 2
+        roles(root, "3", "none")?
+        std.sys.Stdio.Capture.clear_stdout()
+        let res = ask(root, .None)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "Asking Vera (verifier): 3 at the same time, up to 6 questions each ...\n"
+        assert res.lines.len() == 1
+        let reply = res.reply_path ?? "".clone()
+        let sent = read_file(join_path(root, ".bones/evidence/brief-L1.1.txt"))?
+        assert std.text.contains(sent.clone(), "\"the_users_own_words\": \"${REQUEST}\"")
+        assert !std.text.contains(sent, "\"id\": \"L1.7\"")
+        let other = read_file(join_path(root, ".bones/evidence/brief-L1.7.txt"))?
+        assert !std.text.contains(other, "the_users_own_words\": ")
+        let judged = bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: reply })
+        assert judged.error is .None
+        assert bones_first.groups.verifier_groups(root, .None, .None)?.is_empty()
+    }
+}
+
+test "six questions or fewer stay with one verifier" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("groups-few")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root, 6, false)?
+        assert bones_first.groups.verifier_groups(root, .None, .None)?.is_empty()
+        std.sys.Stdio.Capture.clear_stdout()
+        let res = ask(root, .None)?
+        assert res.lines[0] == "Asking Vera (verifier) ..."
+
+        let t2 = std.test.TempDir.with_prefix("groups-only")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2, 14, false)?
+        assert bones_first.groups.verifier_groups(root2, .None, .Some("L1.2, L1.3".clone()))?.is_empty()
+    }
+}
+
+test "a verifier that fails is not counted and only its questions stay open; all failing is refused" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("groups-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root, 14, false)?
+        roles(root, "", "L1.7")?
+        let res = ask(root, .None)?
+        assert res.lines.len() == 2
+        assert res.lines[1].starts_with("Not counted: verifier 2 of 3 (L1.7, L1.8, L1.9, L1.10, L1.11, L1.12): did not answer (exit code 3)")
+        let judged = bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: res.reply_path ?? "".clone() })
+        assert judged.error is .None
+        assert bones_first.groups.verifier_groups(root, .None, .None)?.is_empty()
+
+        let t2 = std.test.TempDir.with_prefix("groups-none")?
+        defer std.test.TempDir.close_quiet(move t2)
+        let root2: str = t2.path()
+        setup(root2, 14, false)?
+        put_text(root2, "roles.json", "{\"verifier\":{\"name\":\"Vera\",\"command\":\"cat >/dev/null; echo nothing to say\"}}")?
+        match try ask(root2, .None) {
+            .Err(e) => {
+                assert e.problems[0] == "the answer has no JSON with 'verdicts'"
+                assert e.next.starts_with("ask again, or read bones out ")
+            },
+            .Ok(_) => assert false,
+        }
+        put_text(root2, "roles.json", "{\"verifier\":{\"name\":\"Vera\",\"command\":\"cat >/dev/null; exit 4\"}}")?
+        match try ask(root2, .None) {
+            .Err(e) => assert e.problems[0] == "Vera did not answer (exit code 4)",
+            .Ok(_) => assert false,
+        }
+        put_text(root2, "roles.json", "{\"verifier\":{\"name\":\"Vera\",\"command\":\"cat >/dev/null; echo changed >> docs/guide.md\"}}")?
+        match try ask(root2, .None) {
+            .Err(e) => assert e.problems[0] == "Vera changed docs/guide.md although it only had to look",
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "thirty questions make five groups of six and one more makes a sixth" {
+    let ids: Vec<str> = []
+    for i in 1..=30 {
+        ids.push("L3.${i}")
+    }
+    let groups = bones_first.groups.chunks(ids.clone())
+    assert groups.len() == 5 && groups[0].len() == 6 && groups[4].len() == 6 && groups[4][5] == "L3.30"
+    ids.push("L3.31".clone())
+    let more = bones_first.groups.chunks(ids)
+    assert more.len() == 6 && more[5].len() == 1
+}
+
+test "every group of verifiers answers the open doubts and the answers are taken over" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("groups-doubts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        setup(root, 14, true)?
+        let res = ask(root, .None)?
+        let reply = res.reply_path ?? "".clone()
+        assert std.text.contains(read_file(reply.clone())?, "\"doubts\"")
+        assert std.text.contains(read_file(join_path(root, ".bones/evidence/brief-L1.7.txt"))?, "the guide may stay empty")
+        let judged = bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: reply })
+        assert judged.error is .None
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+    }
+}

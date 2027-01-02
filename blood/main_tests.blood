@@ -369,7 +369,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
 
         let (h1c, h1o, h1e) = run_cli(["--root".clone(), root.clone(), "hook-stop".clone()])?
         assert h1c == 2 && h1o == ""
-        assert h1e == "bones-first: the task is not finished. Run `bones status` and do the NEXT step. If you need the user, run `bones pause --waiting-for \"...\"` and ask.\n"
+        assert h1e == "bones-first: the task is not finished. Run `bones status` and do the NEXT step. Nothing waits for the user: decide it yourself.\n"
         let (h2c, h2o, h2e) = run_cli(["--root".clone(), root.clone(), "hook-stop".clone()])?
         assert h2c == 0 && h2o == "" && h2e == ""
         std.sys.Env.Test.set("BONES", "1".clone())
@@ -454,8 +454,8 @@ test "run out note pause cover claims amend reopen archive and errors" {
         assert nc == 0 && ne == ""
         assert no == "Noted for the report. Do not fix it now: it is not part of this task.\n"
         let (pc, po, pe) = run_cli(["--root".clone(), root.clone(), "pause".clone(), "--waiting-for".clone(), "the user answer".clone()])?
-        assert pc == 0 && pe == ""
-        assert po == "Paused. The next recorded step (check, verdict, amend...) ends the pause.\n"
+        assert pc == 1 && pe == ""
+        assert po == "PROBLEM: nothing waits for the user after the start\nNEXT: decide it yourself, write it down with bones note \"...\", then bones status\n"
 
         let (bc, bo, be) = run_cli(["--root".clone(), root.clone(), "brief".clone(), "worker".clone()])?
         assert bc == 0 && be == ""

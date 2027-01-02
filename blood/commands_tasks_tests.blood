@@ -158,7 +158,7 @@ priv fn contains_part(lines: [str], part: str) -> bool {
 
 
 test "status planning and blocked states" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-status-plan")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -270,7 +270,7 @@ test "status planning and blocked states" {
 }
 
 test "status working states plans tasks and verdicts" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-status-work")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -430,7 +430,7 @@ test "status working states plans tasks and verdicts" {
 }
 
 test "status all closed done and nested escalation" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-status-end")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1018,7 +1018,7 @@ test "spawn runs ready tasks in parallel up to max_parallel" {
 }
 
 test "spawn on_term kills registered children and returns 143" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-term")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

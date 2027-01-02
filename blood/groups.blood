@@ -213,7 +213,7 @@ priv fn io_refuse(e: bones_first.io.Error, next: str) -> bones_first.state.State
     refuse(e.message, next)
 }
 
-pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_first.brief.RoleConfig, groups: [Vec<str>]) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_first.brief.RoleConfig, groups: [Vec<str>]) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let (_, c) = bones_first.state.load(root)?
     let roles_txt: str = bones_first.brief.roles_file() ?? ""
     let name = cfg.name.clone()

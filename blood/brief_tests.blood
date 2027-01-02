@@ -316,7 +316,7 @@ test "pretty json find_json and role references" {
 }
 
 test "only_the_lead guards a model started by ask" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let root = "C:\\work\\report".clone()
         std.sys.Env.Test.set("BONES_ROLE", "worker|C:\\work\\report".clone())
         match try bones_first.brief.only_the_lead(root.clone(), "verdict".clone(), false, "".clone(), []) {
@@ -384,7 +384,7 @@ test "only_the_lead guards a model started by ask" {
 
 
 test "critic brief report and refusal paths" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-critic")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -472,7 +472,7 @@ test "critic brief report and refusal paths" {
 }
 
 test "worker and diagnose briefs with failures and analyses" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-worker")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -572,7 +572,7 @@ test "worker and diagnose briefs with failures and analyses" {
 }
 
 test "verifier brief filters claims doubts failed_before and all layers" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-verifier")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -644,7 +644,7 @@ test "verifier brief filters claims doubts failed_before and all layers" {
 }
 
 test "task brief plans and task table" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-tasks")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1134,7 +1134,7 @@ priv fn msg_fixture(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.s
 }
 
 test "tell validates recipients and records messages" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-tell")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1187,7 +1187,7 @@ test "tell validates recipients and records messages" {
 }
 
 test "inbox reply and wait work on messages" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-inbox")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

@@ -62,7 +62,7 @@ priv fn roles(root: str, args: str, fail_at: str) needs { std.sys.Fs } fails { s
     put_text(root, "roles.json", bones_first.brief.pretty_json(o.finish()))?
 }
 
-priv fn setup(root: str, count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bones_first.io.Error } {
+priv fn setup(root: str, count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bones_first.io.Error } {
     roles(root, "", "none")?
     std.sys.Env.Test.set("BONES_ROLES", join_path(root, "roles.json"))
     put_text(root, "docs/guide.md", "# Guide\n")?
@@ -86,7 +86,7 @@ priv fn setup(root: str, count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.En
     assert lock.error is .None
 }
 
-priv fn ask(root: str, only: Option<str>) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+priv fn ask(root: str, only: Option<str>) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
     bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "verifier".clone(), only: only.clone(), timeout: 60 })?
 }
 
@@ -95,7 +95,7 @@ priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 test "more than six open questions go to several verifiers at the same time" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("groups-many")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -120,7 +120,7 @@ test "more than six open questions go to several verifiers at the same time" {
 }
 
 test "six questions or fewer stay with one verifier" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("groups-few")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -139,7 +139,7 @@ test "six questions or fewer stay with one verifier" {
 }
 
 test "a verifier that fails is not counted and only its questions stay open; all failing is refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("groups-fail")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

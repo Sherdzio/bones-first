@@ -302,7 +302,7 @@ test "textmerge integration merge_file clean conflict and limits" {
 }
 
 test "put_back journal values and stdout golden" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-tasks-putback")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()

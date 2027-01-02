@@ -175,7 +175,7 @@ priv fn four() -> Vec<std.json.Value> {
 }
 
 test "init auto writes only the fields of the measurement and asks for the results" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-init")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -198,7 +198,7 @@ test "init auto writes only the fields of the measurement and asks for the resul
 }
 
 test "plan refuses what is not ready and says where" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-refuse")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -251,7 +251,7 @@ test "plan refuses what is not ready and says where" {
 }
 
 test "one result is small even with many files and may change them all" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-one")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -292,7 +292,7 @@ test "one result is small even with many files and may change them all" {
 }
 
 test "few files and few results are small, and without whole_check the request is the only proof" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-few")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -323,7 +323,7 @@ test "few files and few results are small, and without whole_check the request i
 }
 
 test "standard with a frame: one card per result, shared files in shares, the request in the last layer" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-frame")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -385,7 +385,7 @@ test "standard with a frame: one card per result, shared files in shares, the re
 }
 
 test "standard without a frame leaves out L1 and allows cards in the first layer" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-noframe")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -409,7 +409,7 @@ test "standard without a frame leaves out L1 and allows cards in the first layer
 }
 
 test "a list of thirty results gives thirty cards, thirty request criteria" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-thirty")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

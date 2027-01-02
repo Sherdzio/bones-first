@@ -55,7 +55,7 @@ priv fn review(root: str, findings: str) -> bones_first.commands_core.CommandRes
     res
 }
 
-priv fn lock(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+priv fn lock(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     bones_first.commands_core.cmd_lock(root)
 }
 
@@ -63,7 +63,7 @@ priv fn amend(root: str) -> bones_first.commands_core.CommandResult needs { std.
     bones_first.commands_core.cmd_amend(root, bones_first.cli.AmendOptions { reason: "the plan has to be corrected at this point" })
 }
 
-priv fn gate(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+priv fn gate(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     bones_first.commands_core.cmd_gate(root, bones_first.cli.GateOptions { rerun: false })
 }
 
@@ -94,7 +94,7 @@ priv fn has(lines: [str], part: str) -> bool {
     false
 }
 
-priv fn status(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn status(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     bones_first.commands_tasks.cmd_status(root)?.lines
 }
 
@@ -103,7 +103,7 @@ priv fn report_text(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
 }
 
 test "rules major findings are accepted and listed as not settled" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-major")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -120,7 +120,7 @@ test "rules major findings are accepted and listed as not settled" {
 }
 
 test "rules the second review is the last one" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-two")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -141,7 +141,7 @@ test "rules the second review is the last one" {
 }
 
 test "rules carried doubts reach the named task and everybody else" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-doubts")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -177,7 +177,7 @@ test "rules carried doubts reach the named task and everybody else" {
 }
 
 test "rules a changed cut needs no critic" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-cut")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -194,7 +194,7 @@ test "rules a changed cut needs no critic" {
 }
 
 test "rules the goal stays fixed also after a second amend" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-goal")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -224,7 +224,7 @@ test "rules the goal stays fixed also after a second amend" {
 }
 
 test "rules a repaired check needs a critic and is shown" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-check")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -249,7 +249,7 @@ test "rules a repaired check needs a critic and is shown" {
 }
 
 test "rules a given up task does not stop the independent ones" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-given-up")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -299,7 +299,7 @@ test "rules a given up task does not stop the independent ones" {
 }
 
 test "rules used up repairs end as unfinished" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-used-up")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -327,7 +327,7 @@ test "rules used up repairs end as unfinished" {
 }
 
 test "rules without a reviewer the work is unfinished" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-alone")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -352,7 +352,7 @@ test "rules without a reviewer the work is unfinished" {
 }
 
 test "rules nothing waits for the user after the lock" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-pause")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

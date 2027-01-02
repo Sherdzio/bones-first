@@ -538,6 +538,18 @@ priv fn written(c: std.json.Value, rs: [Result1], small: bool, processors: u64) 
     with_field(next, "why_no_split", jtext("the layers without cards are one shared decision or the proof of the whole: nothing there to split"))
 }
 
+pub fn whole_line(ok: bool, took: u64, why: str, out: u64) -> str {
+    let said = if ok {
+        "whole_check: passes today, ${took} s"
+    } else {
+        "whole_check: fails today, ${took} s (${why}; bones out ${out})"
+    }
+    if took > WHOLE_SLOW {
+        said.push(" - give the cards a narrower check")
+    }
+    said
+}
+
 priv fn try_whole(root: str, cmd: str, ignore: [str], mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let k = std.json.object()
     k.push("id", jtext("whole_check"))
@@ -547,15 +559,7 @@ priv fn try_whole(root: str, cmd: str, ignore: [str], mut lines: Vec<str>) needs
     let begun = std.sys.Clock.now()
     let r = bones_first.checks.run_criterion(k.finish(), root, .None)?
     let took: u64 = ((std.sys.Clock.now() - begun).to_f64() / 1_000_000_000.0 + 0.5).floor().to_u64()
-    let said = if r.ok {
-        "whole_check: passes today, ${took} s"
-    } else {
-        "whole_check: fails today, ${took} s (${r.why}; bones out ${r.out})"
-    }
-    if took > WHOLE_SLOW {
-        said.push(" - give the cards a narrower check")
-    }
-    lines.push(said)
+    lines.push(whole_line(r.ok, took, r.why, r.out))
     let now = bones_first.io.manifest(root, ignore)
     let made = std.json.object()
     let any = false

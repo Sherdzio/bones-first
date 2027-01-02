@@ -654,3 +654,9 @@ test "a second look is told to try, may hand in unchanged, and a failed request 
         assert bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false }).error is .Some(_)
     }
 }
+
+test "whole_check over a minute asks for a narrower check on the cards" {
+    assert bones_first.measure.whole_line(true, 60, "exit code 0", 1) == "whole_check: passes today, 60 s"
+    assert bones_first.measure.whole_line(true, 74, "exit code 0", 1) == "whole_check: passes today, 74 s - give the cards a narrower check"
+    assert bones_first.measure.whole_line(false, 61, "exit code 1", 3) == "whole_check: fails today, 61 s (exit code 1; bones out 3) - give the cards a narrower check"
+}

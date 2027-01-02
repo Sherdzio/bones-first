@@ -315,6 +315,16 @@ test "pretty json find_json and role references" {
     assert bones_first.brief.role_reference("nobody") is .None
 }
 
+test "the role texts in the program and in references are the same" {
+    provide { std.sys.Host } {
+        for role in ["critic", "worker", "verifier", "diagnose", "task"] {
+            let file = std.text.replace(read_file("../references/role-${role}.md")?, "\r\n", "\n")
+            let text = bones_first.brief.role_reference(role.clone()) ?? ""
+            assert text == file
+        }
+    }
+}
+
 test "only_the_lead guards a model started by ask" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let root = "C:\\work\\report".clone()

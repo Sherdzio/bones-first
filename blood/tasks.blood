@@ -1339,10 +1339,6 @@ pub fn tail_of(r: bones_first.checks.CriterionResult) -> str {
     out
 }
 
-pub fn prove(k: std.json.Value, root: str, keep_in: Option<str>) -> bones_first.checks.CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
-    bones_first.checks.run_criterion(k, root, keep_in)?
-}
-
 pub fn nested_problems(root: str, t: std.json.Value, tid: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
     let ws = W(root, [tid.clone()])
     let inner_log = bones_first.io.P(ws.clone(), ["log.jsonl"])
@@ -2303,6 +2299,7 @@ priv fn finish_merge(
     free: Vec<str>,
     taken: Vec<str>,
     told: Vec<str>,
+    mut cache: bones_first.checks.Runs,
 ) -> FinishMerge needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let lock = begin_merging(root)?
     defer bones_first.io.unlock(move lock)
@@ -2342,13 +2339,13 @@ priv fn finish_merge(
         ask_sync(news, mine.clone(), tid.clone())?
     }
     let weak: Option<std.json.Value> = .None
-    let whole = fstr_or(c, "whole_check", "")
-    if fopt(t, "second_look_of") is .Some(_) || (!whole.is_empty() && fstr_or(t, "check", "") == whole) {
+    let whole = std.text.trim(fstr_or(c, "whole_check", ""))
+    if fopt(t, "second_look_of") is .Some(_) || (!whole.is_empty() && std.text.trim(fstr_or(t, "check", "")) == whole) {
         weak = .Some(j_bool(false))
     } else if before {
         weak = x.weak.clone()
     } else if !slow {
-        let rw = prove(t.clone(), root.clone(), .None)?
+        let rw = bones_first.checks.run_once(mut cache, t, root, .None)?
         weak = .Some(j_bool(rw.ok))
     }
     let main = manifest_map(root, ign.clone())
@@ -2511,7 +2508,7 @@ priv fn finish_merge(
             later += 1
         }
     } else {
-        let r2 = prove(t.clone(), root.clone(), .None)?
+        let r2 = bones_first.checks.run_once(mut cache, t, root, .None)?
         if !r2.ok {
             bad.insert(tid.clone(), tail_of(r2))
         }
@@ -2551,6 +2548,10 @@ priv fn finish_merge(
                 busy_clash = true
             }
         }
+        if bones_first.checks.has_run(cache, k, root) {
+            part.push(k.clone())
+            continue
+        }
         if busy_clash || long > SLOW || spent + long / 4.0 > MERGE_BUDGET {
             later += 1
             continue
@@ -2561,11 +2562,11 @@ priv fn finish_merge(
     if !bad.is_empty() {
         part.clear()
     }
-    let fine = bones_first.checks.run_together(part.clone(), root.clone())?
+    let fine = bones_first.checks.run_together(part.clone(), root.clone(), mut cache)?
     for k in part {
         let kid = fstr_or(k.clone(), "id", "")
         if !fine.contains_str(kid.clone()) {
-            let rp = prove(k.clone(), root.clone(), .None)?
+            let rp = bones_first.checks.run_once(mut cache, k, root, .None)?
             if !rp.ok {
                 bad.insert(kid.clone(), tail_of(rp))
             }
@@ -2962,7 +2963,8 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
     let was_base = x_cur.base.clone()
     let before_check = now_cur.clone()
     let t0 = std.sys.Clock.now()
-    let r = prove(t_cur.clone(), ws.clone(), .Some(root.clone()))?
+    let cache = bones_first.checks.new_runs(ign.clone())
+    let r = bones_first.checks.run_once(mut cache, t_cur, ws, .Some(root.clone()))?
     let dt = std.sys.Clock.now() - t0
     let took: f64 = dt.to_f64() / 1_000_000_000.0
     let slow = took > SLOW
@@ -2980,7 +2982,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
         }
         fail_task(root, tid.clone(), lid_cur.clone(), problems)?
     }
-    let attempt = finish_merge(root, tid.clone(), lid_cur.clone(), ws.clone(), ign.clone(), mine_cur.clone(), before_check.clone(), was_base.clone(), chmod_cur.clone(), before, slow, kept.clone(), took, free.clone(), taken.clone(), told.clone())?
+    let attempt = finish_merge(root, tid.clone(), lid_cur.clone(), ws.clone(), ign.clone(), mine_cur.clone(), before_check.clone(), was_base.clone(), chmod_cur.clone(), before, slow, kept.clone(), took, free.clone(), taken.clone(), told.clone(), mut cache)?
     if !attempt.bad.is_empty() {
         let layer_cards: Vec<std.json.Value> = match layer_of(c_cur.clone(), lid_cur.clone()) {
             .Some(x) => bones_first.state.tasks_of(x),
@@ -2996,7 +2998,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             let k = bad_keys[i].clone()
             if k != tid {
                 if card_map.lookup_str(k.clone()) is .Some(card_k) {
-                    let rk = prove(card_k.clone(), root.clone(), .None)?
+                    let rk = bones_first.checks.run_once(mut cache, card_k, root, .None)?
                     if !rk.ok {
                         broken.push(k.clone())
                     }

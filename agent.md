@@ -59,7 +59,7 @@ The version is written in three places; change them together: `VERSION` in `bloo
 
 ## Traps
 
-- **Role prompts exist twice.** `brief.blood` embeds the text of `references/role-*.md`. Change both; no test compares them.
+- **Role prompts exist twice.** `brief.blood` embeds the text of `references/role-*.md`. Change both; a test fails while they differ.
 - **Help texts in `cli.blood` are written by hand**, apart from the parser.
 - **Hashes depend on the exact JSON text** (number formatting included). Changing the writer breaks the logs of running tasks.
 - **`BONES=1` is set for every command the program runs**, and `hook-stop` does nothing then. Do not use that name for anything else.

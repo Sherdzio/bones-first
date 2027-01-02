@@ -109,7 +109,10 @@ priv fn setup_project(root: str, cards: Vec<std.json.Value>, core_text: Option<s
         .Some(txt) => put_text(root, "parts/core.py", txt.clone())?,
         .None => {}
     }
-    let contract = make_contract(cards.clone())
+    lock_project(root, make_contract(cards.clone()), cards)?
+}
+
+priv fn lock_project(root: str, contract: std.json.Value, cards: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
     let base = manifest_map(root, [])
     let base_json = json_pairs_map(manifest_vec(base.clone()))
     bones_first.io.write_json(bones_first.io.P(root, ["baseline.json"]), base_json.clone())?
@@ -745,5 +748,71 @@ test "the brief names the files a sync brought during a failed hand-in" {
         assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "first = 1\nkeep one\nkeep two\nkeep three\nlast = 2\n"
         let brief = bones_first.brief.task_brief(root.clone(), .Some("T2".clone()))?
         assert brief.contains("others_changed_these_files_since_you_started")
+    }
+}
+
+priv fn setup_whole(root: str, whole: str, cards: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+    put_text(root, "app.py", "def total(xs):\n    return sum(xs)\n")?
+    put_text(root, "parts/__init__.py", "")?
+    let o = std.json.object()
+    match make_contract(cards.clone()) {
+        .Object { keys: ks, values: vs } => {
+            for i in 0..ks.len() {
+                o.push(std.buf.get(ks, i).clone(), std.buf.get(vs, i).clone())
+            }
+        }
+        _ => assert false,
+    }
+    o.push("whole_check", jstr(whole.clone()))
+    let contract = o.finish()
+    lock_project(root, contract, cards)?
+}
+
+priv fn kept_runs_t(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(bones_first.io.P(root.clone(), ["out"]))?.len()
+}
+
+test "each hand-in runs the whole check once in the copy and once after joining" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-once")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let cards: Vec<std.json.Value> = []
+        for i in 1..4 {
+            cards.push(card_json("T${i}", ["parts/t${i}.py"], [], "echo whole", false))
+        }
+        setup_whole(root.clone(), " echo whole ", cards)?
+        for i in 1..4 {
+            start_task(root.clone(), "T${i}")?
+            put_text(root, ".bones/work/T${i}/parts/t${i}.py", "X = ${i}\n")?
+        }
+        for i in 1..4 {
+            let lines = finish_task(root.clone(), "T${i}", "")?
+            assert lines[0] == "T${i} is done and merged: 1 file(s)."
+            assert kept_runs_t(root)? == i * 2
+        }
+    }
+}
+
+test "a slow whole check runs only in the copy at the hand-in" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-slow")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let slow = if std.sys.host_is_windows() { "ping -n 4 127.0.0.1 > nul" } else { "sleep 2.2" }
+        let c1 = card_json("T1", ["parts/t1.py"], [], slow.clone(), false)
+        let c2 = card_json("T2", ["parts/t2.py"], [], slow.clone(), false)
+        setup_whole(root.clone(), slow.clone(), [c1, c2])?
+        start_task(root.clone(), "T1")?
+        start_task(root.clone(), "T2")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE = 1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO = 2\n")?
+        let l1 = finish_task(root.clone(), "T1", "")?
+        assert l1[0] == "T1 is done and merged: 1 file(s)."
+        assert kept_runs_t(root)? == 1
+        let l2 = finish_task(root.clone(), "T2", "")?
+        assert std.text.contains(l2[0], "other check(s) wait for bones check.")
+        assert kept_runs_t(root)? == 2
     }
 }

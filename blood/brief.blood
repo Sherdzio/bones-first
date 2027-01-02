@@ -599,7 +599,10 @@ pub fn role_reference(role: str) -> Option<str> {
     } else if std.text.cmp(role, "diagnose") == .Equal {
         .Some(ROLE_DIAGNOSE.clone())
     } else if std.text.cmp(role, "task") == .Equal {
-        .Some(ROLE_TASK.replace("BUILD", "${PROMISE_ORDER}\n${BUILD_ORDER}\n"))
+        let t = ROLE_TASK.replace("BUILD", "${PROMISE_ORDER}\n${BUILD_ORDER}\n")
+        t.push("\n\nA card with `second_look_of` gets these lines instead of the two about `reads` and `check`:\n\n")
+        t.push(SECOND_LOOK_ORDER)
+        .Some(t)
     } else {
         .None
     }

@@ -216,7 +216,7 @@ test "run_together keeps only passing cards and runs all of them" {
             parse_j("{\"id\": \"K2\", \"text\": \"second fails\", \"check\": \"${exit_cmd_t(7)}\"}")?,
             parse_j("{\"id\": \"K3\", \"text\": \"third passes\", \"check\": \"echo together-three\"}")?,
         ]
-        let got = run_together(cards, root)?
+        let got = run_together(cards, root, mut new_runs([".bones/**"]))?
         assert got.len() == 2
         assert !got.contains_str("K2")
         match got.lookup_str("K1") {
@@ -257,7 +257,7 @@ test "run_together runs independent criteria at the same time" {
             parse_j("{\"id\": \"P2\", \"text\": \"second slow\", \"check\": \"${c2}\", \"uses\": [\"r2\"]}")?,
         ]
         let t0 = std.sys.Clock.now()
-        let got = run_together(cards, root.clone())?
+        let got = run_together(cards, root.clone(), mut new_runs([".bones/**"]))?
         let t1 = std.sys.Clock.now()
         assert got.len() == 2
         assert got.contains_str("P1")
@@ -289,7 +289,7 @@ test "run_together serializes criteria sharing uses" {
             parse_j("{\"id\": \"U2\", \"text\": \"second shared\", \"check\": \"${c2}\", \"uses\": [\"shared\", \"b\"]}")?,
         ]
         let t0 = std.sys.Clock.now()
-        let got = run_together(cards, root)?
+        let got = run_together(cards, root, mut new_runs([".bones/**"]))?
         let t1 = std.sys.Clock.now()
         assert got.len() == 2
         let elapsed_ms: u64 = (t1 - t0) / 1_000_000
@@ -447,7 +447,7 @@ test "evaluate golden commands cards criteria verdict missing" {
     }
 }
 
-test "evaluate reruns failing task check alone" {
+test "evaluate does not repeat a failing check that ran alone" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-e")?
         defer std.test.TempDir.close_quiet(move t)
@@ -459,7 +459,7 @@ test "evaluate reruns failing task check alone" {
         let ev = evaluate(root, s, c, "L1", false)?
         assert std.sys.Stdio.Capture.stdout_text()? == "  FAIL T1: task fails (exit code 3)\n"
         assert ev.results.len() == 1
-        assert ev.results[0].criterion == "T1" && !ev.results[0].ok && ev.results[0].why == "exit code 3" && ev.results[0].out == 2 && ev.results[0].tail == ""
+        assert ev.results[0].criterion == "T1" && !ev.results[0].ok && ev.results[0].why == "exit code 3" && ev.results[0].out == 1 && ev.results[0].tail == ""
         assert ev.broken.len() == 1
         assert ev.broken[0].layer == "L1" && ev.broken[0].criterion == "T1" && ev.broken[0].why == "exit code 3"
         assert ev.need.len() == 0
@@ -679,5 +679,110 @@ test "a file removed by a merged task or by a sync is not work done too early" {
             bones_first.io.record(root, event, parse_j(data)?)?
             assert too_early(root, c, man, "L1")?.len() == 0
         }
+    }
+}
+
+priv fn kept_runs(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(bones_first.io.P(root.clone(), ["out"]))?.len()
+}
+
+priv fn layered(cards: str, first: str, second: str) -> std.json.Value fails { std.json.Bad } {
+    parse_j("{\"goal\":\"one command once\",\"kind\":\"code\",\"size\":\"standard\",\"rules\":[],\"in_scope\":[\"**\"],\"ignore\":[\".bones/**\"],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Parts\",\"touch\":[\"**\"],\"tasks\":[${cards}],\"criteria\":[${first}]},{\"id\":\"L2\",\"scale\":4,\"name\":\"Whole\",\"touch\":[\"**\"],\"criteria\":[${second}]}]}")?
+}
+
+test "evaluate runs one command once for every card and criterion of every layer" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-once")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = layered(r#"{"id":"T1","goal":"one","check":"echo ok","writes":["src/**"]},{"id":"T2","goal":"two","check":"echo ok","writes":["src/**"]}"#, r#"{"id":"L1.1","text":"together","check":"echo ok"}"#, r#"{"id":"L2.1","text":"whole","check":"echo ok"}"#)?
+        let ev = evaluate(root, bones_first.state.State {}, c, "L2", false)?
+        assert kept_runs(root)? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ok   T1: one (exit code 0)\n  ok   T2: two (exit code 0, same command as T1, run once)\n  ok   L1.1: together (exit code 0, same command as T1, run once)\n  ok   L2.1: whole (exit code 0, same command as T1, run once)\n"
+        assert ev.results.len() == 4
+        assert ev.results[0].tail == "ok" && ev.results[0].out == 1
+        assert ev.results[3].criterion == "L2.1" && ev.results[3].ok && ev.results[3].tail == "" && ev.results[3].out == 1
+    }
+}
+
+test "evaluate runs a command again for another expectation" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-once-expect")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = layered("", r#"{"id":"A","text":"a","check":"echo ok"},{"id":"B","text":"b","check":"echo ok","expect":"ok"},{"id":"C","text":"c","check":"echo ok","must_fail":true},{"id":"D","text":"d","check":"echo ok","timeout":5}"#, "")?
+        let ev = evaluate(root, bones_first.state.State {}, c, "L1", false)?
+        assert kept_runs(root)? == 4
+        assert ev.results.len() == 4
+        assert ev.results[1].why == "exit code 0"
+    }
+}
+
+test "the result of a command that changes files is not used again" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-once-dirty")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = layered(r#"{"id":"T1","goal":"one","check":"echo x >> grows.txt","writes":["src/**"]},{"id":"T2","goal":"two","check":"echo x >> grows.txt","writes":["src/**"]}"#, r#"{"id":"L1.1","text":"together","check":"echo x >> grows.txt"}"#, "")?
+        let ev = evaluate(root, bones_first.state.State {}, c, "L1", false)?
+        assert kept_runs(root)? == 3
+        assert ev.results.len() == 3
+        assert ev.results[1].why == "exit code 0" && ev.results[2].why == "exit code 0"
+    }
+}
+
+test "a command that makes a file once runs once more and then is used again" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-once-made")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let c = layered(r#"{"id":"T1","goal":"one","check":"echo x > made.txt","writes":["src/**"]},{"id":"T2","goal":"two","check":"echo x > made.txt","writes":["src/**"]}"#, r#"{"id":"L1.1","text":"together","check":"echo x > made.txt"}"#, "")?
+        let ev = evaluate(root, bones_first.state.State {}, c, "L1", false)?
+        assert kept_runs(root)? == 2
+        assert ev.results[2].why == "exit code 0, same command as T2, run once"
+    }
+}
+
+test "a failure next to other commands is repeated alone once and then shared" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("chk-once-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "docs/guide.md", "guide\n")?
+        let bad = exit_cmd_t(3)
+        let c = layered("{\"id\":\"F1\",\"goal\":\"one\",\"check\":\"${bad}\",\"writes\":[\"src/**\"]},{\"id\":\"F2\",\"goal\":\"two\",\"check\":\"${bad}\",\"writes\":[\"src/**\"]},{\"id\":\"P\",\"goal\":\"three\",\"check\":\"echo p\",\"writes\":[\"src/**\"]}", "", "")?
+        let ev = evaluate(root, bones_first.state.State {}, c, "L1", false)?
+        assert kept_runs(root)? == 3
+        assert ev.results[0].why == "exit code 3"
+        assert ev.results[1].why == "exit code 3, same command as F1, run once" && !ev.results[1].ok
+        assert ev.broken.len() == 2
+    }
+}
+
+test "run_once runs again in another folder and after a change" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("chk-once-state")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "a.txt", "a\n")?
+        put_text(root, ".bones/work/T1/a.txt", "a\n")?
+        let cache = new_runs([".bones/**"])
+        let k = parse_j("{\"id\":\"K\",\"check\":\"echo ok\"}")?
+        let _ = run_once(mut cache, k, root, .None)?
+        let _ = run_once(mut cache, k, root, .None)?
+        assert kept_runs(root)? == 1
+        assert has_run(cache, k, root)
+        let copy = bones_first.io.P(root.clone(), ["work", "T1"])
+        assert !has_run(cache, k, copy)
+        let _ = run_once(mut cache, k, copy, .Some(root.clone()))?
+        assert kept_runs(root)? == 2
+        put_text(root, "a.txt", "b\n")?
+        assert !has_run(cache, k, root)
+        let _ = run_once(mut cache, k, root, .None)?
+        assert kept_runs(root)? == 3
     }
 }

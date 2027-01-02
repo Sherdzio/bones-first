@@ -2,6 +2,7 @@
 
 ## 2.3.0
 
+- One call runs a command once: cards and criteria with the same command and expectation share the result while no file changes. Put files a check generates into `ignore`, or every run counts as a change.
 - The program is now written in Blood and built into one binary. Python is no longer needed.
 - It measures a task before it cuts it. A small job gets one layer and no critic; a larger one gets a task for each thing you asked for.
 - Every task gets a second look by another agent that assumes something is missing and tries to find it.

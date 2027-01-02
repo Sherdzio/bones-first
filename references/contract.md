@@ -7,7 +7,7 @@
 | `kind` | `general`, `code` (conflict check, unless `frame` is `""`, + a check that must fail; with tasks the script tries each task's check without the work instead) or `research` (sources for every fact, and at least one `judge`: its verifier compares claims and sources) |
 | `size` | `auto` (what `init` writes; `bones plan` replaces it), `standard` or `small` (one layer, at most 3 changed files, 8 with `results`; from `plan` with the cards T1 and S1; no critic, no conflict check, no `must_fail`, unless `rules` asks for them). `plan` picks `small` for at most 3 results in at most 8 files, no folder or pattern among them, that need at most half of the limit for one agent |
 | `results` | `{"id": "R1", "what": "one thing the user asked for, in his words", "files": ["..."]}`, at most 200: several requests -> one each; one large thing -> its big parts. Every entry needs a `judge` criterion with `"result": "R1"`; `plan` writes it |
-| `whole_check` | Before `plan`: the command that proves the project as a whole, or `""`. `plan` runs it once (up to 600 s) and puts it into every card and into the layer with the cards |
+| `whole_check` | Before `plan`: the command that proves the project as a whole, or `""`. `plan` runs it once (up to 600 s) and puts it into every card and into the layer with the cards. `check` and `finish` run an identical command once while the files stay as they are (`ignore` does not count) |
 | `frame` | Before `plan`: `""` means the results share no decision. The Frame layer is left out, and the first layer may then have tasks |
 | `rules` | Extra proof for any kind: `conflicts`, `must_fail`, `sources` |
 | `in_scope` | File patterns that may change: `src/**`, `*.md`, `docs/` |

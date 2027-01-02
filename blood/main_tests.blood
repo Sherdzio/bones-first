@@ -387,11 +387,11 @@ test "init status roles critic lock check verdict finish gate report end to end"
         assert std.text.starts_with(o2.clone(), "Check of L1 (Frame) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL1 closed.\n[x] L1 scale 1: Frame\n[>] L2 scale 4: Details\nSTATE: working on L2 (Details), first attempts: 0/3 used\n  must be true: C2 the second command passes\nNEXT: do the work of this layer only, then bones check (check --dry to rehearse)\n")
         let (c3, o3, e3) = run_cli(["--root".clone(), root.clone(), "check".clone()])?
         assert c3 == 0 && e3 == ""
-        assert o3 == "Check of L2 (Details) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nL2 closed.\n[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: all layers closed\nNEXT: bones finish\n"
+        assert o3 == "Check of L2 (Details) and everything below it\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0, same command as C1, run once)\n  ok   J1: the guide reads clearly (verdict fresh)\nL2 closed.\n[x] L1 scale 1: Frame\n[x] L2 scale 4: Details\nSTATE: all layers closed\nNEXT: bones finish\n"
         let (fc, fo, fe) = run_cli(["--root".clone(), root.clone(), "finish".clone()])?
         assert fc == 0 && fe == ""
         let report_path = bones_first.io.P(root.clone(), ["REPORT.md".clone()])
-        assert fo == "Final check of every layer\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0)\n  ok   J1: the guide reads clearly (verdict fresh)\nDONE. Report: ${report_path}\n"
+        assert fo == "Final check of every layer\n  ok   C1: the command passes (exit code 0)\n  ok   C2: the second command passes (exit code 0, same command as C1, run once)\n  ok   J1: the guide reads clearly (verdict fresh)\nDONE. Report: ${report_path}\n"
         let (gc, go, ge) = run_cli(["--root".clone(), root.clone(), "gate".clone()])?
         assert gc == 0 && ge == "" && go == "GATE PASSED\n"
         let (rpc, rpo, rpe) = run_cli(["--root".clone(), root.clone(), "report".clone()])?

@@ -12,7 +12,7 @@ You did not write this plan and you will not carry it out. Find what would make 
 8. If a layer has `tasks`, attack the cut:
    - **Hidden links.** Take pairs that run at the same time. Compare `assumes`, `gives` and `reads`: units, formats, names, empty cases, order. Two cards that assume different things are `blocking`.
    - **Missing link.** Would one of them have to guess what another one decides? Then that decision belongs in an earlier layer.
-   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`.
+   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`. A second look (`second_look_of`) waits for its card by design.
    - **Independent items lumped together.** Does one card hold several requests that have nothing to do with each other? More cards at the same time are better, as long as each is worth a handover.
    - **Shared files.** For each entry in `change_the_same_file_at_the_same_time`: do they really change different places, and could both be right alone and wrong together?
    - **Bad size.** Too large for one agent (whole folders in `writes` are a sign, also with `own_lead`), or so small that handing it over costs more than doing it?

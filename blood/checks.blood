@@ -12,6 +12,16 @@ pub struct CriterionResult {
     pub tail: str
 }
 
+pub struct Ran {
+    pub id: str
+    pub result: CriterionResult
+}
+
+pub struct Runs {
+    pub ignore: Vec<str>
+    pub seen: Map<str, Ran>
+}
+
 pub struct Broken {
     pub layer: str
     pub criterion: str
@@ -407,6 +417,64 @@ pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> Crit
     criterion_outcome(k, keep_root, cmd, timeout, run_res.0, run_res.1)?
 }
 
+pub fn new_runs(ignore: Vec<str>) -> Runs {
+    Runs { ignore: ignore.clone(), seen: Map.new() }
+}
+
+priv fn tree_of(root: str, ignore: [str]) -> str needs { std.sys.Fs } {
+    let o = std.json.object()
+    for p in bones_first.io.manifest(root, ignore) {
+        o.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    bones_first.io.digest(o.finish())
+}
+
+priv fn run_key(k: std.json.Value, root: str, tree: str) -> str {
+    let o = std.json.object()
+    o.push("check", .Str(fstr_or(k, "check", "")))
+    o.push("expect", fopt(k, "expect") ?? .Null)
+    o.push("must_fail", .Bool(ftruthy(k, "must_fail")))
+    o.push("timeout", std.json.Value.from_u64(timeout_of(k)))
+    o.push("root", .Str(root.clone()))
+    o.push("tree", .Str(tree.clone()))
+    bones_first.io.digest(o.finish())
+}
+
+priv fn shared_result(k: std.json.Value, ran: Ran) -> CriterionResult {
+    let id = fstr_or(k, "id", "")
+    let why = ran.result.why.clone()
+    let tail = ran.result.tail.clone()
+    if id != ran.id {
+        why.push(", same command as ")
+        why.push(ran.id)
+        why.push(", run once")
+        tail = ""
+    }
+    CriterionResult { criterion: id, ok: ran.result.ok, why: why, out: ran.result.out, tail: tail }
+}
+
+priv fn remember(mut cache: Runs, key: str, r: CriterionResult) {
+    let kept = CriterionResult { criterion: r.criterion.clone(), ok: r.ok, why: r.why.clone(), out: r.out, tail: r.tail.clone() }
+    cache.seen.insert(key.clone(), Ran { id: r.criterion.clone(), result: kept })
+}
+
+pub fn has_run(cache: Runs, k: std.json.Value, root: str) -> bool needs { std.sys.Fs } {
+    cache.seen.contains_str(run_key(k, root, tree_of(root, cache.ignore)))
+}
+
+pub fn run_once(mut cache: Runs, k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
+    let before = tree_of(root, cache.ignore)
+    let key = run_key(k, root, before)
+    if cache.seen.lookup_str(key) is .Some(ran) {
+        return shared_result(k, ran)
+    }
+    let r = run_criterion(k, root, keep_in)?
+    if tree_of(root, cache.ignore) == before {
+        remember(mut cache, key, r)
+    }
+    r
+}
+
 pub fn processors() -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } {
     if std.sys.Env.var("NUMBER_OF_PROCESSORS") is .Some(v) {
         return std.num.parse_u64(std.text.trim(v)) ?? 1
@@ -418,44 +486,75 @@ pub fn processors() -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std
     }
 }
 
-pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
+pub fn run_together(cards: [std.json.Value], root: str, mut cache: Runs) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
     let out: Map<str, CriterionResult> = Map.new()
-    let n: u64 = cards.len()
-    if n == 0 {
+    if cards.is_empty() {
         return out
     }
-    let cpus: u64 = processors()
-    let base: u64 = if cpus > TOGETHER { cpus } else { TOGETHER }
-    let capped: u64 = if base > 8 { 8 } else { base }
-    let many: u64 = if capped > n { n } else { capped }
+    let before = tree_of(root, cache.ignore)
+    let keys: Vec<str> = []
+    let spec_of: Map<str, u64> = Map.new()
+    let firsts: Vec<std.json.Value> = []
+    let first_keys: Vec<str> = []
     let specs: Vec<bones_first.io.JobSpec> = []
     for k in cards {
-        let empt: Vec<(str, Option<str>)> = []
-        specs.push(bones_first.io.JobSpec {
-            id: fstr_or(k, "id", ""),
-            cmd: fstr_or(k, "check", ""),
-            root: root.clone(),
-            timeout_s: timeout_of(k),
-            text_in: .None,
-            env: empt.clone(),
-            uses: f_str_list(k, "uses"),
-        })
+        let key = run_key(k, root, before)
+        keys.push(key.clone())
+        if cache.seen.contains_str(key) {
+            continue
+        }
+        match spec_of.lookup_str(key) {
+            .Some(i) => {
+                for u in f_str_list(k, "uses") {
+                    specs[i].uses.push(u.clone())
+                }
+            }
+            .None => {
+                let empt: Vec<(str, Option<str>)> = []
+                spec_of.insert(key.clone(), specs.len())
+                firsts.push(k.clone())
+                first_keys.push(key.clone())
+                specs.push(bones_first.io.JobSpec {
+                    id: "${specs.len()}",
+                    cmd: fstr_or(k, "check", ""),
+                    root: root.clone(),
+                    timeout_s: timeout_of(k),
+                    text_in: .None,
+                    env: empt,
+                    uses: f_str_list(k, "uses"),
+                })
+            }
+        }
     }
-    let results = match try bones_first.io.run_batch(specs, many) {
-        .Ok(v) => v,
-        .Err(e) => fail from_io(e),
+    let alone = specs.len() == 1
+    if !specs.is_empty() {
+        let cpus: u64 = processors()
+        let base: u64 = if cpus > TOGETHER { cpus } else { TOGETHER }
+        let capped: u64 = if base > 8 { 8 } else { base }
+        let many: u64 = if capped > specs.len() { specs.len() } else { capped }
+        let results = match try bones_first.io.run_batch(specs, many) {
+            .Ok(v) => v,
+            .Err(e) => fail from_io(e),
+        }
+        let unchanged = tree_of(root, cache.ignore) == before
+        for r in results {
+            let i: u64 = std.num.parse_u64(r.id) ?? 0
+            let k = firsts[i].clone()
+            let res = criterion_outcome(k, root.clone(), fstr_or(k, "check", ""), timeout_of(k), r.code, r.out)?
+            if unchanged && (res.ok || alone) {
+                remember(mut cache, first_keys[i], res)
+            }
+            if res.ok {
+                out.insert(res.criterion.clone(), res)
+            }
+        }
     }
-    let by_id: Map<str, std.json.Value> = Map.new()
-    for k in cards {
-        by_id.insert(fstr_or(k, "id", ""), k.clone())
-    }
-    for r in results {
-        let k = by_id.lookup_str(r.id.clone()) ?? std.json.Value.Null
-        let cmd: str = fstr_or(k.clone(), "check", "")
-        let timeout: u64 = timeout_of(k.clone())
-        let res = criterion_outcome(k, root.clone(), cmd, timeout, r.code, r.out)?
-        if res.ok {
-            out.insert(res.criterion.clone(), res)
+    for i in 0..cards.len() {
+        let id = fstr_or(cards[i], "id", "")
+        if !out.contains_str(id) {
+            if cache.seen.lookup_str(keys[i]) is .Some(ran) && ran.result.ok {
+                out.insert(id.clone(), shared_result(cards[i], ran))
+            }
         }
     }
     out
@@ -921,6 +1020,7 @@ pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: 
         lines = []
         let ignore = f_str_list(c, "ignore")
         let before = bones_first.io.manifest(root, ignore)
+        let cache = new_runs(f_str_list(c, "ignore"))
         for x in todo {
             let xid = fstr_or(x, "id", "")
             let mut_accepted: bool = false
@@ -949,7 +1049,7 @@ pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: 
                     cards.push(card)
                 }
             }
-            let early = run_together(cards, root)?
+            let early = run_together(cards, root, mut cache)?
             let allks: Vec<std.json.Value> = []
             for card in cards {
                 allks.push(card.clone())
@@ -968,7 +1068,7 @@ pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: 
                 let kid = fstr_or(k, "id", "")
                 let r: CriterionResult = match early.lookup_str(kid) {
                     .Some(er) => er,
-                    .None => run_criterion(k, root, .None)?,
+                    .None => run_once(mut cache, k, root, .None)?,
                 }
                 lines.push(format_line(r.ok, kid.clone(), fstr_or(k, "text", ""), r.why.clone()))
                 if !r.ok {

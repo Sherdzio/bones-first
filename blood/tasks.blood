@@ -2342,7 +2342,9 @@ priv fn finish_merge(
         ask_sync(news, mine.clone(), tid.clone())?
     }
     let weak: Option<std.json.Value> = .None
-    if before {
+    if fopt(t, "second_look_of") is .Some(_) {
+        weak = .Some(j_bool(false))
+    } else if before {
         weak = x.weak.clone()
     } else if !slow {
         let rw = prove(t.clone(), root.clone(), .None)?
@@ -2817,7 +2819,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
             }
         }
     }
-    if mine.is_empty() && !before {
+    if mine.is_empty() && !before && fopt(t, "second_look_of") is .None {
         let base_files = bones_first.state.baseline(root, c.clone())?
         let diff = bones_first.io.changed(map_to_pairs(base_files), map_to_pairs(now.clone()))
         let mut_changed = false
@@ -3075,7 +3077,11 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
     }
     let (s_final, c_final) = load_tasks(root)?
     let ready = ready_tasks(s_final.clone(), c_final.clone())?.0
-    let line = "${tid} is done and merged: ${mine_cur.len()} file(s)."
+    let line = if mine_cur.is_empty() && fopt(t_cur, "second_look_of") is .Some(_) {
+        "${tid} is done: the second look changed nothing."
+    } else {
+        "${tid} is done and merged: ${mine_cur.len()} file(s)."
+    }
     if !free.is_empty() {
         line.push(" Not on its card, but free: ${join_strings(free.clone(), ", ")}.")
     }

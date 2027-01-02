@@ -1225,12 +1225,12 @@ priv fn is_reserved(name: str) -> bool {
 priv fn is_card_field(k: str) -> bool {
     k == "assumes" || k == "check" || k == "expect" || k == "gives" || k == "goal" || k == "id"
         || k == "must_fail" || k == "name" || k == "needs" || k == "note" || k == "own_lead"
-        || k == "reads" || k == "replaces" || k == "result" || k == "shares" || k == "timeout" || k == "uses"
+        || k == "reads" || k == "replaces" || k == "result" || k == "second_look_of" || k == "shares" || k == "timeout" || k == "uses"
         || k == "why_waits" || k == "writes"
 }
 
 priv fn card_fields_sorted() -> str {
-    "assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, shares, timeout, uses, why_waits, writes"
+    "assumes, check, expect, gives, goal, id, must_fail, name, needs, note, own_lead, reads, replaces, result, second_look_of, shares, timeout, uses, why_waits, writes"
 }
 
 priv fn field_list_valid(v: std.json.Value, key: str) -> bool {
@@ -1474,10 +1474,10 @@ pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> 
         if !has_field(t, "reads") {
             e.push("${tid}: reads: the files it has to understand (an empty list if there are none)")
         }
-        if !text(field_value(t, "gives"), 10) {
+        if !has_field(t, "result") && !text(field_value(t, "gives"), 10) {
             e.push("${tid}: gives: what the others get from it, exactly enough to rely on (names, format, units)")
         }
-        if !field_truthy(t, "assumes") {
+        if !has_field(t, "result") && !field_truthy(t, "assumes") {
             e.push("${tid}: assumes: what it takes for granted (formats, units, names, empty cases)")
         }
         let cmsgs = check_problems(t, tid)
@@ -1488,7 +1488,7 @@ pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> 
         if check_uses_bones(check_text) {
             e.push("${tid}: check uses a file in .bones/, which the worker's own copy does not have: put it into a normal project folder and name that in prepared")
         }
-        if field_truthy(t, "needs") && !text(field_value(t, "why_waits"), 20) {
+        if field_truthy(t, "needs") && !has_field(t, "second_look_of") && !text(field_value(t, "why_waits"), 20) {
             let needs_text = join_needs_str(field_value(t, "needs"))
             e.push("${tid}: why_waits: which result of ${needs_text} does it use? If they only change the same large file in different places, drop needs and name that file in shares of each")
         }
@@ -1524,6 +1524,9 @@ pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> 
             }
         }
     }
+    for msg in second_look_problems(ts) {
+        e.push(msg.clone())
+    }
     if !e.is_empty() {
         return e
     }
@@ -1535,6 +1538,55 @@ pub fn task_problems(x: std.json.Value, mut seen: std.Set<str>) -> std.Vec<str> 
         .Ok(msgs) => msgs,
         .Err(err) => ["${lid}: these tasks wait for each other in a circle: ${err.path}"],
     }
+}
+
+priv fn covers(have: [str], want: [str]) -> bool {
+    for x in want {
+        if !list_has(have, x) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn second_look_problems(ts: [std.json.Value]) -> std.Vec<str> {
+    let e: std.Vec<str> = []
+    let looked: std.Vec<str> = []
+    for t in ts {
+        if !has_field(t, "second_look_of") {
+            continue
+        }
+        let tid = field_str(t, "id") ?? ""
+        let of = field_str(t, "second_look_of") ?? ""
+        let first: std.json.Value = .Null
+        for other in ts {
+            if field_str_eq(other, "id", of) && !has_field(other, "second_look_of") {
+                first = other.clone()
+            }
+        }
+        if std.json.Value.is_null(first) {
+            e.push("${tid}: second_look_of names no card of this layer that does the work")
+            continue
+        }
+        if !list_has(field_str_list(t, "needs"), of) || !list_has(field_str_list(t, "replaces"), of) {
+            e.push("${tid}: a second look at ${of} has ${of} in needs and in replaces")
+        }
+        let writes = writes_of(t, std.json.Value.Null)
+        if !covers(writes, writes_of(first, std.json.Value.Null)) {
+            e.push("${tid}: a second look may change what ${of} may change: give it the same writes and shares")
+        }
+        if !covers(bones_first.measure.card_results(t), bones_first.measure.card_results(first)) {
+            e.push("${tid}: give it the same result as ${of}")
+        }
+        looked.push(of.clone())
+    }
+    for t in ts {
+        let tid = field_str(t, "id") ?? ""
+        if has_field(t, "result") && !has_field(t, "second_look_of") && !list_has(looked, tid) {
+            e.push("${tid}: a card with result needs a second look: add a card with \"second_look_of\": \"${tid}\", needs and replaces [\"${tid}\"] and the same result, writes, shares and check")
+        }
+    }
+    e
 }
 
 priv struct Scale {
@@ -1817,7 +1869,7 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
             return e
         }
         if has_field(x, "tasks") {
-            if i == 0 && !bones_first.measure.no_frame(c) {
+            if i == 0 && !small && !bones_first.measure.no_frame(c) {
                 e.push("${lid}: the first layer is one piece of work: it settles what the tasks rely on")
             }
             let tmsgs = task_problems(x, mut task_ids)

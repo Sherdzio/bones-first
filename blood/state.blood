@@ -118,6 +118,7 @@ pub struct State {
     pub broken: Vec<str> = []
     pub facts: Option<str> = .None
     pub look_first: bool = false
+    pub whole_failed: Option<str> = .None
 }
 
 
@@ -361,9 +362,11 @@ pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
     }
     if s is .Some(st) {
         if fstr(t, "id") is .Some(tid) {
-            if st.tasks.lookup_str(tid) is .Some(ts) {
-                for a in ts.allowed {
-                    out.push(a.clone())
+            for id in [tid.clone(), fstr_or(t, "second_look_of", "")] {
+                if st.tasks.lookup_str(id) is .Some(ts) {
+                    for a in ts.allowed {
+                        out.push(a.clone())
+                    }
                 }
             }
         }
@@ -620,6 +623,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                 }
             }
             s.rejected = rej
+        } else if std.text.cmp(t, "whole_check") == .Equal {
+            s.whole_failed = if ftruthy(d, "ok") { .None } else { .Some(fstr_or(d, "printed", "")) }
         } else if std.text.cmp(t, "lock") == .Equal {
             let defs: Map<str, str> = f_str_map(d, "defs")
             let keep: Vec<str> = []

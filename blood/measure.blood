@@ -14,6 +14,11 @@ priv const MAX_RESULTS: u64 = 200
 priv const SMALL_RESULTS: u64 = 3
 pub const SMALL_FILES: u64 = 8
 priv const GOAL_CHARS: u64 = 15
+priv const WHOLE_LIMIT: u64 = 600
+priv const WHOLE_SLOW: u64 = 60
+priv const WAVE_LEAST: u64 = 4
+priv const WAVE_MOST: u64 = 32
+priv const TODO_CHECK: str = "TODO: the command that shows this one is done"
 
 priv struct Result1 {
     priv id: str
@@ -421,35 +426,62 @@ priv fn named_by(rs: [Result1], f: str) -> u64 {
     n
 }
 
-priv fn card(n: u64, r: Result1, rs: [Result1]) -> std.json.Value {
+priv fn result_field(parts: [Result1]) -> std.json.Value {
+    if parts.len() == 1 {
+        return jtext(parts[0].id)
+    }
+    let ids: Vec<str> = []
+    for r in parts {
+        ids.push(r.id.clone())
+    }
+    jtexts(ids)
+}
+
+priv fn pair_of(n: u64, parts: [Result1], rs: [Result1], whole: str) -> Vec<std.json.Value> {
     let own: Vec<str> = []
     let shared: Vec<str> = []
-    for f in r.files {
-        if named_by(rs, f) > 1 {
+    for f in all_files(parts) {
+        if parts.len() == 1 && named_by(rs, f) > 1 {
             shared.push(f.clone())
         } else {
             own.push(f.clone())
         }
     }
-    let goal = if std.text.char_count(std.text.trim(r.what)) < GOAL_CHARS {
-        "The user asked: ${r.what}"
+    let said: Vec<str> = []
+    for r in parts {
+        said.push(r.what.clone())
+    }
+    let what = std.text.join(said, "; ")
+    let goal = if parts.len() > 1 || std.text.char_count(std.text.trim(what)) < GOAL_CHARS {
+        "The user asked: ${what}"
     } else {
-        r.what.clone()
+        what.clone()
     }
-    let none: Vec<str> = []
-    let t = std.json.object()
-    t.push("id", jtext("T${n}"))
-    t.push("goal", jtext(goal))
-    t.push("reads", jtexts(none))
-    t.push("writes", jtexts(own))
-    if !shared.is_empty() {
-        t.push("shares", jtexts(shared))
+    let check = if whole.is_empty() { TODO_CHECK.clone() } else { whole.clone() }
+    let first = "T${n}"
+    let out: Vec<std.json.Value> = []
+    for again in [false, true] {
+        let t = std.json.object()
+        if again {
+            t.push("id", jtext("S${n}"))
+            t.push("second_look_of", jtext(first))
+            t.push("needs", jtexts([first.clone()]))
+            t.push("replaces", jtexts([first.clone()]))
+            t.push("goal", jtext("Second look at ${first}: ${what}"))
+        } else {
+            t.push("id", jtext(first))
+            t.push("goal", jtext(goal))
+        }
+        t.push("reads", jtexts([]))
+        t.push("writes", jtexts(own))
+        if !shared.is_empty() {
+            t.push("shares", jtexts(shared))
+        }
+        t.push("result", result_field(parts))
+        t.push("check", jtext(check))
+        out.push(t.finish())
     }
-    t.push("result", jtext(r.id))
-    t.push("gives", jtext("${r.what} works as the user's words say"))
-    t.push("assumes", jtexts(["nothing beyond the user's words"]))
-    t.push("check", jtext("TODO: the command that shows this one is done"))
-    t.finish()
+    out
 }
 
 priv fn small_layers(rs: [Result1], whole: str) -> Vec<std.json.Value> {
@@ -460,9 +492,9 @@ priv fn small_layers(rs: [Result1], whole: str) -> Vec<std.json.Value> {
     for k in request_criteria("L1", criteria.len() + 1, rs) {
         criteria.push(k.clone())
     }
-    let none: Vec<std.json.Value> = []
+    let cards = pair_of(1, rs, rs, whole)
     let out: Vec<std.json.Value> = []
-    out.push(layer_value("L1", 1, "Result", none, criteria))
+    out.push(layer_value("L1", 1, "Result", cards, criteria))
     out
 }
 
@@ -476,7 +508,9 @@ priv fn split_layers(rs: [Result1], whole: str, frame: bool) -> Vec<std.json.Val
     }
     let cards: Vec<std.json.Value> = []
     for i in 0..rs.len() {
-        cards.push(card(i + 1, rs[i], rs))
+        for x in pair_of(i + 1, [rs[i].clone()], rs, whole) {
+            cards.push(x.clone())
+        }
     }
     let together: Vec<std.json.Value> = []
     if whole.is_empty() {
@@ -489,10 +523,13 @@ priv fn split_layers(rs: [Result1], whole: str, frame: bool) -> Vec<std.json.Val
     out
 }
 
-priv fn written(c: std.json.Value, rs: [Result1], small: bool) -> std.json.Value {
+priv fn written(c: std.json.Value, rs: [Result1], small: bool, processors: u64) -> std.json.Value {
     let whole = std.text.trim(str_of(c, "whole_check")).clone()
     let next = with_field(c, "size", jtext(if small { "small" } else { "standard" }))
     next = with_field(next, "in_scope", jtexts(all_files(rs)))
+    let wave: u64 = if small { 1 } else { rs.len() }
+    let most: u64 = std.num.clamp(processors * 4, WAVE_LEAST, WAVE_MOST)
+    next = with_field(next, "max_parallel", std.json.Value.from_u64(std.num.min(most, wave)))
     if small {
         return with_field(next, "layers", jvalues(small_layers(rs, whole)))
     }
@@ -501,11 +538,60 @@ priv fn written(c: std.json.Value, rs: [Result1], small: bool) -> std.json.Value
     with_field(next, "why_no_split", jtext("the layers without cards are one shared decision or the proof of the whole: nothing there to split"))
 }
 
+priv fn try_whole(root: str, cmd: str, ignore: [str], mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
+    let k = std.json.object()
+    k.push("id", jtext("whole_check"))
+    k.push("check", jtext(cmd))
+    k.push("timeout", std.json.Value.from_u64(WHOLE_LIMIT))
+    let was = bones_first.io.manifest(root, ignore)
+    let begun = std.sys.Clock.now()
+    let r = bones_first.checks.run_criterion(k.finish(), root, .None)?
+    let took: u64 = ((std.sys.Clock.now() - begun).to_f64() / 1_000_000_000.0 + 0.5).floor().to_u64()
+    let said = if r.ok {
+        "whole_check: passes today, ${took} s"
+    } else {
+        "whole_check: fails today, ${took} s (${r.why}; bones out ${r.out})"
+    }
+    if took > WHOLE_SLOW {
+        said.push(" - give the cards a narrower check")
+    }
+    lines.push(said)
+    let now = bones_first.io.manifest(root, ignore)
+    let made = std.json.object()
+    let any = false
+    for f in bones_first.io.changed(was, now) {
+        let hash: std.json.Value = .Null
+        for entry in now {
+            if std.text.cmp(entry.0, f) == .Equal {
+                hash = .Str(entry.1.clone())
+            }
+        }
+        made.push(f.clone(), hash)
+        any = true
+    }
+    if any {
+        let d = std.json.object()
+        d.push("files", made.finish())
+        put(root, "synced", d.finish())?
+    }
+    let d = std.json.object()
+    d.push("ok", .Bool(r.ok))
+    d.push("printed", jtext(r.tail))
+    put(root, "whole_check", d.finish())?
+}
+
+priv fn put(root: str, kind: str, data: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    match try bones_first.io.record(root, kind, data) {
+        .Ok(_) => {},
+        .Err(e) => fail refuse([e.message.clone()], "check .bones/log.jsonl and write rights"),
+    }
+}
+
 priv fn refuse(problems: Vec<str>, next: str) -> bones_first.state.StateError {
     bones_first.state.StateError { problems: problems.clone(), next: next.clone(), user: false }
 }
 
-priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let (s, c) = bones_first.state.load(root)?
     if s.locked is .Some(_) || !s.order.is_empty() {
         fail refuse(["plan comes before the lock"], "bones status")
@@ -526,7 +612,7 @@ priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.En
     if !m.small && rs.len() == 1 {
         fail refuse([ONE_LARGE], "fix .bones/contract.json, then bones plan")
     }
-    let next = written(c, rs, m.small)
+    let next = written(c, rs, m.small, bones_first.checks.processors())
     let path = bones_first.io.P(root, ["contract.json"])
     match try bones_first.io.write_json(path, next) {
         .Ok(_) => {},
@@ -534,14 +620,23 @@ priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.En
     }
     lines.push(measured_line(m))
     lines.push("Wrote ${path} with size ${str_of(next, "size")}")
+    let whole = std.text.trim(str_of(c, "whole_check"))
+    if !whole.is_empty() {
+        let ignore: Vec<str> = []
+        for x in items_of(c, "ignore") {
+            ignore.push(bones_first.contract.as_str(x) ?? "")
+        }
+        try_whole(root, whole, ignore, mut lines)?
+    }
+    let (s, _) = bones_first.state.load(root)?
     if bones_first.contract.contract_problems(next, s.request ?? "").is_empty() {
         lines.push("NEXT: ${bones_first.state.plan_next(s, next)}")
     } else {
-        lines.push("NEXT: edit .bones/contract.json: replace every TODO, join or split cards, then bones status")
+        lines.push("NEXT: edit .bones/contract.json: replace every TODO (a card and its second look S have the same check and files; join or split them together), then bones status")
     }
 }
 
-pub fn cmd_plan(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env } {
+pub fn cmd_plan(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try plan_impl(root, mut lines) {
         .Ok(_) => bones_first.commands_core.okay(lines),

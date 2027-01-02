@@ -759,10 +759,19 @@ pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput n
         let started_txt = join_str(chosen.clone(), " ")
         lines.push("Started: ${started_txt}. Each has its own copy of the project.")
         lines.push("NEXT: start ${chosen.len()} fresh worker(s) AT THE SAME TIME, one per line. This line is the whole prompt:")
-        for tid in chosen {
+        for tid in chosen.clone() {
             lines.push(bones_first.brief.prompt_line(root.clone(), tid))
         }
         lines.push("  (Then bones wait. Can you start nobody? Do them yourself, one after another, each with its own brief.)".clone())
+        for x in bones_first.state.layers_of(c) {
+            for t in bones_first.state.tasks_of(x) {
+                let tid = fstr_or(t, "id", "")
+                let of = fstr_or(t, "second_look_of", "")
+                if !of.is_empty() && list_has(chosen, tid) {
+                    lines.push("  ${tid} is a second look: its worker is not the one who did ${of}. Nobody else to be had? bones alone --why \"...\" first; the work then ends unfinished")
+                }
+            }
+        }
         return output(lines)
     }
     if std.text.cmp(action.clone(), "allow") == .Equal {

@@ -270,6 +270,12 @@ test "one result is small up to eight files and may change them all" {
         assert strs(c.clone(), "in_scope") == "a.txt,b.txt,c.txt,d.txt,e.txt"
         let layers = l_of(c.clone(), "layers")
         assert layers.len() == 1 && s_of(layers[0].clone(), "name") == "Result"
+        let pair = l_of(layers[0].clone(), "tasks")
+        assert pair.len() == 2 && s_of(pair[0].clone(), "id") == "T1" && s_of(pair[1].clone(), "id") == "S1"
+        assert s_of(pair[1].clone(), "second_look_of") == "T1" && strs(pair[1].clone(), "needs") == "T1" && strs(pair[1].clone(), "replaces") == "T1"
+        assert s_of(pair[0].clone(), "result") == "R1" && s_of(pair[1].clone(), "check") == "sh check.sh all"
+        assert strs(pair[0].clone(), "writes") == "a.txt,b.txt,c.txt,d.txt,e.txt" && strs(pair[1].clone(), "writes") == "a.txt,b.txt,c.txt,d.txt,e.txt"
+        assert s_of(c.clone(), "max_parallel") == "" && bones_first.contract.field(c.clone(), "max_parallel") is .Some(_)
         let k = l_of(layers[0].clone(), "criteria")
         assert k.len() == 2
         assert s_of(k[0].clone(), "id") == "L1.1" && s_of(k[0].clone(), "check") == "sh check.sh all"
@@ -309,7 +315,11 @@ test "few files and few results are small, and without whole_check the request i
         let k = l_of(l_of(c.clone(), "layers")[0].clone(), "criteria")
         assert k.len() == 3
         assert s_of(k[0].clone(), "id") == "L1.1" && s_of(k[0].clone(), "text") == "list" && s_of(k[2].clone(), "id") == "L1.3"
-        assert bones_first.contract.contract_problems(c, REQUEST).is_empty()
+        assert res.lines[res.lines.len() - 1].starts_with("NEXT: edit .bones/contract.json: replace every TODO")
+        assert has_part(bones_first.contract.contract_problems(c.clone(), REQUEST), "T1:")
+        let done = filled(c)
+        assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
+        save(root, done)?
         assert bones_first.commands_core.cmd_lock(root.clone()).error is .None
         for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt"] {
             put_text(root, f, "changed\n")?
@@ -334,7 +344,8 @@ test "standard with a frame: one card per result, shared files in shares, the re
         let res = bones_first.measure.cmd_plan(root.clone())
         assert res.error is .None
         assert res.lines[0] == "Measured: 4 results, 5 files, about 2000 tokens to read -> split"
-        assert res.lines[2] == "NEXT: edit .bones/contract.json: replace every TODO, join or split cards, then bones status"
+        assert res.lines[2].starts_with("whole_check: fails today, ")
+        assert res.lines[3].starts_with("NEXT: edit .bones/contract.json: replace every TODO")
         let c = contract(root)?
         assert s_of(c.clone(), "size") == "standard"
         assert strs(c.clone(), "in_scope") == "src/list.sh,src/main.sh,src/count.sh,src/export.sh,src/help.sh"
@@ -344,22 +355,22 @@ test "standard with a frame: one card per result, shared files in shares, the re
         assert s_of(layers[1].clone(), "id") == "L2" && s_of(layers[1].clone(), "name") == "Parts"
         assert s_of(layers[2].clone(), "id") == "L3" && s_of(layers[2].clone(), "name") == "Whole"
         let cards = l_of(layers[1].clone(), "tasks")
-        assert cards.len() == 4
+        assert cards.len() == 8
+        assert s_of(cards[1].clone(), "id") == "S1" && s_of(cards[1].clone(), "goal") == "Second look at T1: add a list command for all notes"
+        assert s_of(cards[2].clone(), "id") == "T2" && s_of(cards[3].clone(), "second_look_of") == "T2"
+        assert strs(cards[3].clone(), "shares") == "src/main.sh" && bones_first.contract.field(cards[2].clone(), "gives") is .None && bones_first.contract.field(cards[2].clone(), "assumes") is .None
+        assert s_of(cards[2].clone(), "check") == "sh check.sh all" && s_of(cards[2].clone(), "goal") == "The user asked: count"
         assert strs(cards[0].clone(), "writes") == "src/list.sh" && strs(cards[0].clone(), "shares") == "src/main.sh"
-        assert strs(cards[1].clone(), "writes") == "src/count.sh" && strs(cards[1].clone(), "shares") == "src/main.sh"
-        assert strs(cards[2].clone(), "writes") == "src/export.sh" && bones_first.contract.field(cards[2].clone(), "shares") is .None
-        assert s_of(cards[1].clone(), "goal") == "The user asked: count"
-        assert s_of(cards[1].clone(), "gives") == "count works as the user's words say"
-        assert strs(cards[1].clone(), "assumes") == "nothing beyond the user's words"
-        assert strs(cards[1].clone(), "reads") == ""
-        assert s_of(cards[1].clone(), "check").starts_with("TODO")
+        assert strs(cards[2].clone(), "writes") == "src/count.sh" && strs(cards[2].clone(), "shares") == "src/main.sh"
+        assert strs(cards[4].clone(), "writes") == "src/export.sh" && bones_first.contract.field(cards[4].clone(), "shares") is .None
+        assert strs(cards[2].clone(), "reads") == ""
         assert s_of(l_of(layers[1].clone(), "criteria")[0].clone(), "check") == "sh check.sh all"
         let last = l_of(layers[2].clone(), "criteria")
         assert last.len() == 4 && s_of(last[3].clone(), "id") == "L3.4" && s_of(last[3].clone(), "result") == "R4"
         assert s_of(last[3].clone(), "text") == "the help text looks good"
 
         let before = bones_first.contract.contract_problems(c.clone(), REQUEST)
-        assert has_part(before.clone(), "T1:") && has_part(before, "L1.1")
+        assert !has_part(before.clone(), "T1:") && has_part(before, "L1.1")
         let done = filled(c)
         assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
         assert bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[2].clone())
@@ -399,7 +410,8 @@ test "standard without a frame leaves out L1 and allows cards in the first layer
         let c = contract(root)?
         let layers = l_of(c.clone(), "layers")
         assert layers.len() == 2 && s_of(layers[0].clone(), "id") == "L2" && s_of(layers[1].clone(), "id") == "L3"
-        assert l_of(layers[0].clone(), "tasks").len() == 4
+        assert l_of(layers[0].clone(), "tasks").len() == 8
+        assert s_of(l_of(layers[0].clone(), "tasks")[0].clone(), "check").starts_with("TODO")
         assert s_of(l_of(layers[0].clone(), "criteria")[0].clone(), "check").starts_with("TODO")
         let done = filled(c)
         assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
@@ -425,7 +437,7 @@ test "a list of thirty results gives thirty cards, thirty request criteria" {
         assert res.lines[0] == "Measured: 30 results, 31 files, about 2000 tokens to read -> split"
         let c = contract(root)?
         let layers = l_of(c.clone(), "layers")
-        assert l_of(layers[1].clone(), "tasks").len() == 30
+        assert l_of(layers[1].clone(), "tasks").len() == 60
         let last = l_of(layers[2].clone(), "criteria")
         assert last.len() == 30 && s_of(last[29].clone(), "id") == "L3.30"
         assert bones_first.contract.contract_problems(filled(c), REQUEST).is_empty()
@@ -467,10 +479,10 @@ test "cards know their result, workers see the users words and a list without fr
         save(root, with(contract(root)?, "frame", .Str("".clone())))?
         assert bones_first.measure.cmd_plan(root.clone()).error is .None
         let done = filled(contract(root)?)
-        assert s_of(l_of(l_of(done.clone(), "layers")[0].clone(), "tasks")[1].clone(), "result") == "R2"
+        assert s_of(l_of(l_of(done.clone(), "layers")[0].clone(), "tasks")[2].clone(), "result") == "R2"
         save(root, done.clone())?
         let shown = bones_first.commands_tasks.cmd_status(root.clone())?
-        assert has_part(shown.lines.clone(), "in 1 wave(s)") && !has_part(shown.lines.clone(), "longest chain")
+        assert has_part(shown.lines.clone(), "in 2 wave(s)") && !has_part(shown.lines.clone(), "longest chain")
         assert !bones_first.contract.rules_of(done.clone()).contains_str("conflicts")
         assert bones_first.contract.rules_of(done.clone()).contains_str("must_fail")
         assert bones_first.contract.rules_of(with(done.clone(), "frame", .Str("a format".clone()))).contains_str("conflicts")
@@ -478,8 +490,14 @@ test "cards know their result, workers see the users words and a list without fr
         let l = l_of(done.clone(), "layers")[0].clone()
         let cards = l_of(l.clone(), "tasks")
         let joined = with(cards[0].clone(), "result", parse_j(r#"["R1","R2"]"#))
-        let stray = with(cards[1].clone(), "result", .Str("R9".clone()))
-        let bad = with(l, "tasks", list_value([joined, stray, cards[2].clone(), cards[3].clone()]))
+        let stray = with(cards[2].clone(), "result", .Str("R9".clone()))
+        let bad = with(l.clone(), "tasks", list_value([joined, cards[1].clone(), stray, cards[3].clone(), cards[4].clone(), cards[5].clone(), cards[6].clone(), cards[7].clone()]))
+        let lonely = with(l.clone(), "tasks", list_value([cards[0].clone(), cards[2].clone(), cards[3].clone()]))
+        let q = bones_first.contract.contract_problems(with(done.clone(), "layers", list_value([lonely, l_of(done.clone(), "layers")[1].clone()])), REQUEST)
+        assert has_part(q.clone(), "T1: a card with result needs a second look") && !has_part(q, "T2: a card with result")
+        let blind = with(cards[1].clone(), "writes", list_value([.Str("src/list.sh".clone())]))
+        let narrow = with(l.clone(), "tasks", list_value([cards[0].clone(), with(blind, "shares", list_value([])), cards[2].clone(), cards[3].clone()]))
+        assert has_part(bones_first.contract.contract_problems(with(done.clone(), "layers", list_value([narrow, l_of(done.clone(), "layers")[1].clone()])), REQUEST), "S1: a second look may change what T1 may change")
         let p = bones_first.contract.contract_problems(with(done, "layers", list_value([bad, l_of(done, "layers")[1].clone()])), REQUEST)
         assert has_part(p.clone(), "T2: result names no entry of results")
         assert !has_part(p, "T1: result")

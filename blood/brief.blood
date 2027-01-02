@@ -18,7 +18,7 @@ You did not write this plan and you will not carry it out. Find what would make 
 8. If a layer has `tasks`, attack the cut:
    - **Hidden links.** Take pairs that run at the same time. Compare `assumes`, `gives` and `reads`: units, formats, names, empty cases, order. Two cards that assume different things are `blocking`.
    - **Missing link.** Would one of them have to guess what another one decides? Then that decision belongs in an earlier layer.
-   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`.
+   - **Needless waiting.** Read every `why_waits`. Does the task really use that result, or do both only change the same file (then `shares`)? Can the wait go away by settling a format first, or by moving the card into an earlier layer? A chain that could be half as long is `major`. A second look (`second_look_of`) waits for its card by design.
    - **Independent items lumped together.** Does one card hold several requests that have nothing to do with each other? More cards at the same time are better, as long as each is worth a handover.
    - **Shared files.** For each entry in `change_the_same_file_at_the_same_time`: do they really change different places, and could both be right alone and wrong together?
    - **Bad size.** Too large for one agent (whole folders in `writes` are a sign, also with `own_lead`), or so small that handing it over costs more than doing it?
@@ -149,9 +149,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
 - Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. Need another file? If it is on no card in `other_tasks`, change it; the hand-in takes it along. If it is on one, ask the lead with `question` and name it; he can allow it at once. Read whatever you need.
-- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
-- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
-- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+BUILD- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
 - `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Talk only when it matters to others. Be exact: what was, what is now, what you need.
@@ -178,6 +176,15 @@ It runs your check, merges your work and tests it together with the others. If i
 If your context is getting full (about 60%): `BONES task handover TASK --note "what is done, what is missing, what I learned"`, then end.
 
 End with at most five lines: what exists now, what you assumed, what you are not sure about, what you noticed outside your task.
+"""
+
+priv const BUILD_ORDER: str = """
+- First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
+- Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
+"""
+priv const SECOND_LOOK_ORDER: str = """
+- Another agent has done this; you did not. Assume its work misses something and find out what, by trying, not by reading. Try every example of the user's words and at least eight cases they do not spell out: other spellings and arguments of the same thing, its neighbours, every other place where the same input is read, changed or written, and what has to stay as it was. Repair what is wrong or missing, with tests where the project has tests. Nothing wrong? Then hand in unchanged and say what you tried.
+- The command in `check` must pass in your copy.
 """
 
 priv const CLAIM_FORM: str = "{\"claims\": [\n  {\"claim\": \"the fact as you use it\", \"status\": \"sourced\", \"source\": \"https://... or path/to/file:12\", \"round\": 1},\n  {\"claim\": \"a conclusion of yours\", \"status\": \"inference\", \"basis\": \"what it follows from\"},\n  {\"claim\": \"something you could not confirm\", \"status\": \"unverified\"}]}"
@@ -1107,6 +1114,15 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
     (out, held)
 }
 
+priv fn looks_at(ts: [std.json.Value], second: str, first: str) -> bool {
+    for t in ts {
+        if fstr_or(t, "id", "") == second {
+            return fstr_or(t, "second_look_of", "") == first
+        }
+    }
+    false
+}
+
 pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let cut = std.json.object()
     let man = bones_first.io.manifest(root, f_str_list(c, "ignore"))
@@ -1169,11 +1185,17 @@ pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sy
         let needless_list = bones_first.taskgraph.needless(tg)
         let waits_none: Vec<str> = []
         for p in needless_list {
+            if looks_at(ts, p.1, p.0) {
+                continue
+            }
             waits_none.push("${p.1} for ${p.0}")
         }
         let same_file_list = bones_first.taskgraph.same_file(tg)
         let waits_change: Vec<str> = []
         for p in same_file_list {
+            if looks_at(ts, p.1, p.0) {
+                continue
+            }
             waits_change.push("${p.1} for ${p.0}: ${p.2}")
         }
         let whole_folders: Vec<str> = []
@@ -1212,7 +1234,9 @@ pub fn plan_facts(root: str, c: std.json.Value) -> std.json.Value needs { std.sy
         }
         let facts = std.json.object()
         facts.push("waves", value_list(waves_vals))
+        let only_look = longest.len() == 2 && looks_at(ts, longest[1], longest[0])
         facts.push("longest_chain", str_list_value(longest))
+        facts.push("chain_is_one_card_and_its_second_look", .Bool(only_look))
         facts.push("never_at_the_same_time", str_list_value(never_same))
         facts.push("waits_without_visible_reason", str_list_value(waits_none))
         facts.push("waits_only_because_both_change_a_file", str_list_value(waits_change))
@@ -1270,11 +1294,11 @@ pub fn show_plan(root: str, c: std.json.Value) -> Vec<str> needs { std.sys.Fs } 
         let waves_joined = join_chars(wave_texts, " | ")
         let head = "  ${lid}: ${mut_n} tasks, up to ${up_to} at the same time, in ${waves.len()} wave(s): ${waves_joined}"
         out.push(head)
-        if mut_wide > top0 {
+        if mut_wide > top0 && top0 < 4 {
             let diff = mut_wide - top0
             out.push("    ${diff} task(s) wait only because of max_parallel (${top0}): raise it now, after the lock it needs a new review")
         }
-        if waves.len() > 1 {
+        if waves.len() > 1 && !ftruthy(x, "chain_is_one_card_and_its_second_look") {
             out.push("    longest chain: ${join_chars(f_str_list(x, "longest_chain"), " -> ")} (more agents cannot make it shorter)")
         }
         for w in f_str_list(x, "waits_without_visible_reason") {
@@ -2325,6 +2349,10 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             data.push("known_doubts_about_the_plan", str_list_value(doubts))
         }
         data.push("do_now", layer_x.clone())
+        if s.whole_failed is .Some(printed) {
+            data.push("failed_before_the_work", .Bool(true))
+            data.push("whole_check_printed_before_the_work", json_str(printed))
+        }
         let names: Vec<std.json.Value> = []
         for i in (k + 1)..ls.len() {
             names.push(fget(ls[i], "name"))
@@ -2487,6 +2515,10 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         data.push("contract", opt_json(s.locked.clone()))
         data.push("layer", xv.clone())
+        if s.whole_failed is .Some(printed) {
+            data.push("failed_before_the_work", .Bool(true))
+            data.push("whole_check_printed_before_the_work", json_str(printed))
+        }
         for k in f_list(xv.clone(), "criteria") {
             if fopt(k, "result") is .Some(_) {
                 data.push("the_users_own_words", opt_json(s.request.clone()))
@@ -2695,7 +2727,8 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
         }
     }
-    let body = with_final_newline(ROLE_TASK.clone())
+    let order = if fopt(card, "second_look_of") is .Some(_) { SECOND_LOOK_ORDER.clone() } else { BUILD_ORDER.clone() }
+    let body = with_final_newline(ROLE_TASK.replace("BUILD", order))
     let ts = bones_first.state.tasks_of(bones_first.checks.layer_of(c.clone(), lid.clone()) ?? .Null)
     let tg: Vec<bones_first.taskgraph.Task> = []
     for o in ts {
@@ -2734,8 +2767,11 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             let oo = std.json.object()
             oo.push("id", fget(o.clone(), "id"))
             oo.push("goal", fget(o.clone(), "goal"))
-            oo.push("gives", fget(o.clone(), "gives"))
-            oo.push("assumes", fget(o.clone(), "assumes"))
+            for key in ["gives", "assumes"] {
+                if fopt(o, key) is .Some(v) {
+                    oo.push(key.clone(), v)
+                }
+            }
             oo.push("writes", str_list_value(writes_state))
             oo.push("relation", json_str(rel))
             other_objs.push(oo.finish())
@@ -2812,6 +2848,10 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         data.push("your_part", part)
     }
     data.push("your_task", card_eff.clone())
+    if s.whole_failed is .Some(printed) {
+        data.push("failed_before_the_work", .Bool(true))
+        data.push("whole_check_printed_before_the_work", json_str(printed))
+    }
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))
     if !f_list(c, "out_of_scope").is_empty() {

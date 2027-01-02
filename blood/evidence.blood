@@ -335,7 +335,7 @@ pub fn size_problems_with_limit(root: str, c: std.json.Value, top: u64) -> std.V
                     e.push("${tid}: ${p} is a folder: write ${p}/")
                 }
             }
-            if n > lim && !field_truthy(t, "own_lead") {
+            if n > lim && !field_truthy(t, "own_lead") && bones_first.contract.field(t, "second_look_of") is .None {
                 let msg = "${tid}: about ${format_commas(n)} tokens for one agent, the limit is ${format_commas(lim)}: name the files it really needs instead of whole folders, cut it, or set own_lead (its agent then splits it again)"
                 e.push(msg)
             }

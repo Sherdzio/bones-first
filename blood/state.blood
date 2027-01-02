@@ -64,6 +64,8 @@ pub struct TaskState {
     pub alone: Option<std.json.Value> = .None
     pub kept: Vec<std.json.Value> = []
     pub left: bool = false
+    pub returned: bool = false
+    pub faulted: bool = false
 }
 
 @derive(Default)
@@ -95,6 +97,7 @@ pub struct State {
     pub escalated: Option<str> = .None
     pub swings: u64 = 0
     pub reached: std.Set<str> = []
+    pub opened: std.Set<str> = []
     pub paused: Option<str> = .None
     pub done: Option<std.json.Value> = .None
     pub stopped: Option<std.json.Value> = .None
@@ -690,6 +693,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                 mut_zipped = f_list(d, "order").len()
             }
             let ord_new = f_str_list(d, "order")
+            s.opened = std.Set.new()
             let same_layers = f_str_list(d, "same_layers")
             for i in 0..mut_zipped {
                 let a = s.order[i]
@@ -713,6 +717,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                     break
                 }
                 keep.push(a.clone())
+                let _ = s.opened.insert(a.clone())
             }
             let old_order: Vec<str> = []
             for lid in s.order {
@@ -887,6 +892,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                             .Some(b) => str_value(b.clone()),
                             .None => .Str(""),
                         })
+                        stored = obj_set(stored, "n", std.json.Value.from_u64(f_u64(e, "n") ?? 0))
                         s.doubts.insert(criterion, stored)
                     } else if ftruthy(v, "overrules") {
                         s.overruled.push(v.clone())
@@ -899,6 +905,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                 let _ = s.last_failed.shift_remove(criterion.clone())
                 if !ftruthy(v, "pass") {
                     let lf = obj_set(v.clone(), "layer", str_value(layer.clone()))
+                    lf = obj_set(lf, "n", std.json.Value.from_u64(f_u64(e, "n") ?? 0))
                     s.last_failed.insert(criterion, lf)
                 } else if ftruthy(v, "overrules") {
                     s.overruled.push(v.clone())
@@ -925,9 +932,15 @@ pub fn replay(log: [std.json.Value]) -> State {
                     }
                 }
                 let back = fstr_or(d, "reopen", "")
+                let late = is_later(s, layer.clone())
+                let same_round = ftruthy(d, "same_round")
                 if back.is_empty() {
-                    fail_layer(mut s, layer.clone())
-                    forget(mut s, layer.clone())
+                    if !same_round {
+                        fail_layer(mut s, layer.clone())
+                        if !late {
+                            forget(mut s, layer.clone())
+                        }
+                    }
                 } else {
                     open_from(mut s, back.clone())
                 }
@@ -943,7 +956,11 @@ pub fn replay(log: [std.json.Value]) -> State {
                         s.verdicts.insert(crit, vd)
                     }
                 }
-                s.repair = if back.is_empty() { .Some(layer) } else { .None }
+                if !back.is_empty() {
+                    s.repair = .None
+                } else if !late {
+                    s.repair = .Some(layer)
+                }
                 s.done = .None
             }
         } else if std.text.cmp(t, "close") == .Equal {
@@ -1066,6 +1083,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                 alone: old.alone.clone(),
                 kept: old.kept.clone(),
                 left: old.left,
+                returned: old.returned,
+                faulted: old.faulted,
             }
             s.tasks.insert(tid, ns)
         } else if std.text.cmp(t, "task_sync") == .Equal {
@@ -1105,6 +1124,7 @@ pub fn replay(log: [std.json.Value]) -> State {
             let tid = fstr_or(d, "task", "")
             if s.tasks.lookup_str(tid) is .Some(tv) {
                 tv.fails += 1
+                tv.faulted = true
                 tv.why = list_str_values(fget(d, "problems"))
                 s.tasks.insert(tid, tv)
             }
@@ -1114,6 +1134,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                 let evn: u64 = f_u64(e, "n") ?? 0
                 tv.took = opt_value(d, "took")
                 tv.state = "done"
+                tv.returned = false
+                tv.faulted = false
                 tv.files = sorted_unique(tv.files.clone(), f_str_list(d, "files"))
                 tv.weak = opt_value(d, "weak")
                 tv.open = f_str_list(d, "open")
@@ -1162,6 +1184,7 @@ pub fn replay(log: [std.json.Value]) -> State {
             let tid = fstr_or(d, "task", "")
             if s.tasks.lookup_str(tid) is .Some(tv) {
                 tv.state = "open"
+                tv.returned = true
                 tv.why = [fstr_or(d, "why", "")]
                 s.tasks.insert(tid.clone(), tv)
                 let broken_new: Vec<str> = []
@@ -1244,8 +1267,34 @@ pub fn replay(log: [std.json.Value]) -> State {
         } else if std.text.cmp(t, "finish") == .Equal {
             s.done = .Some(d.clone())
         }
+        if current(s) is .Some(cur) {
+            let _ = s.opened.insert(cur)
+        }
     }
     s
+}
+
+pub fn is_later(s: State, layer: str) -> bool {
+    let passed = false
+    let cur: str = current(s) ?? ""
+    for lid in s.order {
+        if std.text.cmp(lid, layer) == .Equal {
+            return passed
+        }
+        if std.text.cmp(lid, cur) == .Equal {
+            passed = true
+        }
+    }
+    false
+}
+
+pub fn recorded(log: [std.json.Value], answer: str) -> bool {
+    for e in log {
+        if std.text.cmp(fstr_or(fget(e, "data"), "answer", ""), answer) == .Equal {
+            return true
+        }
+    }
+    false
 }
 
 

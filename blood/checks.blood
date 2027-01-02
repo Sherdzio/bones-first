@@ -659,6 +659,25 @@ pub fn seen_by(root: str, s: bones_first.state.State, k: std.json.Value, man: [(
     bones_first.io.digest(list_value(items))
 }
 
+pub fn seen_now(root: str, s: bones_first.state.State, c: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let full = bones_first.state.with_doubts(s, c)
+    let man = bones_first.io.manifest(root, f_str_list(full, "ignore"))
+    let watch = std.json.object()
+    for x in bones_first.state.layers_of(full) {
+        for k in f_list(x, "criteria") {
+            if asked(s, k) {
+                let hash: str = if ftruthy(k, "judge") {
+                    seen_by(root, s, k, man)?
+                } else {
+                    doubted(s, full, x, k, man)
+                }
+                watch.push(fstr_or(k, "id", ""), .Str(hash))
+            }
+        }
+    }
+    watch.finish()
+}
+
 pub fn verdict_state(root: str, s: bones_first.state.State, k: std.json.Value, man: [(str, str)]) -> str needs { std.sys.Fs } fails { bones_first.state.StateError } {
     let cid: str = fstr_or(k, "id", "")
     match s.doubts.lookup_str(cid) {

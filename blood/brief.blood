@@ -3380,6 +3380,54 @@ priv fn first_n(xs: [str], n: u64) -> Vec<str> {
     out
 }
 
+pub fn submit_verb(role: str) -> str {
+    if role == "verifier" { "verdict" } else { role.clone() }
+}
+
+pub fn seen_mark(root: str, role: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let log = match try bones_first.io.load_log(root) {
+        .Ok(v) => v,
+        .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
+    }
+    let o = std.json.object()
+    o.push("at", std.json.Value.from_u64(log.len()))
+    let s = bones_first.state.replay(log)
+    if role == "verifier" && s.locked is .Some(_) {
+        let (state, c) = bones_first.state.load(root)?
+        o.push("watch", bones_first.checks.seen_now(root, state, c)?)
+    }
+    o.finish()
+}
+
+pub fn keep_reply(root: str, role: str, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    let rdir = bones_first.io.P(root, ["replies"])
+    match try std.sys.Fs.make_dir_all(rdir) {
+        .Ok(_) => {},
+        .Err(_) => fail bones_first.state.StateError { problems: ["cannot create ${rdir}"], next: "check ${rdir}", user: false },
+    }
+    let lock = match try bones_first.io.log_lock(root, "reply.lock", 60_000) {
+        .Ok(l) => l,
+        .Err(e) => fail from_io(e, "check ${rdir}"),
+    }
+    defer bones_first.io.unlock(move lock)
+    let log_len: u64 = match try bones_first.io.load_log(root) {
+        .Ok(v) => v.len(),
+        .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
+    }
+    let name = "${pad4(log_len + 1)}-${role}"
+    let path = bones_first.io.P(root, ["replies", "${name}.json"])
+    let n: u64 = 2
+    while std.sys.Fs.exists(path) ?? true {
+        path = bones_first.io.P(root, ["replies", "${name}-${n}.json"])
+        n += 1
+    }
+    match try bones_first.io.write_json(path, answer) {
+        .Ok(_) => {},
+        .Err(e) => fail from_io(e, next_for_io(e, path.clone())),
+    }
+    path
+}
+
 priv fn pad4(n: u64) -> str {
     let s = "${n}"
     let out = ""
@@ -3481,6 +3529,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         before_man = snap.0
         start = snap.1
     }
+    let seen: std.json.Value = if role == "worker" { .Null } else { seen_mark(root, role)? }
     let env_rc = role_config_env_pairs(cfg.clone())
     let envs: Vec<(str, Option<str>)> = []
     for pair in env_rc {
@@ -3585,17 +3634,6 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
             extra: extra,
         }
     }
-    if !touched.is_empty() {
-        let problems: Vec<str> = []
-        for f in first_n(touched.clone(), 12) {
-            problems.push("${name} changed ${f} although it only had to look")
-        }
-        fail bones_first.state.StateError {
-            problems: problems,
-            next: "undo these changes and give this role read-only tools",
-            user: false,
-        }
-    }
     let key: str = if std.text.cmp(role, "critic") == .Equal {
         "findings".clone()
     } else if std.text.cmp(role, "verifier") == .Equal {
@@ -3610,37 +3648,37 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         }
     }
     let answer_opt = find_json(out.clone(), key.clone())
-    let raw_answer: std.json.Value = match answer_opt {
-        .Some(v) => v,
-        .None => fail bones_first.state.StateError {
-            problems: ["the answer has no JSON with '${key}'"],
-            next: "ask again, or read bones out ${n}",
-            user: false,
-        },
-    }
     let attr_key = if std.text.cmp(role, "diagnose") == .Equal {
         "critic".clone()
     } else {
         "by".clone()
     }
-    let answer = obj_set(raw_answer, attr_key, json_str("${role}: ${name}"))
-    let rdir = bones_first.io.P(root.clone(), ["replies"])
-    match try std.sys.Fs.make_dir_all(rdir.clone()) {
-        .Ok(_) => {},
-        .Err(_) => fail bones_first.state.StateError {
-            problems: ["cannot create ${rdir}"],
-            next: "check ${rdir}",
+    let kept: Option<(std.json.Value, str)> = .None
+    if answer_opt is .Some(raw_answer) {
+        let answer = obj_set(obj_set(raw_answer, attr_key, json_str("${role}: ${name}")), "seen", seen)
+        kept = .Some((answer, keep_reply(root, role, answer)?))
+    }
+    if !touched.is_empty() {
+        let problems: Vec<str> = []
+        for f in first_n(touched.clone(), 12) {
+            problems.push("${name} changed ${f} although it only had to look")
+        }
+        if kept is .Some(k) {
+            problems.push("the answer is kept in ${k.1}; once this is undone: bones ${submit_verb(role)} ${k.1}")
+        }
+        fail bones_first.state.StateError {
+            problems: problems,
+            next: "undo these changes and give this role read-only tools",
+            user: false,
+        }
+    }
+    let (answer, path) = match kept {
+        .Some(k) => k,
+        .None => fail bones_first.state.StateError {
+            problems: ["the answer has no JSON with '${key}'"],
+            next: "ask again, or read bones out ${n}",
             user: false,
         },
-    }
-    let log_len: u64 = match try bones_first.io.load_log(root.clone()) {
-        .Ok(v) => v.len(),
-        .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
-    }
-    let path = bones_first.io.P(root.clone(), ["replies", "${pad4(log_len + 1)}-${role}.json"])
-    match try bones_first.io.write_json(path.clone(), answer.clone()) {
-        .Ok(_) => {},
-        .Err(e) => fail from_io(e, next_for_io(e, path.clone())),
     }
     let notes: Vec<str> = []
     AskResult {
@@ -3898,7 +3936,8 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
         ids.push(fstr_or(t, "id", ""))
     }
     let sender = opts.sender.clone()
-    if std.text.cmp(sender.clone(), "lead") != .Equal && !list_has(ids.clone(), sender.clone()) {
+    let outside = sender != "lead" && !list_has(ids, sender)
+    if outside && task_id_state(s, sender) != "running" {
         fail bones_first.state.StateError {
             problems: ["unknown sender ${sender}"],
             next: "bones tell ID TYPE \"...\"",
@@ -3975,7 +4014,7 @@ pub fn cmd_tell(root: str, opts: TellOptions) -> Vec<str> needs { std.sys.Fs, st
             let late_text = join_chars(late.clone(), ", ")
             lines.push("${late_text} is already done; the lead decides whether it opens again.")
         }
-    } else if std.text.cmp(message_type.clone(), "question") == .Equal || std.text.cmp(message_type.clone(), "blocked") == .Equal {
+    } else if outside || std.text.cmp(message_type.clone(), "question") == .Equal || std.text.cmp(message_type.clone(), "blocked") == .Equal {
         to.push("lead".clone())
     } else if std.text.cmp(message_type.clone(), "assumption") == .Equal && std.text.cmp(sender.clone(), "lead") != .Equal && going.len() > MANY {
         let pair = tell_targets_taskgraph(ts.clone(), sender.clone(), going.clone(), message_type.clone())?

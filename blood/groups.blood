@@ -248,6 +248,7 @@ pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_f
         .Ok(_) => {},
         .Err(_) => {},
     }
+    let seen = bones_first.brief.seen_mark(root, "verifier")?
     let (before, start) = bones_first.brief.snapshot_before_review(root)?
     let specs: Vec<bones_first.io.JobSpec> = []
     for i in 0..asked.prompts.len() {
@@ -325,6 +326,17 @@ pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_f
         .Ok(_) => {},
         .Err(e) => fail io_refuse(e, "check .bones/log.jsonl"),
     }
+    let kept: Option<(std.json.Value, str)> = .None
+    if good > 0 {
+        let joined = merged(answers, groups, asked.layer, asked.contract, "verifier: ${name}")
+        let o = std.json.object()
+        for k in bones_first.contract.object_keys(joined) ?? [] {
+            o.push(k.clone(), field_or_null(joined, k))
+        }
+        o.push("seen", seen)
+        let answer = o.finish()
+        kept = .Some((answer, bones_first.brief.keep_reply(root, "verifier-all-groups", answer)?))
+    }
     if !touched.is_empty() {
         let problems: Vec<str> = []
         for f in touched {
@@ -332,29 +344,20 @@ pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_f
                 problems.push("${name} changed ${f} although it only had to look")
             }
         }
+        if kept is .Some(k) {
+            problems.push("the answer is kept in ${k.1}; once this is undone: bones verdict ${k.1}")
+        }
         fail bones_first.state.StateError { problems, next: "undo these changes and give this role read-only tools".clone(), user: false }
     }
-    if good == 0 {
-        let problem = answers[answers.len() - 1].problem.clone()
-        if problem.starts_with("did not answer") {
-            fail refuse("${name} ${problem}", "fix the command in ${roles_txt}, or use bones brief verifier")
-        }
-        fail refuse(problem, "ask again, or read bones out ${output_no}")
-    }
-    let answer = merged(answers, groups, asked.layer, asked.contract, "verifier: ${name}")
-    let rdir = bones_first.io.P(root, ["replies"])
-    match try std.sys.Fs.make_dir_all(rdir.clone()) {
-        .Ok(_) => {},
-        .Err(_) => fail refuse("cannot create ${rdir}", "check ${rdir}"),
-    }
-    let log_len: u64 = match try bones_first.io.load_log(root) {
-        .Ok(v) => v.len(),
-        .Err(e) => fail io_refuse(e, "check .bones/log.jsonl"),
-    }
-    let path = bones_first.io.P(root, ["replies", "${log_len + 1}-verifier-all-groups.json"])
-    match try bones_first.io.write_json(path.clone(), answer.clone()) {
-        .Ok(_) => {},
-        .Err(e) => fail io_refuse(e, "check ${path}"),
+    let (answer, path) = match kept {
+        .Some(k) => k,
+        .None => {
+            let problem = answers[answers.len() - 1].problem.clone()
+            if problem.starts_with("did not answer") {
+                fail refuse("${name} ${problem}", "fix the command in ${roles_txt}, or use bones brief verifier")
+            }
+            fail refuse(problem, "ask again, or read bones out ${output_no}")
+        },
     }
     let notes: Vec<str> = []
     bones_first.brief.AskResult {

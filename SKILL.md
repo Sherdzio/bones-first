@@ -33,7 +33,7 @@ Before the first task, `init` refuses until the user has chosen. Ask in one mess
 
 You are the lead, whatever model you are. Offer "you start all of them" as the simplest answer. Never choose for him and never ask for a key. Save with `bones roles --set ROLE NAME ["COMMAND"]`; right after the user chose new roles, and only then, run `bones roles --test`. The choice is kept for later tasks; `init` prints it, so tell the user in one line and change it if they want. How a command must look: [references/models.md](references/models.md).
 
-A role with its own command: `bones ask critic|worker|verifier|diagnose` sends the brief and hands in the answer. It takes as long as the model works: start it in the background if your shell stops long commands. A separate worker does the work; you plan, decide and read its changes.
+Role with a command: `bones ask critic|worker|verifier|diagnose` sends the brief and hands in the answer; `ask verifier` without `--only` splits long lists to run at once. Run it in the background if your shell stops long commands. You plan, decide and read the worker's changes.
 
 ## 1. Plan: `.bones/contract.json`
 

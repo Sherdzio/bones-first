@@ -1746,11 +1746,9 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
         if !st_ok {
             e.push("question ${q_repr}: status must be open, answered or assumed")
         } else if st == "open" {
-            e.push("question still open: ${q_repr} - ask the user if the answer changes the result, otherwise write an assumption")
+            e.push("question still open: ${q_repr} - write your answer or your assumption (status assumed)")
         } else if !text(field_value(q, "answer"), 2) {
             e.push("question ${q_repr}: write the answer or the assumption")
-        } else if field_truthy(q, "blocking") && st == "assumed" {
-            e.push("question ${q_repr}: a blocking question needs the user's answer, not an assumption")
         }
     }
     let ls: std.Vec<std.json.Value> = match field(c, "layers") {

@@ -536,3 +536,26 @@ test "run_command passes a large input through a command that answers as it read
         assert out.len() >= 2200000
     }
 }
+
+test "read_json says that Infinity and NaN are not allowed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-io-constants")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let path = std.path.join_in(std.path.host_flavor(), root, "c.json")
+        for token in ["Infinity", "-Infinity", "NaN"] {
+            std.sys.Fs.write(path, std.bytes.of_str("{\"s\": \"NaN\", \"t\": [1, ${token}]}"))?
+            let said = match try read_json(path, "config") {
+                .Ok(_) => "".clone(),
+                .Err(e) => e.message.clone(),
+            }
+            assert said == "config is not valid JSON: ${token} is not allowed"
+        }
+        std.sys.Fs.write(path, std.bytes.of_str("{\"a\" 1, \"b\": NaN}"))?
+        let other = match try read_json(path, "config") {
+            .Ok(_) => "".clone(),
+            .Err(e) => e.message.clone(),
+        }
+        assert other.starts_with("config is not valid JSON: ") && !other.contains("not allowed")
+    }
+}

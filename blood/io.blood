@@ -313,6 +313,16 @@ priv fn json_bytes(value: std.json.Value, sorted: bool, pretty: bool, ascii_only
     out
 }
 
+priv fn refused_constant(body: str, at: u64) -> Option<str> {
+    for name in ["Infinity", "-Infinity", "NaN"] {
+        let end: u64 = at + name.len()
+        if end <= body.len() && body.is_char_boundary(at) && body.is_char_boundary(end) && body[at..end] == name {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
 pub fn read_json(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind: k, path: p } => fail error_io(k, p, what)
@@ -329,7 +339,10 @@ pub fn read_json(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fa
             let msg = ""
             msg.push(what)
             msg.push(" is not valid JSON: ")
-            msg.push(std.json.Bad.format(e))
+            match refused_constant(body, e.at) {
+                .Some(name) => msg.push("${name} is not allowed"),
+                .None => msg.push(std.json.Bad.format(e)),
+            }
             fail error_text(.BadJson, msg, path.clone())
         }
     }

@@ -609,6 +609,7 @@ test "rules task need refuses what another task writes or the contract keeps fix
         let taken = need(root.clone(), ["T1", "neighbour.txt", "parts/t3.py"])
         assert says(taken.clone(), "T3 writes parts/t3.py")
         assert says(taken, "nothing was added; say what has to change there: bones tell T1 question \"...\" --to T3")
+        assert says(need(root.clone(), ["T1", "Parts/T3.py"]), "T3 writes Parts/T3.py")
         for bad in ["legal.txt", "fix.txt", "gen.txt"] {
             assert says(need(root.clone(), ["T1", bad.clone()]), "cannot be added")
         }

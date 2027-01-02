@@ -17,7 +17,7 @@ You do not decide what comes next. `bones` does. Your loop:
 
 Below, `bones` stands for that full command. Run it in the project folder.
 
-**Why:** an error in the foundation makes all work above it worthless. Finishing one part while the whole is still wrong is the most expensive mistake there is.
+**Why:** an error in the foundation makes all work above it worthless.
 
 ## When to use which size
 
@@ -67,7 +67,7 @@ Understanding the request, planning and splitting are **your** job: never tell t
 3 attempts -> search 1 -> 3 repairs -> search 2 -> 3 repairs -> search 3 -> 3 repairs -> unfinished
 ```
 
-Finished layers that break again three times start a search too. A search means: stop repairing, look **together** with the critic at the wider context (`bones brief diagnose`) and prove the cause; `bones diagnose FILE` runs the proof. A task that fails three times is given up, the others go on. `unfinished` is an honest end: `bones finish`, report, never call it done.
+Finished layers that break again three times start a search too. A search means: stop repairing, look **together** with the critic at the wider context (`bones brief diagnose`) and prove the cause; `bones diagnose FILE` runs the proof; three refused answers use a search up. A task that fails three times is given up, the others go on. `unfinished` is an honest end: `bones finish`, report, never call it done.
 
 ## 5. Finish and report
 

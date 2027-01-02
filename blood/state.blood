@@ -89,6 +89,7 @@ pub struct State {
     pub rounds: Map<str, u64> = []
     pub analyses: Map<str, Vec<Diagnosis>> = []
     pub diagnose: Option<str> = .None
+    pub refused: u64 = 0
     pub escalated: Option<str> = .None
     pub swings: u64 = 0
     pub reached: std.Set<str> = []
@@ -414,12 +415,42 @@ pub fn facts_criterion(c: std.json.Value) -> Option<str> {
 }
 
 
-priv fn rest(mut s: State, layer: str) {
+priv fn rest(mut s: State, layer: str, everyone: bool) {
     s.tasks.for_each_mut { _k, task => {
-        if std.text.cmp(task.layer, layer) == .Equal {
+        let stays_given_up = task.fails >= MAX_ROUNDS && std.text.cmp(task.state, "done") != .Equal && !everyone
+        if std.text.cmp(task.layer, layer) == .Equal && !stays_given_up {
             task.fails = 0
         }
     } }
+}
+
+priv fn end_search_unproven(mut s: State, layer: str) {
+    let o = std.json.object()
+    o.push("unproven", .Bool(true))
+    let ds: Vec<Diagnosis> = s.analyses.lookup_str(layer) ?? []
+    ds.push(Diagnosis { raw: o.finish(), layer_at_fault: .None })
+    let used = ds.len()
+    s.analyses.insert(layer.clone(), ds)
+    s.refused = 0
+    s.rounds.insert(layer.clone(), 0)
+    s.swings = 0
+    s.diagnose = .None
+    rest(mut s, layer, false)
+    if used >= MAX_ANALYSES {
+        s.escalated = .Some(layer.clone())
+    } else {
+        s.repair = .Some(layer.clone())
+    }
+}
+
+pub fn proven_causes(s: State, layer: str) -> Vec<Diagnosis> {
+    let out: Vec<Diagnosis> = []
+    for d in s.analyses.lookup_str(layer) ?? [] {
+        if !ftruthy(d.raw, "unproven") {
+            out.push(d.clone())
+        }
+    }
+    out
 }
 
 priv fn forget(mut s: State, layer: str) {
@@ -674,7 +705,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                     let rebuilt = TaskState {
                         layer: tv.layer.clone(),
                         state: "open",
-                        fails: tv.fails,
+                        fails: if tv.fails >= MAX_ROUNDS && std.text.cmp(tv.state, "done") != .Equal { 0 } else { tv.fails },
                         why: tv.why.clone(),
                         handovers: [],
                         allowed: tv.allowed.clone(),
@@ -898,10 +929,16 @@ pub fn replay(log: [std.json.Value]) -> State {
                 }
             }
             s.last_failed = kept_last
-            rest(mut s, layer)
+            rest(mut s, layer, false)
+            s.refused = 0
             let fault = fstr_or(d, "layer_at_fault", "")
             forget(mut s, fault.clone())
             s.repair = .Some(fault)
+        } else if std.text.cmp(t, "diagnose_refused") == .Equal {
+            s.refused += 1
+            if s.refused >= MAX_ROUNDS {
+                end_search_unproven(mut s, fstr_or(d, "layer", ""))
+            }
         } else if std.text.cmp(t, "decide") == .Equal {
             s.decisions.push(d.clone())
             let choice = fstr_or(d, "choice", "")
@@ -923,7 +960,7 @@ pub fn replay(log: [std.json.Value]) -> State {
             if lid is .Some(ll) {
                 let _ = s.rounds.shift_remove(ll.clone())
                 let _ = s.analyses.shift_remove(ll.clone())
-                rest(mut s, ll)
+                rest(mut s, ll, true)
             }
             if ftruthy(d, "unreviewed") {
                 s.unreviewed_ok = fstr(d, "quote")
@@ -1492,6 +1529,10 @@ pub fn unfinished(s: State, c: std.json.Value) -> Option<str> {
         return .None
     }
     if s.escalated is .Some(lid) {
+        let unproven = (s.analyses.lookup_str(lid) ?? []).len() - proven_causes(s, lid).len()
+        if unproven > 0 {
+            return .Some("layer ${lid}: ${MAX_ANALYSES} searches did not solve it, ${unproven} of them without a proven cause")
+        }
         return .Some("layer ${lid}: ${MAX_ANALYSES} searches and ${MAX_ANALYSES * MAX_ROUNDS} repairs did not solve it")
     }
     if s.locked is .None {

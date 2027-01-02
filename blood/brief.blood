@@ -2008,7 +2008,11 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
                 for d in ds {
                     let cause = bones_first.contract.py_str_opt(fopt(d.raw, "cause"))
                     let plan = bones_first.contract.py_str_opt(fopt(d.raw, "repair_plan"))
-                    hist.push("- wider search on ${lid}: ${cause} (repair: ${plan})")
+                    if ftruthy(d.raw, "unproven") {
+                        hist.push("- wider search on ${lid}: ended without a proven cause after ${bones_first.state.MAX_ROUNDS} refused answers")
+                    } else {
+                        hist.push("- wider search on ${lid}: ${cause} (repair: ${plan})")
+                    }
                 }
             },
             .None => {},
@@ -2286,20 +2290,15 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         data.push("failures_in_other_layers", other.finish())
         let earlier: Vec<std.json.Value> = []
-        match s.analyses.lookup_str(lid.clone()) {
-            .Some(ds) => {
-                for d in ds {
-                    let o = std.json.object()
-                    o.push("cause", fget(d.raw.clone(), "cause"))
-                    let places: Vec<std.json.Value> = []
-                    for x in f_list(d.raw.clone(), "looked_at") {
-                        places.push(fget(x, "where"))
-                    }
-                    o.push("looked_at", value_list(places))
-                    earlier.push(o.finish())
-                }
-            },
-            .None => {},
+        for d in bones_first.state.proven_causes(s.clone(), lid.clone()) {
+            let o = std.json.object()
+            o.push("cause", fget(d.raw.clone(), "cause"))
+            let places: Vec<std.json.Value> = []
+            for x in f_list(d.raw.clone(), "looked_at") {
+                places.push(fget(x, "where"))
+            }
+            o.push("looked_at", value_list(places))
+            earlier.push(o.finish())
         }
         data.push("earlier_causes_that_did_not_help", value_list(earlier))
         data.push("whole_contract", c.clone())
@@ -2400,23 +2399,18 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         let known: Vec<std.json.Value> = []
         for lid in s.analyses.keys_view() {
-            match s.analyses.lookup_str(lid.clone()) {
-                .Some(ds) => {
-                    for d in ds {
-                        let at_fault: Option<str> = match d.layer_at_fault.clone() {
-                            .Some(v) => if v.is_empty() { .None } else { .Some(v) },
-                            .None => .None,
-                        }
-                        let hit = std.text.cmp(lid, target) == .Equal || list_has_opt(at_fault, .Some(target.clone()))
-                        if hit {
-                            let o = std.json.object()
-                            o.push("cause", fget(d.raw.clone(), "cause"))
-                            o.push("repair_plan", fopt(d.raw.clone(), "repair_plan") ?? .Null)
-                            known.push(o.finish())
-                        }
-                    }
-                },
-                .None => {},
+            for d in bones_first.state.proven_causes(s.clone(), lid.clone()) {
+                let at_fault: Option<str> = match d.layer_at_fault.clone() {
+                    .Some(v) => if v.is_empty() { .None } else { .Some(v) },
+                    .None => .None,
+                }
+                let hit = std.text.cmp(lid, target) == .Equal || list_has_opt(at_fault, .Some(target.clone()))
+                if hit {
+                    let o = std.json.object()
+                    o.push("cause", fget(d.raw.clone(), "cause"))
+                    o.push("repair_plan", fopt(d.raw.clone(), "repair_plan") ?? .Null)
+                    known.push(o.finish())
+                }
             }
         }
         data.push("known_causes", value_list(known))
@@ -2891,13 +2885,8 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         }
     }
     let causes: Vec<std.json.Value> = []
-    match s.analyses.lookup_str(lid.clone()) {
-        .Some(ds) => {
-            for d in ds {
-                causes.push(fget(d.raw.clone(), "cause"))
-            }
-        },
-        .None => {},
+    for d in bones_first.state.proven_causes(s.clone(), lid.clone()) {
+        causes.push(fget(d.raw.clone(), "cause"))
     }
     let brought_keys: Vec<str> = []
     for k in xstate.brought.keys_view() {

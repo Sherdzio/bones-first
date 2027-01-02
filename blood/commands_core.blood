@@ -1337,6 +1337,20 @@ pub fn cmd_lock(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std
 }
 
 
+priv fn card_changed(s: bones_first.state.State, c: std.json.Value, ids: [str]) -> bool {
+    for x in bones_first.state.layers_of(c) {
+        for t in bones_first.state.tasks_of(x) {
+            let tid = fstr_or(t.clone(), "id", "")
+            if contains_str(ids.to_vec(), tid.clone()) {
+                if s.task_defs.lookup_str(tid) is .Some(was) && std.text.cmp(was, bones_first.tasks.card_digest(t)) != .Equal {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
 priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
@@ -1362,9 +1376,9 @@ priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines:
         fail state_error(["the work is unfinished: the contract stays as it is"], bones_first.state.UNFINISHED_NEXT.clone(), false)
     }
     let gone = bones_first.state.given_up_now(s, c)
-    if !gone.is_empty() {
+    if !gone.is_empty() && !card_changed(s, c, gone.clone()) {
         let names = std.text.join(gone, ", ")
-        fail state_error(["${names} given up: the contract stays as it is"], "bones tasks", false)
+        fail state_error(["${names} given up: the contract stays as it is unless you change that card"], "bones tasks", false)
     }
     let man = manifest_map(root.clone(), [])
     let dg = bones_first.io.digest(c.clone())
@@ -3178,6 +3192,37 @@ priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut line
         },
         .None => fail st_one("no layer needs a wider search now", "bones status"),
     }
+    if !path_is_file(opts.file.clone()) {
+        let _ = read_json_cmd(opts.file.clone(), "diagnosis")?
+    }
+    match try judge_diagnosis(root.clone(), opts, s.clone(), c, lid.clone(), mut lines) {
+        .Ok(_) => {},
+        .Err(e) => fail refused_search(root, s, lid, e)?,
+    }
+}
+
+priv fn refused_search(root: str, s: bones_first.state.State, lid: str, e: bones_first.state.StateError) -> bones_first.state.StateError needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { bones_first.state.StateError } {
+    let rec = std.json.object()
+    rec.push("layer", .Str(lid.clone()))
+    rec.push("problems", jlist_str(e.problems.clone()))
+    record_cmd(root.clone(), "diagnose_refused", rec.finish())?
+    let (now, _) = bones_first.state.load(root)?
+    let problems = e.problems.clone()
+    if now.diagnose is .Some(_) {
+        problems.push("refused answer ${s.refused + 1} of ${bones_first.state.MAX_ROUNDS} in this search")
+        return bones_first.state.StateError { problems, next: e.next.clone(), user: false }
+    }
+    let used = (now.analyses.lookup_str(lid) ?? []).len()
+    problems.push("refused answer ${bones_first.state.MAX_ROUNDS} of ${bones_first.state.MAX_ROUNDS}: search ${used} of ${bones_first.state.MAX_ANALYSES} for ${lid} is used up without a proven cause")
+    let next: str = if now.escalated is .Some(_) {
+        bones_first.state.UNFINISHED_NEXT.clone()
+    } else {
+        "repair ${lid} in a way not tried yet, then bones check"
+    }
+    bones_first.state.StateError { problems, next, user: false }
+}
+
+priv fn judge_diagnosis(root: str, opts: bones_first.cli.FileOptions, s: bones_first.state.State, c: std.json.Value, lid: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let r = read_json_cmd(opts.file.clone(), "diagnosis")?
     if !std.json.Value.is_object(r.clone()) {
         fail st_one("diagnosis must be a JSON object", "bones brief diagnose")

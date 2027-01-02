@@ -187,10 +187,10 @@ There is deliberately no chain planner → programmer → tester → reviewer fo
 | Searching or checking, where no command can show what was overlooked | A second wave: a fresh reader for the same material, `replaces` the first |
 | A worker's context is about 60 % full, or it ended without a result | A fresh worker in the same copy, with the note of the one before (`handover`) |
 | A `judge` criterion has no valid verdict (missing, or something it watches changed) | A fresh verifier |
-| 3 failures of a layer or a task, or finished layers broke again 3 times | Critic and worker together: the search for the cause. At most 3 searches, each followed by 3 repairs |
-| After that | Nobody: the user decides |
+| 3 failures of a layer or a task, or finished layers broke again 3 times | Critic and worker together: the search for the cause. At most 3 searches, each followed by 3 repairs; three refused answers use a search up |
+| After that | Nobody: the work is unfinished, which is reported as such |
 
-Small work (`--size small`: one result, at most 3 files): one agent, one layer, no critic, no verifier. Something you can hold in your head at once: do not use the skill.
+Small work (`--size small`, or what `bones plan` measures as small: at most 3 results in 8 files): one agent, one layer, no critic; the verifier only for the questions the plan has. Something you can hold in your head at once: do not use the skill.
 
 ### Why it is built like this
 

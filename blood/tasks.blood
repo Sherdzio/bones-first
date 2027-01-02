@@ -3223,7 +3223,13 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
                     }
                 }
                 if bones_first.io.matches(f.clone(), writes) {
-                    writer = oid.clone()
+                    let at_work = match s.tasks.lookup_str(oid.clone()) {
+                        .Some(tv) => tv.state == "running",
+                        .None => false,
+                    }
+                    if writer.is_empty() || at_work {
+                        writer = oid.clone()
+                    }
                 } else if bones_first.io.matches(f.clone(), shares) {
                     sharers.push(oid.clone())
                 }

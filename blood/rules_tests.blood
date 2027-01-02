@@ -41,9 +41,12 @@ priv fn finding(severity: str, claim: str) -> str {
 }
 
 priv fn review(root: str, findings: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bones_first.io.Error } {
+    review_of(root, findings, "[{\"tasks\":[\"T1\",\"T2\"],\"hidden_link\":\"both write plain text, which is written down\"},{\"tasks\":[\"T2\",\"T3\"],\"hidden_link\":\"they share no file and no format at all\"}]")?
+}
+
+priv fn review_of(root: str, findings: str, pairs: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bones_first.io.Error } {
     let c = parse_j(std.sys.Fs.read_text(bones_first.io.P(root.clone(), ["contract.json"]))?)
     let dg = bones_first.io.digest(c)
-    let pairs = "[{\"tasks\":[\"T1\",\"T2\"],\"hidden_link\":\"both write plain text, which is written down\"},{\"tasks\":[\"T2\",\"T3\"],\"hidden_link\":\"they share no file and no format at all\"}]"
     let text = "{\"contract\":\"${dg}\",\"by\":\"Rita\",\"examined\":[\"the order holds\",\"the checks can fail\",\"nothing is missing\"],\"order_risk\":\"a wrong first layer wastes everything above it\",\"against_request\":\"nothing is missing and nothing was added\",\"pairs\":${pairs},\"findings\":[${findings}]}"
     put_text(root.clone(), "review.json", text)?
     let path = std.path.join_in(std.path.host_flavor(), root.clone(), "review.json")
@@ -677,5 +680,27 @@ test "rules the worker of a task takes files for its own task only" {
             }
             assert refused_need
         }
+    }
+}
+
+test "rules the second look sees what was granted to the first and the writer at work is named" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-need-second")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        std.sys.Env.Test.set("BONES_ROLES", std.path.join_in(std.path.host_flavor(), root.clone(), "no-roles.json"))
+        let second = "{\"id\":\"S2\",\"goal\":\"second look at the second part\",\"needs\":[\"T2\"],\"second_look_of\":\"T2\",\"replaces\":[\"T2\"],\"reads\":[],\"writes\":[\"parts/t2.py\"],\"shares\":[],\"gives\":\"the second part\",\"assumes\":[\"plain text\"],\"check\":\"test -f parts/t2.py\"},{\"id\":\"T3\""
+        start(root.clone(), std.text.replace(CUT, "{\"id\":\"T3\"", second))?
+        assert review_of(root.clone(), "", "[{\"tasks\":[\"T1\",\"T2\"],\"hidden_link\":\"both write plain text, which is written down\"},{\"tasks\":[\"T1\",\"S2\"],\"hidden_link\":\"they share no file and no format at all\"},{\"tasks\":[\"T2\",\"T3\"],\"hidden_link\":\"they share no file and no format at all\"}]")?.error is .None
+        assert lock(root.clone()).error is .None
+        rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
+        bones_first.tasks.start_task(root.clone(), "T1")?
+        bones_first.tasks.start_task(root.clone(), "T2")?
+        assert says(need(root.clone(), ["T1", "parts/t2.py"]), "bones tell T1 question \"...\" --to T2")
+        assert says(need(root.clone(), ["T2", "neighbour.txt"]), "may now change")
+        rec(root.clone(), "task_done", "{\"task\":\"T2\",\"layer\":\"L2\",\"files\":[]}")?
+        bones_first.tasks.start_task(root.clone(), "S2")?
+        let brief = bones_first.brief.cmd_brief(root.clone(), "task", .None, .Some("S2"), .None)?
+        assert std.text.contains(brief, "\"also_allowed_to_change\": [\n      \"neighbour.txt\"")
     }
 }

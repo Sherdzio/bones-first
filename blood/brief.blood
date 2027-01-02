@@ -2797,8 +2797,16 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     }
     let up_tid: std.Set<str> = up.lookup_str(tid_v.clone()) ?? std.Set.new()
     let t_card = card.clone()
-    let card_eff: std.json.Value = if !xstate.allowed.is_empty() {
-        obj_set(t_card.clone(), "also_allowed_to_change", str_list_value(xstate.allowed.clone()))
+    let granted: Vec<str> = xstate.allowed.clone()
+    if s.tasks.lookup_str(fstr_or(card, "second_look_of", "")) is .Some(first) {
+        for f in first.allowed {
+            if !list_has(granted, f) {
+                granted.push(f.clone())
+            }
+        }
+    }
+    let card_eff: std.json.Value = if !granted.is_empty() {
+        obj_set(t_card.clone(), "also_allowed_to_change", str_list_value(granted))
     } else {
         t_card.clone()
     }

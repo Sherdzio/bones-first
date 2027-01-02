@@ -1404,6 +1404,23 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     output(lines)
 }
 
+priv fn spawn_lock(path: str) -> Option<bones_first.io.Lock> needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    for _ in 0..4 {
+        match try bones_first.io.try_lock(path.clone()) {
+            .Ok(v) => match v {
+                .Some(l) => return .Some(l),
+                .None => {}
+            },
+            .Err(e) => fail from_io(e, "wait and try again"),
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    match try bones_first.io.try_lock(path) {
+        .Ok(v) => v,
+        .Err(e) => fail from_io(e, "wait and try again"),
+    }
+}
+
 pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.tasks.load_tasks(root.clone())?
     let s = loaded.0
@@ -1434,10 +1451,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     }
     let _ = bones_first.tasks.role_config("worker".clone())?
     let lock_path = bones_first.io.P(root.clone(), ["spawn.lock".clone()])
-    let lock_opt = match try bones_first.io.try_lock(lock_path.clone()) {
-        .Ok(v) => v,
-        .Err(e) => fail from_io(e, "wait and try again"),
-    }
+    let lock_opt = spawn_lock(lock_path)?
     let lock: bones_first.io.Lock = match lock_opt {
         .Some(l) => l,
         .None => fail st_err("bones spawn is already at work here", "bones tasks"),

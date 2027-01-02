@@ -1333,6 +1333,8 @@ pub fn spawning(root: str) -> bool needs { std.sys.Fs } fails { bones_first.stat
     }
 }
 
+priv const SPAWN_STARTS_NS: u64 = 5_000_000_000
+
 priv const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
 
 pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bones_first.state.StateError } {
@@ -4283,6 +4285,7 @@ pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, st
         0
     }
     let end = now_ns + wait_ns
+    let starting_until = now_ns + SPAWN_STARTS_NS
     while std.sys.Clock.now() < end {
         let cur2 = bones_first.state.current(mut_s.clone())
         let ts: Vec<std.json.Value> = match cur2 {
@@ -4315,7 +4318,8 @@ pub fn cmd_wait(root: str, opts: WaitOptions) -> Vec<str> needs { std.sys.Fs, st
             if !sp {
                 let ready = ready_tasks(mut_s.clone(), mut_c.clone())?
                 let ready_any = !ready.0.is_empty()
-                if left || !busy || ready_any {
+                let starting = ready_any && !left && via_command("worker") && std.sys.Clock.now() < starting_until
+                if !starting && (left || !busy || ready_any) {
                     break
                 }
             }

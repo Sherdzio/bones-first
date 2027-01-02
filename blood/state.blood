@@ -69,6 +69,7 @@ pub struct TaskState {
 @derive(Default)
 pub struct State {
     pub worker: Option<str> = .None
+    pub lent: Map<str, Vec<str>> = []
     pub baseline: Option<str> = .None
     pub failed_verdicts: Vec<std.json.Value> = []
     pub last_failed: Map<str, std.json.Value> = []
@@ -371,6 +372,16 @@ pub fn writes_of(t: std.json.Value, s: Option<State>) -> Vec<str> {
                     }
                 }
             }
+        }
+    }
+    out
+}
+
+pub fn shares_of(t: std.json.Value, s: State) -> Vec<str> {
+    let out = f_str_list(t, "shares")
+    if s.lent.get_cloned(fstr_or(t, "id", "")) is .Some(more) {
+        for f in more {
+            out.push(f.clone())
         }
     }
     out
@@ -1137,6 +1148,11 @@ pub fn replay(log: [std.json.Value]) -> State {
         } else if std.text.cmp(t, "task_allow") == .Equal || std.text.cmp(t, "task_need") == .Equal {
             let tid = fstr_or(d, "task", "")
             s.added.push(obj_set(d.clone(), "need", .Bool(std.text.cmp(t, "task_need") == .Equal)))
+            let owners = parse_list_map(fget(d, "owners"))
+            for owner in owners.keys_view() {
+                let had: Vec<str> = s.lent.get_cloned(owner) ?? []
+                s.lent.insert(owner.clone(), sorted_unique(had, owners.get_cloned(owner) ?? []))
+            }
             if s.tasks.lookup_str(tid) is .Some(tv) {
                 tv.allowed = sorted_unique(tv.allowed.clone(), f_str_list(d, "files"))
                 tv.joined = sorted_unique(tv.joined.clone(), f_str_list(d, "shared"))

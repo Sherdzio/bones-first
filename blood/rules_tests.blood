@@ -553,6 +553,8 @@ priv fn says(res: Result<Vec<str>, bones_first.state.StateError>, part: str) -> 
 
 priv fn need_contract() -> str {
     let c = std.text.replace(CUT, "\"out_of_scope\":[]", "\"out_of_scope\":[\"legal.txt\"]")
+    c = std.text.replace(c, "\"parts/**\"]", "\"parts/**\",\"docs/**\"]")
+    c = std.text.replace(c, "\"writes\":[\"parts/t3.py\"]", "\"writes\":[\"parts/t3.py\",\"docs/**\"]")
     c = std.text.replace(c, "\"ignore\":[\".bones/**\"]", "\"ignore\":[\".bones/**\",\"gen.txt\"]")
     c = std.text.replace(c, "\"prepared\":[]", "\"prepared\":[\"fix.txt\"]")
     std.text.replace(c, "\"writes\":[\"parts/t2.py\"],\"shares\":[]", "\"writes\":[\"parts/t2.py\"],\"shares\":[\"shared.txt\"]")
@@ -606,10 +608,10 @@ test "rules task need refuses what another task writes or the contract keeps fix
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
         need_start(root.clone())?
-        let taken = need(root.clone(), ["T1", "neighbour.txt", "parts/t3.py"])
-        assert says(taken.clone(), "T3 writes parts/t3.py")
+        let taken = need(root.clone(), ["T1", "neighbour.txt", "parts/t3.py", "docs/a.md"])
+        assert says(taken.clone(), "T3 writes docs/a.md as part of docs/**")
         assert says(taken, "nothing was added; say what has to change there: bones tell T1 question \"...\" --to T3")
-        assert says(need(root.clone(), ["T1", "Parts/T3.py"]), "T3 writes Parts/T3.py")
+        assert says(need(root.clone(), ["T1", "Docs/A.md"]), "T3 writes Docs/A.md as part of docs/**")
         for bad in ["legal.txt", "fix.txt", "gen.txt"] {
             assert says(need(root.clone(), ["T1", bad.clone()]), "cannot be added")
         }
@@ -633,9 +635,134 @@ test "rules task need joins a shared file and takes the file of a finished task"
         let joined = need(root.clone(), ["T1", "shared.txt"])
         assert says(joined, "T2 changes shared.txt too: change only your places in it")
         assert says(need(root.clone(), ["T1", "tools/new.sh"]), "may now change")
-        assert says(need(root.clone(), ["T2", "tools/new.sh"]), "T1 writes tools/new.sh")
+        assert says(need(root.clone(), ["T2", "tools/new.sh"]), "T1 changes tools/new.sh too")
         rec(root.clone(), "task_done", "{\"task\":\"T1\",\"layer\":\"L2\",\"files\":[]}")?
         assert says(need(root.clone(), ["T2", "tools/new.sh", "parts/t1.py"]), "may now change")
+    }
+}
+
+priv const LINES: str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+
+priv fn share_start(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bones_first.io.Error, bones_first.state.StateError } {
+    std.sys.Fs.make_dir_all(std.path.join_in(std.path.host_flavor(), root.clone(), "parts"))?
+    put_text(root.clone(), "parts/t2.py", LINES)?
+    need_start(root.clone())?
+    bones_first.tasks.start_task(root.clone(), "T2")?
+}
+
+priv fn edit(root: str, tid: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = bones_first.io.P(root, ["work", tid.clone(), "parts", "t2.py"])
+    let text = std.sys.Fs.read_text(path.clone())?
+    std.sys.write_text(path, std.text.replace(text, from, to))?
+}
+
+priv fn hand_in(root: str, tid: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    match try bones_first.tasks.finish_task(root, tid, "") {
+        .Ok(lines) => std.text.join(lines, "\n"),
+        .Err(e) => std.text.join(e.problems.clone(), "\n"),
+    }
+}
+
+priv fn two_hand_ins(first: str, second: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bones_first.io.Error, bones_first.state.StateError } {
+    let t = std.test.TempDir.with_prefix("rules-lend")?
+    defer std.test.TempDir.close_quiet(move t)
+    let root: str = t.path()
+    share_start(root.clone())?
+    assert says(need(root.clone(), ["T1", "parts/t2.py"]), "T2 changes parts/t2.py too: change only your places in it")
+    let s = bones_first.state.state(root.clone())?
+    assert s.msgs.len() == 1
+    assert bones_first.checks.waiting_for(s, "T2").is_empty()
+    let inbox = bones_first.brief.cmd_inbox(root.clone(), bones_first.brief.InboxOptions { who: "T2", wait: 0 })?
+    assert has(inbox, "for information, change from T1: T1 now changes parts/t2.py too: the change broke this neighbour. It counts as shared")
+    put_text(bones_first.io.P(root.clone(), ["work", "T1", "parts"]), "t1.py", "ONE = 1\n")?
+    edit(root.clone(), "T1", "two", "two of T1")?
+    edit(root.clone(), "T2", "six", "six of T2")?
+    assert std.text.contains(hand_in(root.clone(), first.clone()), "${first} is done and merged")
+    let later = hand_in(root.clone(), second.clone())
+    assert std.text.contains(later.clone(), "Joined line by line with the work of others: parts/t2.py")
+    assert std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), root.clone(), "parts/t2.py"))? == "one\ntwo of T1\nthree\nfour\nfive\nsix of T2\nseven\n"
+}
+
+priv fn same_line(first: str, second: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bones_first.io.Error, bones_first.state.StateError } {
+    let t = std.test.TempDir.with_prefix("rules-lend-same")?
+    defer std.test.TempDir.close_quiet(move t)
+    let root: str = t.path()
+    share_start(root.clone())?
+    assert says(need(root.clone(), ["T1", "parts/t2.py"]), "may now change parts/t2.py")
+    put_text(bones_first.io.P(root.clone(), ["work", "T1", "parts"]), "t1.py", "ONE = 1\n")?
+    edit(root.clone(), "T1", "four", "four of T1")?
+    edit(root.clone(), "T2", "four", "four of T2")?
+    assert std.text.contains(hand_in(root.clone(), first.clone()), "${first} is done and merged")
+    let later = hand_in(root.clone(), second.clone())
+    assert std.text.contains(later, "${first} has changed parts/t2.py since you started, and your work relies on it: in places you have changed too")
+    let (told, _) = bones_first.tasks.sync_task(root.clone(), second.clone())?
+    assert has(told, "joined parts/t2.py, but 1 place(s) were changed by both")
+    assert bones_first.tasks.markers(second.clone(), bones_first.io.P(root.clone(), ["work", second.clone(), "parts", "t2.py"]))
+}
+
+test "rules task need shares a file another card names alone and both hand in different lines" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        two_hand_ins("T1", "T2")?
+        two_hand_ins("T2", "T1")?
+    }
+}
+
+test "rules task need shares a file and the same line is shown to the later one" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        same_line("T1", "T2")?
+        same_line("T2", "T1")?
+    }
+}
+
+test "rules task need shares the file of a waiting card and later askers share it too" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-lend-waiting")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        share_start(root.clone())?
+        assert says(need(root.clone(), ["T1", "parts/t3.py"]), "T3 changes parts/t3.py too")
+        assert says(need(root.clone(), ["T2", "parts/t3.py"]), "T1, T3 changes parts/t3.py too")
+        put_text(bones_first.io.P(root.clone(), ["work", "T1", "parts"]), "t1.py", "ONE = 1\n")?
+        assert std.text.contains(hand_in(root.clone(), "T1"), "T1 is done and merged")
+        bones_first.tasks.start_task(root.clone(), "T3")?
+        let brief = bones_first.brief.cmd_brief(root.clone(), "task", .None, .Some("T3"), .None)?
+        assert std.text.contains(brief.clone(), "\"shares\": [\n      \"parts/t3.py\"")
+        assert std.text.contains(brief.clone(), "\"writes\": [\n      \"docs/**\"\n    ]")
+        assert std.text.contains(brief, "T1 now changes parts/t3.py too")
+        let _ = bones_first.brief.cmd_report(root.clone())?
+        assert std.text.contains(report_text(root)?, "- parts/t3.py: T2, the change broke this neighbour")
+    }
+}
+
+test "rules task need does not share a binary file or a file of another layer" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-lend-binary")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        share_start(root.clone())?
+        std.sys.Fs.write(std.path.join_in(std.path.host_flavor(), root.clone(), "parts/t2.py"), [1, 0, 2])?
+        assert says(need(root.clone(), ["T1", "parts/t2.py"]), "T2 writes parts/t2.py, which cannot be joined line by line")
+        let s = bones_first.state.state(root.clone())?
+        assert s.added.is_empty() && s.msgs.is_empty()
+    }
+}
+
+test "rules task need leaves a file of a card in another layer to that card" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-lend-layer")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let third = "},{\"id\":\"L3\",\"scale\":5,\"name\":\"More\",\"touch\":[],\"criteria\":[{\"id\":\"C3\",\"text\":\"the notes exist\",\"check\":\"test -f parts/u1.py\"}],\"tasks\":[{\"id\":\"U1\",\"why_waits\":\"it names what the parts before it made\",\"goal\":\"the notes exist and name the parts\",\"reads\":[],\"writes\":[\"parts/u1.py\"],\"shares\":[],\"gives\":\"the notes of the parts\",\"assumes\":[\"plain text\"],\"check\":\"test -f parts/u1.py\"},{\"id\":\"U2\",\"why_waits\":\"it lists what the parts before it made\",\"goal\":\"the index exists and names the notes\",\"reads\":[],\"writes\":[\"parts/u2.py\"],\"shares\":[],\"gives\":\"the index of the notes\",\"assumes\":[\"plain text\"],\"check\":\"test -f parts/u2.py\"}]}]}"
+        let contract = need_contract()
+        start(root.clone(), "${contract[0..contract.len() - 3]}${third}")?
+        let pairs = "[{\"tasks\":[\"T1\",\"T2\"],\"hidden_link\":\"both write plain text, which is written down\"},{\"tasks\":[\"T2\",\"T3\"],\"hidden_link\":\"they share no file and no format at all\"},{\"tasks\":[\"U1\",\"U2\"],\"hidden_link\":\"they share no file and no format at all\"}]"
+        assert review_of(root.clone(), "", pairs)?.error is .None
+        assert lock(root.clone()).error is .None
+        rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
+        bones_first.tasks.start_task(root.clone(), "T1")?
+        let taken = need(root.clone(), ["T1", "parts/u1.py"])
+        assert says(taken.clone(), "U1 writes parts/u1.py")
+        assert says(taken, "bones tell T1 question \"...\" --to lead")
     }
 }
 
@@ -697,12 +824,16 @@ test "rules the second look sees what was granted to the first and the writer at
         rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
         bones_first.tasks.start_task(root.clone(), "T1")?
         bones_first.tasks.start_task(root.clone(), "T2")?
-        assert says(need(root.clone(), ["T1", "parts/t2.py"]), "bones tell T1 question \"...\" --to T2")
+        assert says(need(root.clone(), ["T1", "parts/t2.py"]), "T2, S2 changes parts/t2.py too")
         assert says(need(root.clone(), ["T2", "neighbour.txt"]), "may now change")
+        assert says(need(root.clone(), ["T1", "neighbour.txt"]), "T2, S2 changes neighbour.txt too")
         rec(root.clone(), "task_done", "{\"task\":\"T2\",\"layer\":\"L2\",\"files\":[]}")?
         bones_first.tasks.start_task(root.clone(), "S2")?
         let brief = bones_first.brief.cmd_brief(root.clone(), "task", .None, .Some("S2"), .None)?
         assert std.text.contains(brief.clone(), "\"goal_of_the_card_you_look_at\": \"")
+        assert std.text.contains(brief.clone(), "\"shares\": [\n      \"neighbour.txt\",\n      \"parts/t2.py\"")
+        assert std.text.contains(brief.clone(), "\"writes\": [],")
+        assert std.text.contains(brief.clone(), "T1 now changes parts/t2.py too: the change broke this neighbour")
         assert std.text.contains(brief, "\"also_allowed_to_change\": [\n      \"neighbour.txt\"")
     }
 }

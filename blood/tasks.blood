@@ -1567,7 +1567,7 @@ pub fn news_for(root: str, s: bones_first.state.State, c: std.json.Value, tid: s
         .None => 0,
     }
     let reads = f_str_list(t.clone(), "reads")
-    let shares = f_str_list(t.clone(), "shares")
+    let shares = bones_first.state.shares_of(t.clone(), s.clone())
     let fresh: Map<str, str> = Map.new()
     for m in s.merges {
         let m_n: u64 = f_u64(m.clone(), "n") ?? 0
@@ -3166,6 +3166,48 @@ priv fn plain_file_of(root: str, ws: str, f: str) -> bool needs { std.sys.Fs } {
     bones_first.io.inside(root, f.clone()) is .Some(_) && !path_is_dir(join_path(root, f.clone())) && !path_is_dir(join_path(ws, f.clone()))
 }
 
+priv fn joins_by_lines(path: str) -> bool needs { std.sys.Fs } {
+    if !path_is_file(path.clone()) {
+        return true
+    }
+    if path_size(path.clone()) > BIG_FILE {
+        return false
+    }
+    match try std.sys.Fs.read(path) {
+        .Ok(data) => bones_first.textmerge.merge_bytes(data.clone(), data.clone(), data, ("a", "b")) is .Some(_),
+        .Err(_) => false,
+    }
+}
+
+priv fn wider_entry(entries: [str], low: str) -> Option<str> {
+    for p in entries {
+        if std.text.lower(bones_first.contract.plain(p.clone())) != low && bones_first.io.matches(low, [std.text.lower(p.clone())]) {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+priv fn share_news(root: str, s: bones_first.state.State, tid: str, owners: Map<str, Vec<str>>, why: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    for owner in owners.keys_view() {
+        let files = join_strings(owners.get_cloned(owner) ?? [], ", ")
+        let text = "${tid} now changes ${files} too: ${why}. It counts as shared from now on: change only your places in it, both hand-ins are joined line by line."
+        let pairs: Vec<(str, std.json.Value)> = [
+            ("from", jstr(tid.clone())),
+            ("type", jstr("change")),
+            ("text", jstr(text)),
+            ("to", jlist_str([])),
+            ("fyi", jlist_str([owner.clone()])),
+        ]
+        if s.tasks.lookup_str(owner.clone()) is .Some(tv) && tv.state == "running" {
+            if tv.started is .Some(n) {
+                pairs.push(("copy", std.json.Value.from_u64(n)))
+            }
+        }
+        record_stop(root, "tell", jobj_pairs(pairs))?
+    }
+}
+
 pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let tid: str = if ids.is_empty() { "T1" } else { ids[0].clone() }
     let again = "bones task need ${tid} FILE... --why \"...\""
@@ -3187,6 +3229,7 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
     let refused: Vec<str> = []
     let holder = ""
     let together: Vec<str> = []
+    let owners: Map<str, Vec<str>> = Map.new()
     for i in 1..ids.len() {
         let f = bones_first.contract.plain(ids[i].clone())
         if !plain_file_of(root, ws.clone(), f.clone()) {
@@ -3207,8 +3250,13 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
             continue
         }
         let writer = ""
+        let under: Option<str> = .None
         let sharers: Vec<str> = []
+        let lenders: Vec<str> = []
+        let looks: Vec<(str, str)> = []
+        let low = std.text.lower(f.clone())
         for x in bones_first.state.layers_of(c.clone()) {
+            let own_layer = fstr_or(x.clone(), "id", "") == lid
             for o in bones_first.state.tasks_of(x) {
                 let oid = fstr_or(o.clone(), "id", "")
                 if oid == tid || list_contains(f_str_list(o.clone(), "replaces"), tid.clone()) || fstr_or(o.clone(), "second_look_of", "") == tid || bones_first.state.given_up(s.clone(), oid.clone()) {
@@ -3228,24 +3276,65 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
                         }
                     }
                 }
-                let low = std.text.lower(f.clone())
-                if bones_first.io.matches(low.clone(), writes.map { p => std.text.lower(p) }) {
+                let second = fstr_or(o.clone(), "second_look_of", "")
+                if own_layer && !second.is_empty() {
+                    looks.push((oid.clone(), second))
+                }
+                let lent = (s.lent.get_cloned(oid.clone()) ?? []).map { p => std.text.lower(p) }
+                let whole: Vec<str> = []
+                for p in writes {
+                    if list_contains(lent, std.text.lower(p.clone())) {
+                        shares.push(p.clone())
+                    } else {
+                        whole.push(p.clone())
+                    }
+                }
+                if bones_first.io.matches(low.clone(), whole.map { p => std.text.lower(p) }) {
+                    let wide = wider_entry(whole, low.clone())
+                    if own_layer && wide is .None {
+                        lenders.push(oid.clone())
+                        continue
+                    }
                     let at_work = match s.tasks.lookup_str(oid.clone()) {
                         .Some(tv) => tv.state == "running",
                         .None => false,
                     }
                     if writer.is_empty() || at_work {
                         writer = oid.clone()
+                        under = wide
                     }
-                } else if bones_first.io.matches(low, shares.map { p => std.text.lower(p) }) {
+                } else if bones_first.io.matches(low.clone(), shares.map { p => std.text.lower(p) }) {
                     sharers.push(oid.clone())
                 }
             }
         }
         if !writer.is_empty() {
-            refused.push("${writer} writes ${f}")
+            let how = match under {
+                .Some(p) => " as part of ${p}",
+                .None => "",
+            }
+            refused.push("${writer} writes ${f}${how}")
             holder = writer.clone()
             continue
+        }
+        if !lenders.is_empty() {
+            if !joins_by_lines(join_path(root, f.clone())) || !joins_by_lines(join_path(ws.clone(), f.clone())) {
+                refused.push("${lenders[0]} writes ${f}, which cannot be joined line by line")
+                holder = lenders[0].clone()
+                continue
+            }
+            for pair in looks {
+                if list_contains(lenders, pair.1.clone()) && !list_contains(lenders, pair.0.clone()) {
+                    sharers = sharers.filter { other => other != pair.0 }
+                    lenders.push(pair.0.clone())
+                }
+            }
+            for owner in lenders {
+                let had: Vec<str> = owners.get_cloned(owner.clone()) ?? []
+                had.push(f.clone())
+                owners.insert(owner.clone(), had)
+                sharers.push(owner.clone())
+            }
         }
         if !sharers.is_empty() {
             shared.push(f.clone())
@@ -3273,13 +3362,19 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
         return ["${tid} may already change these files."]
     }
     keep_base_of(root, tid.clone(), files)?
+    let lent = std.json.object()
+    for owner in owners.keys_view() {
+        lent.push(owner.clone(), jlist_str(owners.get_cloned(owner) ?? []))
+    }
     let data = jobj_pairs([
         ("task", jstr(tid.clone())),
         ("files", jlist_str(files.clone())),
         ("shared", jlist_str(shared)),
+        ("owners", lent.finish()),
         ("why", jstr(why.clone())),
     ])
     record_stop(root, "task_need", data)?
+    share_news(root, s.clone(), tid.clone(), owners, why.clone())?
     let out: Vec<str> = ["${tid} may now change ${join_strings(files.clone(), ", ")}. Your copy stays as it is: go on."]
     for line in together {
         out.push(line.clone())

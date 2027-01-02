@@ -148,7 +148,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - `the_users_own_words` decide what is wanted; your card only says which part is yours (`your_part`). An example in a request is an example: do the same for the forms close to it.
 - Work **only in your copy** (`your_copy` below). Never change the project outside it.
 - **No git command that changes anything** (stash, reset, checkout, commit): your copy is no repository, git would act on the real project.
-- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. A neighbour your change breaks is yours to repair: before you change a file outside your card, take it with `BONES task need TASK FILE... --why "..."`. It is granted at once unless another task writes it; then send that task a message. Read whatever you need.
+- Change only what matches `writes` and `shares` in your card. In `shares` others work at the same time: change only your places, no reformatting, no reordering. A neighbour your change breaks is yours to repair: before you change a file outside your card, take it with `BONES task need TASK FILE... --why "..."`. It is granted at once; a file that another card of your layer names alone in `writes` is then shared by both. Refused only under another card's folder or pattern, for a binary file or for a card of another layer: then send that task a message. Read whatever you need.
 BUILD- If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
 - `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
@@ -2835,6 +2835,11 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
         obj_set(t_card.clone(), "also_allowed_to_change", str_list_value(granted))
     } else {
         t_card.clone()
+    }
+    if s.lent.get_cloned(tid_v.clone()) is .Some(lent) {
+        let alone = f_str_list(card_eff.clone(), "writes").filter { w => !list_has(lent, w) }
+        card_eff = obj_set(card_eff.clone(), "writes", str_list_value(alone))
+        card_eff = obj_set(card_eff.clone(), "shares", str_list_value(bones_first.state.shares_of(card.clone(), s.clone())))
     }
     let other_objs: Vec<std.json.Value> = []
     let other_ids: Vec<str> = []

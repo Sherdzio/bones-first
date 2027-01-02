@@ -197,6 +197,33 @@ test "rules a changed cut needs no critic" {
     }
 }
 
+test "rules a plan improved after a clean review is not reviewed again" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-clean")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert review(root.clone(), finding("major", "say which file follows"))?.error is .None
+        put_contract(root.clone(), std.text.replace(STD, "one file follows the other", "the second file follows the first"))?
+        assert has(status(root.clone())?, "NEXT: bones lock")
+        assert lock(root.clone()).error is .None
+    }
+}
+
+test "rules a file added to the scope during the work needs no critic" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-scope")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), CUT)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        put_contract(root.clone(), std.text.replace(CUT, "\"in_scope\":[", "\"in_scope\":[\"added.txt\","))?
+        assert amend(root.clone()).error is .None
+        assert lock(root.clone()).error is .None
+    }
+}
+
 test "rules the goal stays fixed also after a second amend" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("rules-goal")?

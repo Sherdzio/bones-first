@@ -251,6 +251,26 @@ test "plan refuses what is not ready and says where" {
     }
 }
 
+test "a big file counts only as much as an agent reads of it" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-big")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "code")?
+        let big = ""
+        for _ in 0..40000 {
+            big.push("one line of text\n")
+        }
+        std.sys.Fs.write(std.path.join_in(std.path.host_flavor(), root, "a.txt"), std.bytes.of_str(big))?
+        let one: Vec<std.json.Value> = []
+        one.push(entry("R1", "rename the tool everywhere", ["a.txt", "b.txt"]))
+        fill(root, one, "")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.error is .None
+        assert res.lines[0].ends_with("-> small")
+    }
+}
+
 test "one result is small up to eight files and may change them all" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("measure-one")?

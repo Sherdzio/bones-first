@@ -1412,9 +1412,12 @@ priv fn without_cut(c: std.json.Value) -> str {
     let layers = std.json.Value.parse("[]") ?? .Null
     let parts: Vec<str> = []
     for layer in layers_of(c) {
-        parts.push(bones_first.io.digest(without_keys(layer, ["tasks", "touch"])))
+        parts.push(bones_first.io.digest(without_keys(layer, ["tasks", "touch", "criteria"])))
+        for k in f_list(layer, "criteria") {
+            parts.push(bones_first.io.digest(without_keys(k, ["watch"])))
+        }
     }
-    let top = without_keys(c, ["layers", "max_parallel", "why_no_split"])
+    let top = without_keys(c, ["layers", "max_parallel", "why_no_split", "in_scope"])
     let out = bones_first.io.digest(top)
     for p in parts {
         out.push(p)
@@ -1633,12 +1636,8 @@ pub fn review_needed(s: State, c: std.json.Value) -> bool {
     if s.critic_rounds >= MAX_REVIEWS {
         return false
     }
-    let dg = bones_first.io.digest(c)
     match s.critic {
-        .Some(cr) => match cr.contract {
-            .Some(cc) => std.text.cmp(cc, dg) != .Equal || cr.open,
-            .None => true,
-        },
+        .Some(cr) => cr.contract is .None || cr.open,
         .None => true,
     }
 }

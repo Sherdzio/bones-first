@@ -1,8 +1,8 @@
 namespace bones_first.measure
 
-pub const NEXT_LIST: str = "list in results what the user asked for (several requests -> one result each; one large thing -> its big parts) and the files each will change, looking into the project only as far as that needs, then bones plan"
+pub const NEXT_LIST: str = "list in results what the user asked for (several requests -> one result each; one large thing -> its big parts; tests and docs belong to the result they serve) and the files each will change, looking into the project only as far as that needs, then bones plan"
 
-pub const NEXT_AUTO: str = "fill in .bones/contract.json: results (several requests -> one result each; one large thing -> its big parts), the files each will change, whole_check; then bones plan"
+pub const NEXT_AUTO: str = "fill in .bones/contract.json: results (several requests -> one result each; one large thing -> its big parts; tests and docs belong to the result they serve), the files each will change, whole_check; then bones plan"
 
 pub const ONE_LARGE: str = "one large thing: list its parts that can be built side by side (for example frontend, backend, import) as results, and keep the decision they share as the frame"
 
@@ -13,6 +13,7 @@ pub const JUDGE_REQUEST: str = "Do what a user would do with this result, in his
 priv const MAX_RESULTS: u64 = 200
 priv const SMALL_RESULTS: u64 = 3
 pub const SMALL_FILES: u64 = 8
+pub const READ_OF_ONE_FILE: u64 = 12000
 priv const GOAL_CHARS: u64 = 15
 priv const WHOLE_LIMIT: u64 = 600
 priv const WHOLE_SLOW: u64 = 60
@@ -287,7 +288,7 @@ pub fn auto_contract(goal: str, kind: str, skip: [str]) -> std.json.Value {
     sharpened.push("understood", jtext("TODO"))
     let first = std.json.object()
     first.push("id", jtext("R1"))
-    first.push("what", jtext("TODO: one thing the user asked for, in his words (several requests -> one result each; one large thing -> its big parts)"))
+    first.push("what", jtext("TODO: one thing the user asked for, in his words (several requests -> one result each; one large thing -> its big parts; tests and docs belong to the result they serve)"))
     first.push("files", jtexts(["TODO: files that will change for it"]))
     let results: Vec<std.json.Value> = []
     results.push(first.finish())
@@ -351,6 +352,12 @@ priv fn names_many(root: str, file: str) -> bool needs { std.sys.Fs } {
 priv fn measure(root: str, rs: [Result1], limit: u64) -> Measure needs { std.sys.Fs } {
     let files = all_files(rs)
     let tokens = bones_first.evidence.size_of_tree(root, files, [])
+    for f in files {
+        let size = bones_first.evidence.size_of_tree(root, [f.clone()], [])
+        if size > READ_OF_ONE_FILE && tokens > size - READ_OF_ONE_FILE {
+            tokens -= size - READ_OF_ONE_FILE
+        }
+    }
     let many = for f in files {
         if names_many(root, f) {
             break true

@@ -39,7 +39,7 @@ A role with its own command: `bones ask critic|worker|verifier|diagnose` sends t
 
 Understanding the request, planning and splitting are **your** job: never tell the user to phrase it better or to ask for agents.
 
-**Measure first.** Fill in `understood`, `goal`, `whole_check` (the command that proves the whole project, or `""`) and `results`, with the files each changes: several requests -> one result each, in his words; one large thing -> its big parts. Look into the project only as far as that needs. No shared decision or format behind the results? Set `"frame": ""`. Then `bones plan`. At most 3 results in 8 files, cheap to read, are small: one layer with a card and its second look, no critic. Anything else gets both per result. Either way the user's words become a question for the verifier. Tell the user in two or three sentences what you understood and go on.
+**Measure first.** Fill in `understood`, `goal`, `whole_check` (the command that proves the whole project, or `""`) and `results`, with the files each changes: several requests -> one result each, in his words; one large thing -> its big parts; tests and docs belong to the result they serve. Look into the project only as far as that needs. No shared decision or format behind the results? Set `"frame": ""`. Then `bones plan`. At most 3 results in 8 files, cheap to read, are small: one layer with a card and its second look, no critic. Anything else gets both per result. Either way the user's words become a question for the verifier. Tell the user in two or three sentences what you understood and go on.
 
 **Then edit the draft.** Replace every TODO; join or split cards. A `check` that takes long gets a narrower command. Every criterion has one kind of proof: `check`, a command that ends with exit code 0 (prefer this), or `judge`, a question for the verifier plus `watch`, the files it depends on. Words such as "good" or "works properly" are refused. Files only the checks need go into `prepared`, as does a format all parts rest on; the lock freezes them. Put into `questions` what you assumed: nobody answers after the start. Fields: [references/contract.md](references/contract.md). Order of layers: [references/order.md](references/order.md). Cards: [references/split.md](references/split.md).
 
@@ -48,7 +48,7 @@ Understanding the request, planning and splitting are **your** job: never tell t
 - Kind `code`, unless small or `"frame": ""`: look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan.
 - Try each `check` command once. "The file is not there yet" is fine; a command that can never run is not.
 - `bones brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones critic FILE`.
-- Only `blocking` findings send the plan back; after two reviews you lock anyway.
+- Only `blocking` findings send the plan back; after two reviews you lock anyway. Smaller findings: take in what helps, then lock, without another review.
 - `bones lock` freezes the contract. Later changes: `amend --reason`. The goal and the words of criteria stay; a broken `check` may be repaired. Changing only the cut needs no review.
 
 ## 3. Work, one layer at a time

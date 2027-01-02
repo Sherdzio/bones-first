@@ -13,7 +13,7 @@ You do not decide what comes next. `bones` does. Your loop:
 
 1. Run `SKILL_FOLDER/blood/bones.exe status` (on POSIX `SKILL_FOLDER/blood/bones`; or `bones` if it is on PATH).
 2. Do what the line `NEXT:` says. Nothing else.
-3. Repeat until `STATE: done` (or `finished, NOT independently reviewed`, if nobody else could look), then report to the user.
+3. Repeat until `STATE: done` or `STATE: unfinished`, then report to the user. After the lock, never ask him and never wait for him.
 
 Below, `bones` stands for that full command. Run it in the project folder.
 
@@ -63,16 +63,17 @@ Every criterion has exactly one kind of proof:
 
 Words such as "good" or "works properly" are refused. Write what one would see or measure.
 Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it. A format or a decision that all parts rest on is best written now too, into `prepared`: then the critic sees it.
-Put questions for the user into `questions`. `answered` means the user or the material says so; `assumed` means you decided. Ask only when the answer changes the result; otherwise write your assumption. All fields: [references/contract.md](references/contract.md).
+Put open points into `questions`: `answered` means the user or the material says so, `assumed` means you decided. All fields: [references/contract.md](references/contract.md).
 
-**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent; the critic looks for hidden links. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Up to 32 run at once; `max_parallel` changes that, but only before the lock. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Up to 32 run at once; `max_parallel` changes that. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
 
 ## 2. Conflicts, critic, lock
 
-- With kind `code` (not on small tasks): look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan. If there is a conflict, tell the user before you build.
+- With kind `code` (not on small tasks): look for conflicts with what already exists and write `.bones/conflicts.json`, **before** the critic, because what you find may change the plan.
 - Try each `check` command once. "The file is not there yet" is fine; a command that can never run is not.
 - `bones brief critic` prints a complete prompt. Give it to a **fresh context**: a subagent, a new chat or another model. Save its JSON reply unchanged, then `bones critic FILE`.
-- `bones lock` freezes the contract. A later change needs `amend --reason` and a new review. Keep the id of a layer that has failed before.
+- Only `blocking` findings send the plan back; after two reviews you lock anyway.
+- `bones lock` freezes the contract. Later changes: `amend --reason`. The goal and the words of criteria stay; a broken `check` may be repaired. Changing only the cut needs no review.
 
 ## 3. Work, one layer at a time
 
@@ -86,19 +87,15 @@ Put questions for the user into `questions`. `answered` means the user or the ma
 
 ## 4. When it does not work
 
-Do not go to the user after three failures. Go wider:
-
 ```
-3 attempts -> search 1 -> 3 repairs -> search 2 -> 3 repairs -> search 3 -> 3 repairs -> only now the user
+3 attempts -> search 1 -> 3 repairs -> search 2 -> 3 repairs -> search 3 -> 3 repairs -> unfinished
 ```
 
-The same search starts when finished layers break again three times in total, because then two layers undo each other.
-
-A search means: stop repairing. Worker and critic look **together** at the wider context (`bones brief diagnose`; add your own view as the worker below it), rule out other explanations and prove the cause. `bones diagnose FILE` runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.
+Finished layers that break again three times start a search too. A search means: stop repairing, look **together** with the critic at the wider context (`bones brief diagnose`) and prove the cause; `bones diagnose FILE` runs the proof. A task that fails three times is given up, the others go on. `unfinished` is an honest end: `bones finish`, report, never call it done.
 
 ## 5. Finish and report
 
-`bones finish` proves everything once more and writes `.bones/REPORT.md`. Then tell the user, briefly and in their language:
+`bones finish` writes `.bones/REPORT.md`. Then tell the user, briefly and in their language:
 1. the result,
 2. the proof for each criterion,
 3. everything under **Not proven**, word for word,
@@ -106,9 +103,9 @@ A search means: stop repairing. Worker and critic look **together** at the wider
 
 ## Rules
 
-- Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict yourself in another name. If you cannot open a fresh context, ask the user to paste the brief into another chat (`bones pause --waiting-for "..."`). If he is away as well: `bones alone --why "..."`. Then the work goes on, but the gate stays shut until he accepts that nobody else has seen it. Say so first when you report. Only the user may allow you to review yourself: `"allow_self_review": true` in the contract, and the report will say so.
+- Never edit `log.jsonl`, `baseline.json` or a reviewer's reply. Never write a review or verdict in another name. No fresh context to be had: `bones alone --why "..."`; the work goes on and ends unfinished. Only the user may allow you to review yourself: `"allow_self_review": true`.
 - Never weaken a check to pass it.
-- `decide` records the **user's** words. Never use it on your own.
+- `decide` records a later message of the **user**, never your own.
 - If the user is wrong about a fact, say so and give the source.
 - Facts carry a source, conclusions are marked as conclusions, the rest is marked as unverified. Never invent a source.
 - "Read it line by line" means: list the file in `read_fully`, keep `.bones/coverage.json`, prove it with `bones cover`.

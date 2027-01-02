@@ -81,7 +81,7 @@ Read the results, not the way there. As lead you answer questions, decide what c
 | The cut turns out wrong | Change the cards and `amend`. Tasks whose card stays the same keep their state |
 | A finished task needs a repair | `bones task again ID --why "..."` |
 | A fact or its source is wrong | `bones claims --from T1 --add FILE` replaces the list of that task, also when it is done |
-| A task failed three times | The joint search for the cause, as for a layer |
+| A task failed three times | It is given up. Tasks that do not need it go on, then the work is unfinished |
 | A worker is gone or full | `bones tasks` prints its prompt again. Start a fresh worker with it, it goes on in the same copy |
 | Everything is done, but the layer fails | Find the part at fault, `task again`. A few lines you may repair yourself in the project |
 

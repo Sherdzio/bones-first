@@ -46,7 +46,7 @@ It works for code, reports, research, planning, operations. It works with **any 
   -> search 1: worker + critic look wider and PROVE a cause -> 3 repairs
   -> search 2: somewhere new, another cause                 -> 3 repairs
   -> search 3                                               -> 3 repairs
-  -> only now: the user decides
+  -> unfinished: the report says what is proven and what is not
 ```
 
 The gatekeeper runs the proof itself. A guess is refused, and so is a cause that already failed. If the cause sits in a lower layer, the work goes back there.

@@ -15,11 +15,11 @@
 | `read_fully` | Files that must be read line by line; they count in full when the size of a task is estimated |
 | `skip_topics` | Topics to leave out unless the user asks. `init` fills it from `bones roles --skip` |
 | `max_unverified_share` | How many claims may stay unverified, 0 to 1. Default 0.2, and all of them are listed in the report |
-| `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "...", "blocking": false}` |
+| `questions` | `{"q": "...", "status": "answered\|assumed", "answer": "..."}` |
 | `layers` | From scale 1 (the whole) to 5 (details), each with `touch` and `criteria`, and `tasks` if the work is cut: [split.md](split.md) |
 | `why_no_split` | Needed when a layer after the first has no tasks: which one, and why one agent has to do all of it |
 | `context_limit` | Tokens one agent may need. Only lower than what the user allows (100000, or his own number: `bones roles --context N --quote "his words"`), never higher |
-| `max_parallel` | Tasks at the same time, default 32. Changing it after the lock needs a new review |
+| `max_parallel` | Tasks at the same time, default 32 |
 
 The result has to exist as files. For work outside the computer, that is a plan, a protocol or a checklist.
 

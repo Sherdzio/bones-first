@@ -984,10 +984,13 @@ pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs 
             fail from_io(e, next)
         },
     }
-    if std.text.cmp(bones_first.io.digest(c), lh ?? "") != .Equal {
-        fail bones_first.state.StateError { problems: ["contract.locked.json was changed by hand"], next: "tell the lead", user: false }
+    if std.text.cmp(bones_first.io.digest(c), lh ?? "") == .Equal {
+        return (s, c)
     }
-    (s, c)
+    match bones_first.state.last_locked(root, s) {
+        .Some(v) => (s, v),
+        .None => fail bones_first.state.StateError { problems: ["contract.locked.json was changed by hand"], next: "tell the lead", user: false },
+    }
 }
 
 pub fn card_of(c: std.json.Value, tid: str) -> (str, std.json.Value) fails { bones_first.state.StateError } {
@@ -2937,6 +2940,19 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             }
     }
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
+    let earlier = ""
+    let i: u64 = 1
+    while i < 10_000 {
+        let old = bones_first.io.P(root, ["work", "${tid_v}.old${i}"])
+        if !path_is_dir(old.clone()) {
+            break
+        }
+        earlier = old
+        i += 1
+    }
+    if !earlier.is_empty() {
+        data.push("an_earlier_copy_take_over_what_is_still_right", json_str(earlier))
+    }
     data.push("other_tasks", value_list(mut_objs))
     if !f_list(c, "out_of_scope").is_empty() {
         data.push("not_part_of_the_work", fget(c, "out_of_scope"))
@@ -2967,6 +2983,11 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
                 if std.text.cmp(sx, tid_v) == .Equal {
                     mut_in = true
                 }
+            }
+        }
+        if mut_in && fopt(m.clone(), "copy") is .Some(cp) {
+            if bones_first.contract.shown_value(cp) != "${xstate.started ?? 0}" {
+                mut_in = false
             }
         }
         if mut_in {

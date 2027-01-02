@@ -1369,14 +1369,15 @@ pub fn last_locked(root: str, s: State) -> Option<std.json.Value> needs { std.sy
         return .None
     }
     let path: str = bones_first.io.P(root, ["contract.locked.json"])
-    match try bones_first.io.read_json(path, "locked contract") {
-        .Ok(v) => if std.text.cmp(bones_first.io.digest(v), want) == .Equal {
-            .Some(v)
-        } else {
-            .None
-        },
-        .Err(_) => .None,
+    let kept: str = bones_first.io.P(root, ["contract.previous.json"])
+    for p in [path, kept] {
+        if (try bones_first.io.read_json(p, "locked contract")) is .Ok(v) {
+            if std.text.cmp(bones_first.io.digest(v), want) == .Equal {
+                return .Some(v)
+            }
+        }
     }
+    .None
 }
 
 pub fn prepared_now(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.Fs } {

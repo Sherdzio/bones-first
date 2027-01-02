@@ -1180,10 +1180,13 @@ pub fn load_tasks(root: str) -> (bones_first.state.State, std.json.Value) needs 
     }
     let c = read_json_stop(bones_first.io.P(root, ["contract.locked.json"]), "locked contract")?
     let lh: str = s.lock_hash ?? ""
-    if bones_first.io.digest(c) != lh {
-        fail st_err("contract.locked.json was changed by hand", "tell the lead")
+    if bones_first.io.digest(c) == lh {
+        return (s, c)
     }
-    (s, c)
+    match bones_first.state.last_locked(root, s) {
+        .Some(v) => (s, v),
+        .None => fail st_err("contract.locked.json was changed by hand", "tell the lead"),
+    }
 }
 
 priv fn ignore_of(c: std.json.Value) -> Vec<str> {
@@ -3173,6 +3176,9 @@ pub fn need_files(root: str, ids: [str], why: str) -> Vec<str> needs { std.sys.F
     let lock = begin_merging(root)?
     defer bones_first.io.unlock(move lock)
     let (s, c, lid, t, _, _) = running_task(root, tid.clone())?
+    if s.locked is .None {
+        fail st_err("the lead is changing the plan right now", "go on with your own files, then ${again} again in a minute")
+    }
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     let ws = W(root, [tid.clone()])
     let may = bones_first.state.writes_of(t, .Some(s.clone()))
@@ -3545,6 +3551,61 @@ pub fn card_digest(t: std.json.Value) -> str {
             bones_first.io.digest(o.finish())
         }
         _ => bones_first.io.digest(t),
+    }
+}
+
+priv fn without_files(t: std.json.Value) -> std.json.Value {
+    match t {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if k != "writes" && k != "reads" && k != "shares" {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            o.finish()
+        }
+        _ => t.clone(),
+    }
+}
+
+pub fn more_files(was: std.json.Value, now: std.json.Value) -> Option<Vec<str>> {
+    if card_digest(without_files(was)) != card_digest(without_files(now)) {
+        return .None
+    }
+    let added: Vec<str> = []
+    for key in ["writes", "shares", "reads"] {
+        let before = f_str_list(was, key)
+        let after = f_str_list(now, key)
+        for f in before {
+            if !list_contains(after, f.clone()) {
+                return .None
+            }
+        }
+        for f in after {
+            if key != "reads" && !list_contains(before, f.clone()) {
+                added.push(f.clone())
+            }
+        }
+    }
+    .Some(added)
+}
+
+pub fn widen_base(root: str, tid: str, patterns: [str]) needs { std.sys.Fs, std.sys.Clock } {
+    let base = match try snapshot_map(root, tid.clone()) {
+        .Ok(v) => v,
+        .Err(_) => return (),
+    }
+    let files: Vec<str> = []
+    for f in base.keys_view() {
+        if bones_first.io.matches(f.clone(), patterns.to_vec()) {
+            files.push(f.clone())
+        }
+    }
+    match try keep_base_of(root, tid, files) {
+        .Ok(_) => {}
+        .Err(_) => {}
     }
 }
 

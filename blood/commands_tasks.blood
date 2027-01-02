@@ -1071,12 +1071,13 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     remove_quiet(stopm.clone())
     let watcher = bones_first.io.watch_stop()
     defer bones_first.io.unwatch_stop(move watcher)
+    let amended = false
     while true {
         if bones_first.io.stop_asked(watcher) {
             let _ = on_term(root.clone())
             bones_first.io.leave_stopped()
         }
-        if (active.len() > 0 || states.keys_view().len() > 0) && path_exists(stopm.clone()) {
+        if (active.len() > 0 || states.keys_view().len() > 0 || amended) && path_exists(stopm.clone()) {
             let problems: Vec<str> = []
             for i in 0..active.len() {
                 let tid = active[i].meta.id.clone()
@@ -1087,6 +1088,9 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
                 if !active_ids.contains_str(sid.clone()) {
                     problems.push("${sid} is not done")
                 }
+            }
+            if problems.is_empty() {
+                problems.push("the plan is still being changed".clone())
             }
             remove_quiet(stopm.clone())
             let partial = ""
@@ -1104,6 +1108,29 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
         }
         let s = loaded.0
         let c = loaded.1
+        amended = s.locked is .None
+        for tid in run_keys(states.clone()) {
+            let rs = states.lookup_str(tid.clone()) ?? RunState {}
+            if !task_not_mine(s.clone(), tid.clone(), rs.mine_since) {
+                continue
+            }
+            let i: u64 = 0
+            while i < active.len() {
+                if active[i].meta.id != tid {
+                    i += 1
+                    continue
+                }
+                let job = match try active.remove(i) {
+                    .Ok(v) => v,
+                    .Err(_) => fail fail_active(move active, lines.clone(), st_err("running command vanished", "bones tasks")),
+                }
+                spawn_remove_quiet(root.clone(), job.meta.pid.to_u64())
+                bones_first.io.abort_job(move job)
+            }
+            lines.push("  ${tid}: the lead has changed its card")
+            let _ = active_ids.remove(tid.clone())
+            let _ = states.remove(tid.clone())
+        }
         let mut_limit: u64 = match fopt(c.clone(), "max_parallel") {
             .Some(mv) => match bones_first.contract.as_int(mv) {
                 .Some(n) => if n > 0 { n.to_u64() } else { 1 },
@@ -1166,6 +1193,12 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
                         states.insert(tid.clone(), RunState { turn: 1, mine_since: started, refused: [], need_launch: true, active: false })
                     }
                     .Err(e) => {
+                        if (try bones_first.state.state(root.clone())) is .Ok(changed) {
+                            if changed.locked is .None {
+                                amended = true
+                                break
+                            }
+                        }
                         let probs_txt = join_str(e.problems, "; ")
                         lines.push("  ${tid}: ${probs_txt}")
                         let _ = given_up.insert(tid.clone())
@@ -1218,6 +1251,14 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
             }
         }
         if active.len() == 0 {
+            let left_to_do = mine.any { k => !given_up.contains_str(k.clone()) && !bones_first.state.given_up(s, k) && match s.tasks.lookup_str(k.clone()) {
+                .Some(tv) => tv.state != "done",
+                .None => true,
+            } }
+            if amended && s.escalated is .None && left_to_do {
+                std.sys.Clock.sleep(std.time.millis(200))
+                continue
+            }
             break
         }
         let now = std.sys.Clock.now()
@@ -1294,6 +1335,10 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
                                     }
                                     let broken_txt = join_str(s2.broken.clone(), ", ")
                                     lines.push("  ${tid}: complete; waits until ${broken_txt} is repaired")
+                                    let _ = states.remove(tid.clone())
+                                    let _ = given_up.insert(tid.clone())
+                                } else if !opt_eq_str(bones_first.state.current(s2.clone()), lid.clone()) {
+                                    lines.push("  ${tid}: ${lid} no longer is the open layer; its copy stays")
                                     let _ = states.remove(tid.clone())
                                     let _ = given_up.insert(tid.clone())
                                 } else if task_not_mine(s2.clone(), tid.clone(), mine_since) {

@@ -1156,9 +1156,12 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     let _ = bones_first.state.baseline(root.clone(), c.clone())?
     let same: Vec<str> = []
     let same_layers: Vec<str> = []
-    let locked_path = bones_first.io.P(root.clone(), ["contract.locked.json"])
-    if !s.order.is_empty() && path_is_file(locked_path.clone()) {
-        let was = read_json_cmd(locked_path, "locked contract")?
+    let lock = bones_first.tasks.merging(root.clone())?
+    defer bones_first.io.unlock(move lock)
+    let at_work = bones_first.state.state(root.clone())?
+    let widened: Vec<(str, Vec<str>)> = []
+    let renewed: Vec<str> = []
+    if previous is .Some(was) {
         let cards: Map<str, str> = Map.new()
         for x in bones_first.state.layers_of(was.clone()) {
             for t in bones_first.state.tasks_of(x) {
@@ -1172,6 +1175,20 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
                 match cards.lookup_str(tid) {
                     .Some(old_h) => if std.text.cmp(old_h, cd) == .Equal {
                         same.push(tid)
+                    } else if running_now(at_work, tid.clone()) {
+                        let more: Option<Vec<str>> = match try bones_first.tasks.card_of(was.clone(), tid.clone()) {
+                            .Ok(pair) => bones_first.tasks.more_files(pair.1, t.clone()),
+                            .Err(_) => .None,
+                        }
+                        match more {
+                            .Some(files) => if bones_first.state.given_up(at_work, tid.clone()) {
+                                renewed.push(tid)
+                            } else {
+                                same.push(tid.clone())
+                                widened.push((tid, files))
+                            },
+                            .None => renewed.push(tid),
+                        }
                     },
                     .None => {}
                 }
@@ -1192,14 +1209,15 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
             }
         }
     }
-    let lock = bones_first.tasks.merging(root.clone())?
-    defer bones_first.io.unlock(move lock)
     let working: Option<str> = if !s.order.is_empty() {
         bones_first.state.current(s.clone())
     } else {
         .None
     }
     bones_first.checks.save_mark(root.clone(), c.clone(), working)?
+    if previous is .Some(old) {
+        write_json_cmd(bones_first.io.P(root.clone(), ["contract.previous.json"]), old.clone())?
+    }
     let locked_target = bones_first.io.P(root.clone(), ["contract.locked.json"])
     write_json_cmd(locked_target, c.clone())?
     let order_ids: Vec<str> = []
@@ -1256,6 +1274,16 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
         }
     }
     record_cmd(root.clone(), "lock", rec.finish())?
+    for w in widened {
+        if w.1.is_empty() {
+            continue
+        }
+        bones_first.tasks.widen_base(root.clone(), w.0.clone(), w.1)
+        tell_worker(root.clone(), at_work, w.0.clone(), "The card of ${w.0} now also lets you change ${std.text.join(w.1, ", ")}. Your copy stays as it is: go on.")?
+    }
+    for tid in renewed {
+        tell_worker(root.clone(), at_work, tid.clone(), "The lead changed the card of ${tid}: the copy made for the old card is not taken any more. Whoever works in it ends now; a fresh start is offered that copy.")?
+    }
     lines.push("Contract locked.".clone())
     let all_ls = bones_first.state.layers_of(c.clone())
     for i in 0..all_ls.len() {
@@ -1295,6 +1323,28 @@ pub fn cmd_lock(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std
     }
 }
 
+
+priv fn running_now(s: bones_first.state.State, tid: str) -> bool {
+    match s.tasks.lookup_str(tid) {
+        .Some(tv) => tv.state == "running",
+        .None => false,
+    }
+}
+
+priv fn tell_worker(root: str, s: bones_first.state.State, tid: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+    let rec = std.json.object()
+    rec.push("from", .Str("lead"))
+    rec.push("type", .Str("change"))
+    rec.push("text", .Str(text.clone()))
+    rec.push("to", jlist_str([]))
+    rec.push("fyi", jlist_str([tid.clone()]))
+    if s.tasks.lookup_str(tid) is .Some(tv) {
+        if tv.started is .Some(n) {
+            rec.push("copy", std.json.Value.from_u64(n))
+        }
+    }
+    record_cmd(root, "tell", rec.finish())?
+}
 
 priv fn card_changed(s: bones_first.state.State, c: std.json.Value, ids: [str]) -> bool {
     for x in bones_first.state.layers_of(c) {

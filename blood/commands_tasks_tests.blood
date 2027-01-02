@@ -1274,6 +1274,224 @@ priv fn plain_plan() -> str {
     std.text.replace(TASKS_CONTRACT, "\"echo ok\"", "\"cd parts\"")
 }
 
+priv fn grown_plan() -> str {
+    let grown = std.text.replace(plain_plan(), "\"writes\":[\"parts/t1.py\"]", "\"writes\":[\"parts/t1.py\",\"parts/t1b.py\"]")
+    std.text.replace(grown, "\"parts/t2.py\"],\"shares\":[\"shared.txt\"],\"gives\":\"part $${tid} exists\"", "\"parts/t2.py\"],\"shares\":[\"shared.txt\"],\"gives\":\"part $${tid} exists and is listed\"")
+}
+
+priv fn new_lock(root: str, plan: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    put_text(root.clone(), ".bones/contract.json", plan)?
+    let amended = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "The cards have to change after what the work showed".clone() })
+    assert amended.error is .None
+    let locked = bones_first.commands_core.cmd_lock(root)
+    assert locked.error is .None
+}
+
+priv fn task_state(root: str, tid: str) -> str needs { std.sys.Fs } fails { bones_first.state.StateError } {
+    let s = bones_first.state.state(root)?
+    match s.tasks.lookup_str(tid) {
+        .Some(tv) => tv.state,
+        .None => "".clone(),
+    }
+}
+
+priv fn later(root: str, unix: str, windows: str) -> bones_first.io.Job needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.io.Error } {
+    let cmd: str = if std.sys.host_is_windows() { windows } else { unix }
+    let spec = bones_first.io.JobSpec {
+        id: "helper".clone(),
+        cmd: cmd.clone(),
+        root: root.clone(),
+        timeout_s: 60,
+        text_in: .None,
+        env: [],
+        uses: [],
+    }
+    bones_first.io.start_job(spec)?
+}
+
+priv fn slow_both_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"C:\Windows\System32\ping.exe -n 4 127.0.0.1 > nul & if "%BONES_ROLE:~5,2%"=="T1" (> parts\t1.py echo T1 = 1) else (> parts\t2.py echo T2 = 2)"#
+    } else {
+        r#"sleep 3; case "$BONES_ROLE" in "task T1|"*) echo "T1 = 1" > parts/t1.py;; *) echo "T2 = 2" > parts/t2.py;; esac"#
+    }
+}
+
+priv const PLAN_FILES: [str; 4] = ["log.jsonl", "contract.json", "contract.locked.json", "contract.previous.json"]
+
+priv fn lock_to_come(root: str, plan: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, std.Malformed } {
+    let before_log = read_file(join_path(root.clone(), ".bones/log.jsonl"))?
+    let before_plan = read_file(join_path(root.clone(), ".bones/contract.json"))?
+    let before_locked = read_file(join_path(root.clone(), ".bones/contract.locked.json"))?
+    new_lock(root.clone(), plan)?
+    for name in PLAN_FILES {
+        put_text(root.clone(), ".bones/next/${name}", read_file(join_path(root.clone(), ".bones/${name}"))?)?
+    }
+    put_text(root.clone(), ".bones/log.jsonl", before_log)?
+    put_text(root.clone(), ".bones/contract.json", before_plan)?
+    put_text(root.clone(), ".bones/contract.locked.json", before_locked)?
+}
+
+priv fn swap_later(root: str) -> bones_first.io.Job needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.io.Error } {
+    later(root, "sleep 1; cp .bones/next/contract.previous.json .bones/next/contract.locked.json .bones/next/contract.json .bones/; cp .bones/next/log.jsonl .bones/log.jsonl", r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & copy /y .bones\next\*.* .bones\"#)?
+}
+
+test "a new lock keeps running tasks whose cards did not change or only got more files" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-relock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), "echo ok".clone())?
+        bones_first.tasks.start_task(r.clone(), "T1".clone())?
+        bones_first.tasks.start_task(r.clone(), "T2".clone())?
+        put_text(r.clone(), ".bones/work/T1/parts/t1.py", "T1 = 1\n")?
+        put_text(r.clone(), ".bones/work/T2/parts/t2.py", "T2 = 2\n")?
+        new_lock(r.clone(), grown_plan())?
+        assert task_state(r.clone(), "T1")? == "running"
+        assert task_state(r.clone(), "T2")? == "open"
+        let log = read_file(join_path(r.clone(), ".bones/log.jsonl"))?
+        assert std.text.contains(log.clone(), "now also lets you change parts/t1b.py")
+        assert std.text.contains(log, "The lead changed the card of T2")
+        put_text(r.clone(), ".bones/work/T1/parts/t1b.py", "B = 1\n")?
+        let _ = bones_first.tasks.finish_task(r.clone(), "T1".clone(), "".clone())?
+        assert task_state(r.clone(), "T1")? == "done"
+        bones_first.tasks.start_task(r.clone(), "T2".clone())?
+        assert read_file(join_path(r.clone(), ".bones/work/T2.old1/parts/t2.py"))? == "T2 = 2\n"
+        let brief = bones_first.brief.task_brief(r.clone(), .Some("T2".clone()))?
+        assert std.text.contains(brief.clone(), "T2.old1")
+        assert !std.text.contains(brief, "is not taken any more")
+    }
+}
+
+test "a reader between the two writes of a lock gets the contract the log names" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-relock-read")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), "echo ok".clone())?
+        put_text(r.clone(), ".bones/contract.previous.json", plain_plan())?
+        put_text(r.clone(), ".bones/contract.locked.json", grown_plan())?
+        let loaded = bones_first.tasks.load_tasks(r.clone())?
+        assert bones_first.io.digest(loaded.1) == bones_first.io.digest(parse_j(plain_plan()))
+        let again = bones_first.brief.load_tasks(r.clone())?
+        assert bones_first.io.digest(again.1) == bones_first.io.digest(parse_j(plain_plan()))
+        put_text(r.clone(), ".bones/contract.previous.json", grown_plan())?
+        match try bones_first.tasks.load_tasks(r) {
+            .Ok(_) => assert false,
+            .Err(e) => assert same_list(e.problems, ["contract.locked.json was changed by hand"]),
+        }
+    }
+}
+
+test "a running spawn survives a new lock and starts again only the changed card" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-relock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), slow_both_cmd())?
+        bones_first.tasks.start_task(r.clone(), "T1".clone())?
+        bones_first.tasks.start_task(r.clone(), "T2".clone())?
+        lock_to_come(r.clone(), grown_plan())?
+        let helper = swap_later(r.clone())?
+        let ran = try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })
+        bones_first.io.abort_job(move helper)
+        let out = ran?
+        assert contains_line(out.lines, "  T2: the lead has changed its card")
+        assert !contains_line(out.lines, "  T1: the lead has changed its card")
+        assert contains_part(out.lines, "T1 is done and merged")
+        assert contains_part(out.lines, "T2 is done and merged")
+        assert !std.sys.Fs.exists(join_path(r.clone(), ".bones/work/T1.old1"))?
+        assert std.sys.Fs.exists(join_path(r.clone(), ".bones/work/T2.old1"))?
+    }
+}
+
+test "a spawn whose layer is closed no longer keeps the copy and counts no turns" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-reopened")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), slow_both_cmd())?
+        bones_first.tasks.start_task(r.clone(), "T1".clone())?
+        bones_first.tasks.start_task(r.clone(), "T2".clone())?
+        let before = read_file(join_path(r.clone(), ".bones/log.jsonl"))?
+        rec_json(r.clone(), "reopen", r#"{"layer":"L1","why":"its check broke again","counts":false}"#)?
+        put_text(r.clone(), ".bones/next/log.jsonl", read_file(join_path(r.clone(), ".bones/log.jsonl"))?)?
+        put_text(r.clone(), ".bones/log.jsonl", before)?
+        let helper = later(r.clone(), "sleep 1; cp .bones/next/log.jsonl .bones/log.jsonl", r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & copy /y .bones\next\log.jsonl .bones\log.jsonl"#)?
+        std.sys.Stdio.Capture.clear_stdout()
+        match try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Ok(_) => assert false,
+            .Err(e) => assert same_list(e.problems, ["T1 is not done", "T2 is not done"]),
+        }
+        bones_first.io.abort_job(move helper)
+        let printed = std.sys.Stdio.Capture.stdout_text() ?? "".clone()
+        assert std.text.contains(printed.clone(), "L2 no longer is the open layer")
+        assert !std.text.contains(printed, "turn 2")
+        assert std.sys.Fs.exists(join_path(r.clone(), ".bones/work/T1/parts/t1.py"))?
+    }
+}
+
+test "spawn waits while the plan is amended instead of giving up on the next task" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-amend")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), ok_worker_cmd())?
+        bones_first.tasks.start_task(r.clone(), "T1".clone())?
+        rec_json(r.clone(), "amend", r#"{"reason":"The cards have to change now","was":"a","now":"b"}"#)?
+        match try bones_first.tasks.need_files(r.clone(), ["T1".clone(), "app.py".clone()], "the work needs the total function") {
+            .Ok(_) => assert false,
+            .Err(e) => assert same_list(e.problems, ["the lead is changing the plan right now"]),
+        }
+        let helper = later(r.clone(), "sleep 2; echo stop > .bones/spawn.stop", r#"C:\Windows\System32\ping.exe -n 3 127.0.0.1 > nul & echo stop > .bones\spawn.stop"#)?
+        std.sys.Stdio.Capture.clear_stdout()
+        let before = std.sys.Clock.now()
+        match try bones_first.commands_tasks.run_graph(r.clone(), "L2".clone(), 30) {
+            .Ok(_) => assert false,
+            .Err(e) => assert same_list(e.problems, ["the plan is still being changed"]),
+        }
+        assert std.sys.Clock.now() - before > 1_500_000_000
+        bones_first.io.abort_job(move helper)
+        let printed = std.sys.Stdio.Capture.stdout_text() ?? "".clone()
+        assert std.text.contains(printed.clone(), "T1 is done and merged")
+        assert !std.text.contains(printed, "T2")
+    }
+}
+
+test "spawn is not turned away by a wait that looks at its lock" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        if !std.sys.host_is_windows() {
+            let t = std.test.TempDir.with_prefix("cmd-spawn-probe")?
+            defer std.test.TempDir.close_quiet(move t)
+            let r = join_path(t.path(), "p")
+            locked_project(r.clone(), join_path(t.path(), "roles.json"), ok_worker_cmd())?
+            let helper = later(r.clone(), "flock .bones/spawn.lock sleep 0.1", "".clone())?
+            let tries: u64 = 0
+            while tries < 2000 && !(bones_first.brief.spawning(r.clone()) ?? false) {
+                std.sys.Clock.sleep(std.time.millis(1))
+                tries += 1
+            }
+            let ran = try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })
+            bones_first.io.abort_job(move helper)
+            let out = ran?
+            assert contains_part(out.lines, "T1 is done and merged")
+        }
+    }
+}
+
+test "wait gives a spawn that was just started time to appear" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-wait-start")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = join_path(t.path(), "p")
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), "echo ok".clone())?
+        let before = std.sys.Clock.now()
+        let out = bones_first.brief.cmd_wait(r, bones_first.brief.WaitOptions { seconds: 20 })?
+        assert std.sys.Clock.now() - before >= 4_900_000_000
+        assert contains_part(out, "NEXT: bones spawn")
+    }
+}
+
 test "the report knows scratch folders from tasks and gives the answer to a doubt" {
     provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-report-doubt")?

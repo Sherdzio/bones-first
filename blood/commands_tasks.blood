@@ -325,12 +325,8 @@ priv fn done_changed(root: str, s: bones_first.state.State, c: std.json.Value, d
         if h_ok {
             continue
         }
-        let synced_opt = s.synced.lookup_str(f.clone())
-        let same_with_synced = match synced_opt {
-            .Some(sy) => match man_opt {
-                .Some(m) => std.text.cmp(sy, m) == .Equal,
-                .None => false,
-            },
+        let same_with_synced = match s.synced.lookup_str(f.clone()) {
+            .Some(sy) => sy == man_opt,
             .None => false,
         }
         if !same_with_synced {

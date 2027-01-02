@@ -1459,11 +1459,8 @@ pub fn nested_problems(root: str, t: std.json.Value, tid: str) -> Vec<str> needs
                     .None => false,
                 }
                 if !same_hash {
-                    let synced_ok = match now_h {
-                        .Some(nh) => match synced_h {
-                            .Some(sh) => nh == sh,
-                            .None => false,
-                        },
+                    let synced_ok = match synced_h {
+                        .Some(sh) => sh == now_h,
                         .None => false,
                     }
                     if !synced_ok {

@@ -654,3 +654,30 @@ test "run_final golden elsewhere and guards" {
         assert rf2.results.len() == 1 && rf2.results[0].criterion == "C1" && rf2.results[0].ok && rf2.results[0].tail == "final-ok"
     }
 }
+
+test "a file removed by a merged task or by a sync is not work done too early" {
+    provide { std.sys.Host } {
+        for event in ["task_done", "synced"] {
+            let t = std.test.TempDir.with_prefix("chk-removed")?
+            defer std.test.TempDir.close_quiet(move t)
+            let root: str = t.path()
+            std.sys.Fs.make_dir_all(bones_first.io.P(root, []))?
+            put_text(root, "src/app.py", "a = 1\n")?
+            put_text(root, "docs/guide.md", "guide\n")?
+            let c = parse_j(r#"{"goal":"check removed fixture works","kind":"code","size":"standard","rules":[],"in_scope":["**"],"ignore":[".bones/**"],"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["src/**"],"criteria":[]},{"id":"L2","scale":4,"name":"Details","touch":["docs/**"],"criteria":[]}]}"#)?
+            let base = bones_first.io.manifest(root, [".bones/**"])
+            bones_first.io.write_json(bones_first.io.P(root, ["mark.json"]), pairs_obj(base))?
+            std.sys.Fs.remove(std.path.join_in(std.path.host_flavor(), root, "docs/guide.md"))?
+            let man = bones_first.io.manifest(root, [".bones/**"])
+            assert too_early(root, c, man, "L1")? == [("docs/guide.md", "L2")]
+            bones_first.io.record(root, "task_start", parse_j(r#"{"task":"T1","layer":"L1","base":"b"}"#)?)?
+            let data = if event == "task_done" {
+                r#"{"task":"T1","layer":"L1","files":["docs/guide.md"],"hashes":{"docs/guide.md":null},"replaces":[],"shared":[]}"#
+            } else {
+                r#"{"files":{"docs/guide.md":null}}"#
+            }
+            bones_first.io.record(root, event, parse_j(data)?)?
+            assert too_early(root, c, man, "L1")?.len() == 0
+        }
+    }
+}

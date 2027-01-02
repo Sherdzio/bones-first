@@ -715,35 +715,23 @@ pub fn too_early(root: str, c: std.json.Value, man: [(str, str)], layer: str) ->
                 break
             }
         }
-        let mut_merged: str = "unknown".clone()
+        let merged: Option<str> = .Some("unknown".clone())
         let mi = s.merges.len()
         while mi > 0 {
             mi -= 1
             let m = s.merges[mi].clone()
-            let files = f_str_list(m, "files")
-            let mut_has_file: bool = false
-            for mf in files {
-                if std.text.cmp(mf, f) == .Equal {
-                    mut_has_file = true
-                }
-            }
-            if mut_has_file {
-                match fopt(m, "hashes") {
-                    .Some(hv) => {
-                        mut_merged = fstr_or(hv, f, "unknown")
+            if f_str_list(m.clone(), "files").contains(f.clone()) {
+                if fopt(m, "hashes") is .Some(hv) {
+                    if fopt(hv, f) is .Some(h) {
+                        merged = bones_first.contract.as_str(h)
                     }
-                    .None => mut_merged = "unknown".clone(),
                 }
                 break
             }
         }
-        let mut_synced: str = s.synced.lookup_str(f) ?? "unknown".clone()
-        let mut_skip: bool = false
-        if man_map.lookup_str(f) is .Some(mh) {
-            if std.text.cmp(mh, mut_merged) == .Equal || std.text.cmp(mh, mut_synced) == .Equal {
-                mut_skip = true
-            }
-        }
+        let synced: Option<str> = s.synced.lookup_str(f) ?? .Some("unknown".clone())
+        let have: Option<str> = man_map.lookup_str(f)
+        let mut_skip: bool = have == merged || have == synced
         if mut_skip {
             continue
         }
@@ -768,17 +756,9 @@ pub fn guards(root: str, c: std.json.Value, man: [(str, str)], layer: str) -> Ve
     let filtered: Vec<str> = []
     for f in ch {
         let mut_keep: bool = true
-        if s.synced.contains_str(f) {
-            let sync_v = s.synced.lookup_str(f)
-            let man_v = man_map.lookup_str(f)
-            let same: bool = match sync_v {
-                .Some(sv) => match man_v {
-                    .Some(mv) => std.text.cmp(sv, mv) == .Equal,
-                    .None => false,
-                },
-                .None => false,
-            }
-            if same {
+        if s.synced.lookup_str(f) is .Some(synced) {
+            let have: Option<str> = man_map.lookup_str(f)
+            if have == synced {
                 mut_keep = false
             }
         }

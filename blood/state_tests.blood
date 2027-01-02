@@ -260,8 +260,8 @@ test "replay golden D amend swings tasks messages flags" {
     assert state.done is .Some(_)
     assert state.paused is .None
     assert state.notes == ["remember this"]
-    assert state.synced.lookup_str("a.txt") == .Some("ha")
-    assert state.synced.lookup_str("b.txt") == .Some("hb")
+    assert state.synced.lookup_str("a.txt") == .Some(.Some("ha"))
+    assert state.synced.lookup_str("b.txt") == .Some(.Some("hb"))
     assert state.broken == ["T1", "T2"]
     assert state.retired.lookup_str("OLD") == .Some("T1")
     assert state.lock_hash == .Some("h1")

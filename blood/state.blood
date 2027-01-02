@@ -95,7 +95,7 @@ pub struct State {
     pub last_check: Option<std.json.Value> = .None
     pub alone: Option<str> = .None
     pub unreviewed_ok: Option<str> = .None
-    pub synced: Map<str, str> = []
+    pub synced: Map<str, Option<str>> = []
     pub lock_hash: Option<str> = .None
     pub repair: Option<str> = .None
     pub retired: Map<str, str> = []
@@ -980,11 +980,9 @@ pub fn replay(log: [std.json.Value]) -> State {
         } else if std.text.cmp(t, "alone") == .Equal {
             s.alone = fstr(d, "why")
         } else if std.text.cmp(t, "synced") == .Equal {
-            let files: Map<str, str> = f_str_map(d, "files")
-            for k in files.keys_view() {
-                if files.lookup_str(k) is .Some(v) {
-                    s.synced.insert(k.clone(), v)
-                }
+            let files = fget(d, "files")
+            for k in bones_first.contract.object_keys(files.clone()) ?? [] {
+                s.synced.insert(k.clone(), bones_first.contract.as_str(fget(files.clone(), k)))
             }
         } else if std.text.cmp(t, "task_fail") == .Equal {
             let tid = fstr_or(d, "task", "")

@@ -360,6 +360,10 @@ test "standard with a frame: one card per result, shared files in shares, the re
         assert has_part(before.clone(), "T1:") && has_part(before, "L1.1")
         let done = filled(c)
         assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
+        assert bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[2].clone())
+        assert !bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[1].clone())
+        assert !bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[0].clone())
+        assert !bones_first.measure.only_proof(with(done.clone(), "size", .Str("small".clone())), l_of(done.clone(), "layers")[2].clone())
 
         let reworded = with(last[3].clone(), "text", .Str("the help page looks good".clone()))
         let l3 = with(layers[2].clone(), "criteria", list_value([last[0].clone(), last[1].clone(), last[2].clone(), reworded]))

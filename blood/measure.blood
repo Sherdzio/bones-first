@@ -101,6 +101,22 @@ pub fn one_result(c: std.json.Value) -> bool {
     items_of(c, "results").len() == 1
 }
 
+pub fn only_proof(c: std.json.Value, layer: std.json.Value) -> bool {
+    let criteria = items_of(layer, "criteria")
+    if std.text.cmp(str_of(c, "size"), "standard") != .Equal || criteria.is_empty() {
+        return false
+    }
+    if !items_of(layer, "tasks").is_empty() || !items_of(layer, "touch").is_empty() {
+        return false
+    }
+    for k in criteria {
+        if !bones_first.contract.has_field(k, "result") || !bones_first.contract.truthy(field_or_null(k, "judge")) {
+            return false
+        }
+    }
+    true
+}
+
 pub fn is_request_text(c: std.json.Value, k: std.json.Value) -> bool {
     let rid = str_of(k, "result")
     let said = str_of(k, "text")

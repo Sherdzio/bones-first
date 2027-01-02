@@ -178,8 +178,10 @@ If your context is getting full (about 60%): `BONES task handover TASK --note "w
 End with at most five lines: what exists now, what you assumed, what you are not sure about, what you noticed outside your task.
 """
 
-priv const BUILD_ORDER: str = """
+priv const PROMISE_ORDER: str = """
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
+"""
+priv const BUILD_ORDER: str = """
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
 """
 priv const SECOND_LOOK_ORDER: str = """
@@ -597,7 +599,7 @@ pub fn role_reference(role: str) -> Option<str> {
     } else if std.text.cmp(role, "diagnose") == .Equal {
         .Some(ROLE_DIAGNOSE.clone())
     } else if std.text.cmp(role, "task") == .Equal {
-        .Some(ROLE_TASK.clone())
+        .Some(ROLE_TASK.replace("BUILD", "${PROMISE_ORDER}\n${BUILD_ORDER}\n"))
     } else {
         .None
     }
@@ -1786,12 +1788,15 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
     }
     let soft: Vec<str> = []
     if stuck_why is .Some(_) {
-        for x in bones_first.state.layers_of(c) {
+        let man = bones_first.io.manifest(root, f_str_list(c.clone(), "ignore"))
+        for x in bones_first.state.layers_of(c.clone()) {
             if !s.closed.contains_str(fstr_or(x, "id", "")) {
                 for k in f_list(x, "criteria") {
                     let kid = fstr_or(k, "id", "")
                     let ktext = bones_first.contract.shown_opt_value(fopt(k, "text"))
-                    soft.push("- open, not proven: ${kid} ${ktext}")
+                    if !bones_first.checks.asked(s.clone(), k.clone()) || std.text.cmp(bones_first.checks.verdict_state(root, s.clone(), k.clone(), man.clone())?, "fresh") != .Equal {
+                        soft.push("- open, not proven: ${kid} ${ktext}")
+                    }
                 }
             }
         }
@@ -2241,6 +2246,16 @@ priv fn all_fresh_doubts(root: str, s: bones_first.state.State, c: std.json.Valu
     true
 }
 
+priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let o = std.json.object()
+    for k in bones_first.contract.object_keys(v) ?? [] {
+        if std.text.cmp(k, key) != .Equal {
+            o.push(k.clone(), fget(v, k))
+        }
+    }
+    o.finish()
+}
+
 pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, only: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
     if std.text.cmp(role, "task") == .Equal {
         return task_brief(root, task)?
@@ -2351,7 +2366,9 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         data.push("do_now", layer_x.clone())
         if s.whole_failed is .Some(printed) {
             data.push("failed_before_the_work", .Bool(true))
-            data.push("whole_check_printed_before_the_work", json_str(printed))
+            if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
         }
         let names: Vec<std.json.Value> = []
         for i in (k + 1)..ls.len() {
@@ -2469,6 +2486,24 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             },
             .None => x_opt.clone(),
         }
+        if lid_opt is .Some(_) && nonempty_opt(only.clone()) is .None {
+            if x_filtered is .Some(xv) {
+                let man = bones_first.io.manifest(root, f_str_list(c.clone(), "ignore"))
+                let keep: Vec<std.json.Value> = []
+                let due = false
+                for k in f_list(xv.clone(), "criteria") {
+                    if !bones_first.checks.asked(s.clone(), k.clone()) {
+                        keep.push(k.clone())
+                    } else if std.text.cmp(bones_first.checks.verdict_state(root, s.clone(), k.clone(), man.clone())?, "fresh") != .Equal {
+                        keep.push(k.clone())
+                        due = true
+                    }
+                }
+                if due {
+                    x_filtered = .Some(obj_set(xv, "criteria", value_list(keep)))
+                }
+            }
+        }
         let last: str = if s.order.is_empty() { "".clone() } else { s.order[s.order.len() - 1].clone() }
         let claims = bones_first.state.blocking_doubts(s)
         let doubts_due: bool = !claims.is_empty() && match lid_opt.clone() {
@@ -2514,10 +2549,12 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             data.push("open_blocking_doubts", str_list_value(claims))
         }
         data.push("contract", opt_json(s.locked.clone()))
-        data.push("layer", xv.clone())
+        data.push("layer", without(xv.clone(), "tasks"))
         if s.whole_failed is .Some(printed) {
             data.push("failed_before_the_work", .Bool(true))
-            data.push("whole_check_printed_before_the_work", json_str(printed))
+            if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
         }
         for k in f_list(xv.clone(), "criteria") {
             if fopt(k, "result") is .Some(_) {
@@ -2727,8 +2764,14 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
             .Err(e) => fail from_io(e, "check .bones/log.jsonl"),
         }
     }
-    let order = if fopt(card, "second_look_of") is .Some(_) { SECOND_LOOK_ORDER.clone() } else { BUILD_ORDER.clone() }
-    let body = with_final_newline(ROLE_TASK.replace("BUILD", order))
+    let order = if fopt(card, "second_look_of") is .Some(_) {
+        SECOND_LOOK_ORDER.clone()
+    } else if fopt(card, "gives") is .Some(_) || !f_str_list(card, "reads").is_empty() {
+        "${PROMISE_ORDER}\n${BUILD_ORDER}"
+    } else {
+        BUILD_ORDER.clone()
+    }
+    let body = with_final_newline(ROLE_TASK.replace("BUILD", "${order}\n"))
     let ts = bones_first.state.tasks_of(bones_first.checks.layer_of(c.clone(), lid.clone()) ?? .Null)
     let tg: Vec<bones_first.taskgraph.Task> = []
     for o in ts {
@@ -2850,7 +2893,9 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     data.push("your_task", card_eff.clone())
     if s.whole_failed is .Some(printed) {
         data.push("failed_before_the_work", .Bool(true))
-        data.push("whole_check_printed_before_the_work", json_str(printed))
+        if !std.text.trim(printed).is_empty() {
+                data.push("whole_check_printed_before_the_work", json_str(printed))
+            }
     }
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))

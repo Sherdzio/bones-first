@@ -2342,7 +2342,8 @@ priv fn finish_merge(
         ask_sync(news, mine.clone(), tid.clone())?
     }
     let weak: Option<std.json.Value> = .None
-    if fopt(t, "second_look_of") is .Some(_) {
+    let whole = fstr_or(c, "whole_check", "")
+    if fopt(t, "second_look_of") is .Some(_) || (!whole.is_empty() && fstr_or(t, "check", "") == whole) {
         weak = .Some(j_bool(false))
     } else if before {
         weak = x.weak.clone()

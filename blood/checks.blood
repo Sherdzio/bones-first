@@ -612,7 +612,9 @@ pub fn verdict_state(root: str, s: bones_first.state.State, k: std.json.Value, m
         .None => "missing",
         .Some(v) => {
             let vraw = v.raw.clone()
-            if !v.pass {
+            if ftruthy(vraw.clone(), "sent_back") {
+                "stale"
+            } else if !v.pass {
                 let actual: str = fstr_or(vraw, "watch", "")
                 let expected = seen_by(root, s, k, man)?
                 if std.text.cmp(actual, expected) == .Equal {

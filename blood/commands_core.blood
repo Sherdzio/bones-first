@@ -1669,6 +1669,69 @@ priv fn json_contract_matches(v: std.json.Value, locked: Option<str>) -> bool {
     }
 }
 
+priv struct SentBack {
+    pub task: str
+    pub layer: str
+    pub problems: Vec<str>
+}
+
+priv fn last_card_of(c: std.json.Value, result: str) -> Option<(str, str)> {
+    let replaced: Vec<str> = []
+    for x in bones_first.state.layers_of(c.clone()) {
+        for t in bones_first.state.tasks_of(x) {
+            for r in f_str_list(t, "replaces") {
+                replaced.push(r.clone())
+            }
+        }
+    }
+    let found: Option<(str, str)> = .None
+    for x in bones_first.state.layers_of(c) {
+        let lid = fstr_or(x.clone(), "id", "")
+        for t in bones_first.state.tasks_of(x) {
+            let tid = fstr_or(t.clone(), "id", "")
+            if !contains_str(replaced.clone(), tid.clone()) && contains_str(bones_first.measure.card_results(t), result.clone()) {
+                found = .Some((lid.clone(), tid))
+            }
+        }
+    }
+    found
+}
+
+priv fn send_back(s: bones_first.state.State, c: std.json.Value, k: std.json.Value, cid: str, observed: str, mut sent: Vec<SentBack>) -> bool {
+    let result: str = match fstr(k.clone(), "result") {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let (lid, tid) = match last_card_of(c, result) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let done: bool = match s.tasks.lookup_str(tid.clone()) {
+        .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
+        .None => false,
+    }
+    if !done {
+        return false
+    }
+    let said = truncate_chars("${cid} (${fstr_or(k, "text", "")}): the verifier saw: ${observed}", 900)
+    for i in 0..sent.len() {
+        if std.text.cmp(sent[i].task, tid) == .Equal {
+            let problems = sent[i].problems.clone()
+            problems.push(said)
+            let keep: Vec<SentBack> = []
+            for j in 0..sent.len() {
+                keep.push(if i == j { SentBack { task: tid.clone(), layer: lid.clone(), problems: problems.clone() } } else { sent[j].clone() })
+            }
+            sent = keep
+            return true
+        }
+    }
+    let problems: Vec<str> = []
+    problems.push(said)
+    sent.push(SentBack { task: tid, layer: lid, problems: problems })
+    true
+}
+
 priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
@@ -1805,6 +1868,7 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     }
     let judged_display = repr_list(sorted_strings(mut_judged_keys))
     let out_vals: Vec<std.json.Value> = []
+    let sent: Vec<SentBack> = []
     for v in vs.clone() {
         let cid_val = fget(v.clone(), "criterion")
         let cid_opt = bones_first.contract.as_str(cid_val.clone())
@@ -1941,6 +2005,11 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             ov.push("doubt", jbool(true))
         }
         ov.push("overrules", over_val)
+        if !pass_true && !doubt {
+            if send_back(s.clone(), c.clone(), judged_k.clone(), cid.clone(), fstr_or(v.clone(), "observed", ""), mut sent) {
+                ov.push("sent_back", jbool(true))
+            }
+        }
         out_vals.push(ov.finish())
     }
     if !e.is_empty() {
@@ -1951,7 +2020,39 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
     rec.push("by", fget(r.clone(), "by"))
     rec.push("verdicts", jlist_values(out_vals.clone()))
     rec.push("tried_to_break", fget(r.clone(), "tried_to_break"))
+    let failed: u64 = 0
+    let routed: u64 = 0
+    for ov in out_vals.clone() {
+        if !ftruthy(ov.clone(), "pass") {
+            failed += 1
+            if ftruthy(ov, "sent_back") {
+                routed += 1
+            }
+        }
+    }
+    let only_cards: bool = failed > 0 && failed == routed
+    if only_cards {
+        let from = sent[0].layer.clone()
+        for x in sent.clone() {
+            if order_position(ids.clone(), x.layer.clone()) < order_position(ids.clone(), from.clone()) {
+                from = x.layer.clone()
+            }
+        }
+        rec.push("reopen", .Str(from))
+    }
     record_cmd(root.clone(), "verdict", rec.finish())?
+    for x in sent.clone() {
+        let why = std.text.join(x.problems.clone(), "; ")
+        let lost = std.json.object()
+        lost.push("task", .Str(x.task.clone()))
+        lost.push("layer", .Str(x.layer.clone()))
+        lost.push("problems", jlist_str(x.problems.clone()))
+        record_cmd(root.clone(), "task_fail", lost.finish())?
+        let again = std.json.object()
+        again.push("task", .Str(x.task.clone()))
+        again.push("why", .Str(why))
+        record_cmd(root.clone(), "task_again", again.finish())?
+    }
     let bad: Vec<std.json.Value> = []
     for ov in out_vals.clone() {
         if !ftruthy(ov.clone(), "pass") {
@@ -1980,6 +2081,19 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
             msg.push(fstr_or(b.clone(), "observed", ""))
             problems.push(msg)
         }
+        let back: Vec<str> = []
+        for x in sent.clone() {
+            let tried: u64 = match s2.tasks.lookup_str(x.task.clone()) {
+                .Some(tv) => tv.fails,
+                .None => 0,
+            }
+            if bones_first.state.given_up(s2, x.task.clone()) {
+                lines.push("${x.task} has failed ${tried} times and is given up; the others go on.")
+            } else {
+                lines.push("${x.task} is open again with what the verifier saw (failed attempt ${tried} of ${bones_first.tasks.MAX_ROUNDS}).")
+                back.push(x.task.clone())
+            }
+        }
         let stuck_next = bones_first.state.stuck(s2)
         let next: str = match stuck_next {
             .Some(x) => x.clone(),
@@ -1990,7 +2104,15 @@ priv fn submit_verdict_impl(root: str, r: std.json.Value, mut lines: Vec<str>) n
                 } else {
                     ""
                 }
-                "${base}${suffix}, then ask for a new verdict"
+                if !only_cards {
+                    "${base}${suffix}, then ask for a new verdict"
+                } else if bones_first.state.unfinished(s2, c.clone()) is .Some(_) {
+                    bones_first.state.UNFINISHED_NEXT.clone()
+                } else if bones_first.brief.via_command("worker") || back.is_empty() {
+                    "bones spawn".clone()
+                } else {
+                    "bones task start ${std.text.join(back, " ")}"
+                }
             },
         }
         fail state_error(problems, next, false)

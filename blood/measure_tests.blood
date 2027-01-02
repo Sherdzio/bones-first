@@ -503,3 +503,154 @@ test "cards know their result, workers see the users words and a list without fr
         assert !has_part(p, "T1: result")
     }
 }
+
+priv fn work(root: str, tid: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_text(root, ".bones/work/${tid}/${rel}", text)?
+}
+
+priv fn hand_in(root: str, tid: str, rel: str, text: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    match try bones_first.tasks.start_task(root.clone(), tid.clone()) {
+        .Ok(_) => {},
+        .Err(e) => return e.problems.clone(),
+    }
+    if !rel.is_empty() {
+        work(root, tid, rel, text)?
+    }
+    match try bones_first.tasks.finish_task(root.clone(), tid.clone(), "") {
+        .Ok(lines) => lines,
+        .Err(e) => e.problems.clone(),
+    }
+}
+
+priv fn judged(root: str, outcome: [(str, bool)]) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let (s, c) = bones_first.state.load(root)?
+    let vs: Vec<std.json.Value> = []
+    for x in outcome {
+        let o = std.json.object()
+        o.push("criterion", .Str(x.0.clone()))
+        o.push("pass", .Bool(x.1))
+        o.push("observed", .Str(if x.1 { "ran it and saw the right list of notes".clone() } else { "ran it and it printed nothing at all".clone() }))
+        o.push("evidence", list_value([.Str("src/main.sh".clone())]))
+        vs.push(o.finish())
+    }
+    let r = std.json.object()
+    r.push("layer", .Str("L3".clone()))
+    r.push("by", .Str("Vera".clone()))
+    r.push("contract", .Str(s.locked ?? ""))
+    r.push("tried_to_break", list_value([.Str("an empty notes file".clone()), .Str("a wrong argument".clone())]))
+    r.push("verdicts", list_value(vs))
+    r.finish()
+}
+
+priv fn task_is(s: bones_first.state.State, tid: str, want: str) -> bool {
+    match s.tasks.lookup_str(tid) {
+        .Some(tv) => std.text.cmp(tv.state, want) == .Equal,
+        .None => false,
+    }
+}
+
+priv fn locked_standard(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, bones_first.io.Error, bones_first.state.StateError } {
+    for f in ["src/list.sh", "src/main.sh", "src/count.sh", "src/export.sh", "src/help.sh"] {
+        put_text(root, f, "old\n")?
+    }
+    let _ = start(root, "code")?
+    fill(root, four(), "cd . && echo ok")?
+    save(root, with(contract(root)?, "frame", .Str("".clone())))?
+    assert bones_first.measure.cmd_plan(root.clone()).error is .None
+    let d = std.json.object()
+    d.push("contract", .Str(bones_first.io.digest(contract(root)?)))
+    d.push("by", .Str("Carl".clone()))
+    d.push("open", .Bool(false))
+    d.push("findings", list_value([]))
+    bones_first.io.record(root.clone(), "critic", d.finish())?
+    let locked = bones_first.commands_core.cmd_lock(root.clone())
+    std.text.join(problems_of(locked), " | ")
+}
+
+test "plan runs whole_check once, says how long and whether it passes, and sizes max_parallel from the processors" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-whole")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        for f in ["src/list.sh", "src/main.sh", "src/count.sh", "src/export.sh", "src/help.sh"] {
+            put_text(root, f, "old\n")?
+        }
+        std.sys.Env.Test.set("NUMBER_OF_PROCESSORS", "8")
+        let _ = start(root, "code")?
+        fill(root, four(), "echo made > built.txt && echo three tests fail && test -f ready.txt")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert has_part(res.lines.clone(), "whole_check: fails today, ")
+        assert std.text.show(fget(contract(root)?, "max_parallel")) == std.text.show(std.json.Value.from_u64(4))
+        let (s, _) = bones_first.state.load(root.clone())?
+        assert (s.whole_failed ?? "").contains("three tests fail")
+        assert s.synced.contains_str("built.txt")
+        put_text(root, "ready.txt", "x\n")?
+        fill(root, four(), "test -f ready.txt")?
+        save(root, with(contract(root)?, "size", .Str("auto".clone())))?
+        std.sys.Env.Test.set("NUMBER_OF_PROCESSORS", "1")
+        let again = bones_first.measure.cmd_plan(root.clone())
+        assert has_part(again.lines.clone(), "whole_check: passes today, ")
+        let (s2, _) = bones_first.state.load(root.clone())?
+        assert s2.whole_failed is .None
+        assert std.text.show(fget(contract(root)?, "max_parallel")) == std.text.show(std.json.Value.from_u64(4))
+    }
+}
+
+test "a second look is told to try, may hand in unchanged, and a failed request criterion goes back to it" {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-back")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        assert locked_standard(root.clone())? == ""
+        bones_first.tasks.start_task(root.clone(), "T1".clone())?
+        let first = bones_first.brief.brief_text(root.clone(), "task", .None, .Some("T1".clone()), .None)?
+        work(root.clone(), "T1".clone(), "src/list.sh".clone(), "new\n")?
+        assert bones_first.tasks.finish_task(root.clone(), "T1".clone(), "")?[0] == "T1 is done and merged: 1 file(s)."
+        for pair in [("T2", "src/count.sh"), ("T3", "src/export.sh"), ("T4", "src/help.sh")] {
+            let said = hand_in(root.clone(), pair.0.clone(), pair.1.clone(), "new\n")?
+            assert said[0] == "${pair.0} is done and merged: 1 file(s)."
+        }
+        bones_first.tasks.start_task(root.clone(), "S1".clone())?
+        let second = bones_first.brief.brief_text(root.clone(), "task", .None, .Some("S1".clone()), .None)?
+        assert first.contains("Do the whole task") && !first.contains("Assume its work misses something")
+        assert second.contains("Assume its work misses something") && !second.contains("Do the whole task")
+        assert bones_first.tasks.finish_task(root.clone(), "S1".clone(), "")?[0] == "S1 is done: the second look changed nothing."
+        for tid in ["S2", "S3", "S4"] {
+            let _ = hand_in(root.clone(), tid.clone(), "", "")?
+        }
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+
+        let res = bones_first.commands_core.submit_verdict(root.clone(), judged(root.clone(), [("L3.1", false), ("L3.2", false), ("L3.3", true), ("L3.4", true)])?)
+        assert next_of(res.clone()) == "bones task start S1 S2"
+        assert has_part(res.lines.clone(), "S1 is open again with what the verifier saw (failed attempt 1 of 3).")
+        let (s, c) = bones_first.state.load(root.clone())?
+        assert (bones_first.state.current(s.clone()) ?? "") == "L2"
+        assert s.repair is .None
+        assert task_is(s.clone(), "S3", "done")
+        assert task_is(s.clone(), "S1", "open")
+        bones_first.tasks.start_task(root.clone(), "S1".clone())?
+        let told = bones_first.brief.brief_text(root.clone(), "task", .None, .Some("S1".clone()), .None)?
+        assert told.contains("it printed nothing at all")
+        work(root.clone(), "S1".clone(), "src/list.sh".clone(), "newer\n")?
+        let _ = bones_first.tasks.finish_task(root.clone(), "S1".clone(), "")?
+        let _ = hand_in(root.clone(), "S2".clone(), "src/count.sh", "newer\n")?
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+        let ask = bones_first.brief.brief_text(root.clone(), "verifier", .Some("L3".clone()), .None, .None)?
+        assert ask.contains("\"id\": \"L3.1\"") && ask.contains("\"id\": \"L3.2\"")
+        assert !ask.contains("\"id\": \"L3.3\"") && !ask.contains("\"second_look_of\": \"T1\"")
+
+        let twice = bones_first.commands_core.submit_verdict(root.clone(), judged(root.clone(), [("L3.1", false), ("L3.2", true), ("L3.3", true), ("L3.4", true)])?)
+        assert has_part(twice.lines.clone(), "failed attempt 2 of 3")
+        let _ = hand_in(root.clone(), "S1".clone(), "src/list.sh", "newest\n")?
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+        let last = bones_first.commands_core.submit_verdict(root.clone(), judged(root.clone(), [("L3.1", false)])?)
+        assert has_part(last.lines.clone(), "S1 has failed 3 times and is given up")
+        assert next_of(last) == bones_first.state.UNFINISHED_NEXT
+        let end = bones_first.commands_core.cmd_finish(root.clone())
+        assert has_part(end.lines.clone(), "UNFINISHED")
+        let report = std.sys.Fs.read_text(bones_first.io.P(root, ["REPORT.md"]))?
+        assert report.contains("open, not proven: L3.1") && !report.contains("open, not proven: L3.3")
+        assert !report.contains("already passed before its work")
+        assert bones_first.commands_core.cmd_gate(root.clone(), bones_first.cli.GateOptions { rerun: false }).error is .Some(_)
+    }
+}

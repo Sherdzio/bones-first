@@ -492,6 +492,28 @@ priv fn forget(mut s: State, layer: str) {
     s.done = .None
 }
 
+priv fn open_from(mut s: State, layer: str) {
+    let from = false
+    let lids: Vec<str> = []
+    for lid in s.order {
+        if std.text.cmp(lid, layer) == .Equal {
+            from = true
+        }
+        if from {
+            lids.push(lid.clone())
+        }
+    }
+    for lid in lids {
+        let accepted: bool = match s.closed.lookup_str(lid.clone()) {
+            .Some(cd) => cd.quote is .Some(_),
+            .None => false,
+        }
+        if !accepted {
+            let _ = s.closed.shift_remove(lid)
+        }
+    }
+}
+
 priv fn fail_layer(mut s: State, layer: str) {
     let before: u64 = s.rounds.lookup_str(layer) ?? 0
     let now: u64 = before + 1
@@ -866,8 +888,13 @@ pub fn replay(log: [std.json.Value]) -> State {
                         s.failed_verdicts.push(v.clone())
                     }
                 }
-                fail_layer(mut s, layer.clone())
-                forget(mut s, layer.clone())
+                let back = fstr_or(d, "reopen", "")
+                if back.is_empty() {
+                    fail_layer(mut s, layer.clone())
+                    forget(mut s, layer.clone())
+                } else {
+                    open_from(mut s, back.clone())
+                }
                 let bad_keys: Vec<str> = []
                 for bk in bad.keys_view() {
                     bad_keys.push(bk.clone())
@@ -880,7 +907,8 @@ pub fn replay(log: [std.json.Value]) -> State {
                         s.verdicts.insert(crit, vd)
                     }
                 }
-                s.repair = .Some(layer)
+                s.repair = if back.is_empty() { .Some(layer) } else { .None }
+                s.done = .None
             }
         } else if std.text.cmp(t, "close") == .Equal {
             let lid = fstr_or(d, "layer", "")

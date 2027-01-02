@@ -2,7 +2,7 @@
 
 The user writes a vision, often in a hurry. Do this yourself, without being asked and without waiting for an answer. The request stays word for word in the log; the critic compares your plan with it, not with your version.
 
-Fill in `sharpened`:
+Fill in `sharpened`. After `init` without `--size` only `understood` is needed; the rest belongs to `--size standard`:
 
 | Field | Question |
 |---|---|

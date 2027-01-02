@@ -9,6 +9,8 @@ Do not cut when a part would have to guess what another one decides, or when han
 
 ## How
 
+`bones plan` writes the first draft: one card per result; a file that several results name goes into `shares`. Fill in each `check` (`whole_check` is allowed when there is nothing narrower), then join or split.
+
 1. Layers 1 and 2 stay with you: the outcome, the skeleton, and **what the parts hand to each other**. Write names, formats, units and empty cases into a file. Empty files the skeleton needs belong into `touch` of the skeleton as well, otherwise they count as early work of the later layer. Everything a task would otherwise have to guess belongs there.
 2. Cut the next layer where the fewest things cross the line: by result (export, search, chapter 3), not by job title (design, coding, testing).
 3. One card per task, in `tasks` of that layer:

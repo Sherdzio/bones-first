@@ -908,9 +908,9 @@ priv fn fail_worker_cmd() -> str needs { std.sys.Env } {
 
 priv fn slow_worker_cmd() -> str needs { std.sys.Env } {
     if std.sys.host_is_windows() {
-        r#"> parts\t1.py echo T1 = 1 & C:\Windows\System32\ping.exe -n 6 127.0.0.1 > nul"#
+        r#"> ..\..\timed.tmp echo T1 = 7 & move /y ..\..\timed.tmp parts\t1.py > nul & > ..\..\timed.wrote echo x & C:\Windows\System32\ping.exe -n 3600 127.0.0.1 > nul"#
     } else {
-        r#"echo "T1 = 1" > parts/t1.py; sleep 5"#
+        r#"echo "T1 = 7" > ../../timed.tmp; mv ../../timed.tmp parts/t1.py; : > ../../timed.wrote; while :; do sleep 1; done"#
     }
 }
 
@@ -940,10 +940,20 @@ priv fn barrier_worker_cmd() -> str needs { std.sys.Env } {
 
 priv fn delayed_marker_cmd() -> str needs { std.sys.Env } {
     if std.sys.host_is_windows() {
-        r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & echo alive > marker.txt"#
+        r#"(for /l %i in (1,1,60) do @if not exist go C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul) & echo alive > marker.txt"#
     } else {
-        r#"sleep 1; echo alive > marker.txt"#
+        r#"i=0; while [ ! -f go ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; echo alive > marker.txt"#
     }
+}
+
+priv fn release_and_await(dir: str, pid: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    put_text(dir, "go", "go\n")?
+    let tries: u64 = 0
+    while tries < 12000 && bones_first.io.started(pid) is .Some(_) {
+        std.sys.Clock.sleep(std.time.millis(5))
+        tries += 1
+    }
+    assert bones_first.io.started(pid) is .None
 }
 
 test "spawn runs tasks and handles exit codes timeouts and retries" {
@@ -972,8 +982,16 @@ test "spawn runs tasks and handles exit codes timeouts and retries" {
         let r_to = join_path(tmp.clone(), "one_timeout")
         setup_project(r_to.clone(), one.clone(), true, true)?
         write_roles_at(roles_path.clone(), .Some(slow_worker_cmd()))?
+        bones_first.tasks.start_task(r_to.clone(), "T1".clone())?
+        put_text(r_to.clone(), ".bones/work/T1/parts/t1.py", "T1 = 1\n")?
         let to = bones_first.commands_tasks.cmd_spawn(r_to.clone(), bones_first.cli.SpawnOptions { timeout: 1 })?
         assert same_list(to.lines, ["  T1: Wendy works (turn 1)".clone(), "  T1: Wendy ended with a timeout (bones out 1)".clone(), "  T1 is done and merged: 1 file(s). Warning for the lead: the check of T1 passed before this work too, so it proves little.".clone(), "NEXT: bones check".clone()])
+        let merged = read_file(join_path(r_to.clone(), "parts/t1.py"))?
+        if std.sys.Fs.exists(join_path(r_to.clone(), ".bones/timed.wrote"))? {
+            assert std.text.contains(merged, "T1 = 7")
+        } else {
+            assert std.text.contains(merged.clone(), "T1 = 1") || std.text.contains(merged, "T1 = 7")
+        }
         let r_rt = join_path(tmp.clone(), "one_retry")
         setup_project(r_rt.clone(), one.clone(), true, true)?
         write_roles_at(roles_path.clone(), .Some(retry_worker_cmd()))?
@@ -1046,7 +1064,7 @@ test "spawn on_term kills registered children and returns 143" {
         bones_first.io.write_json(spawn_json.clone(), top.finish())?
         let code = bones_first.commands_tasks.on_term(root.clone())
         assert code == 143
-        std.sys.Clock.sleep(std.time.millis(1600))
+        release_and_await(root.clone(), pid)?
         let marker = std.path.join_in(std.path.host_flavor(), root.clone(), "marker.txt")
         assert !std.sys.Fs.exists(marker.clone())?
         assert std.sys.Fs.exists(bones_first.io.P(root.clone(), ["spawn.stop".clone()]))?
@@ -1088,7 +1106,7 @@ test "spawn kills orphaned children listed in spawn.json" {
         assert contains_part(out.lines, "T1 is done and merged")
         let after = std.sys.Fs.read_text(spawn_json)?
         assert std.text.contains(after, "children")
-        std.sys.Clock.sleep(std.time.millis(1600))
+        release_and_await(tmp.clone(), pid)?
         let marker = std.path.join_in(std.path.host_flavor(), tmp.clone(), "marker.txt")
         assert !std.sys.Fs.exists(marker)?
     }
@@ -1129,7 +1147,7 @@ test "spawn leaves alone a process that only has the number of an old worker" {
         assert contains_part(out.lines, "T1 is done and merged")
         let after = std.sys.Fs.read_text(spawn_json)?
         assert std.text.contains(after, "children")
-        std.sys.Clock.sleep(std.time.millis(1600))
+        release_and_await(tmp.clone(), pid)?
         let marker = std.path.join_in(std.path.host_flavor(), tmp.clone(), "marker.txt")
         assert std.sys.Fs.exists(marker)?
     }
@@ -1309,12 +1327,28 @@ priv fn later(root: str, unix: str, windows: str) -> bones_first.io.Job needs { 
     bones_first.io.start_job(spec)?
 }
 
-priv fn slow_both_cmd() -> str needs { std.sys.Env } {
+priv fn relock_cmd() -> str needs { std.sys.Env } {
     if std.sys.host_is_windows() {
-        r#"C:\Windows\System32\ping.exe -n 4 127.0.0.1 > nul & if "%BONES_ROLE:~5,2%"=="T1" (> parts\t1.py echo T1 = 1) else (> parts\t2.py echo T2 = 2)"#
+        r#"if "%BONES_ROLE:~5,2%"=="T1" ((> ..\..\next\T1.started echo x) & (for /l %i in (1,1,60) do @if not exist ..\T2.old1 C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul) & > parts\t1.py echo T1 = 1) else (if exist ..\T2.old1 (> parts\t2.py echo T2 = 2) else ((> ..\..\next\T2.started echo x) & C:\Windows\System32\ping.exe -n 3600 127.0.0.1 > nul))"#
     } else {
-        r#"sleep 3; case "$BONES_ROLE" in "task T1|"*) echo "T1 = 1" > parts/t1.py;; *) echo "T2 = 2" > parts/t2.py;; esac"#
+        r#"case "$BONES_ROLE" in "task T1|"*) : > ../../next/T1.started; until [ -d ../T2.old1 ]; do sleep 0.05; done; echo "T1 = 1" > parts/t1.py;; *) if [ -d ../T2.old1 ]; then echo "T2 = 2" > parts/t2.py; else : > ../../next/T2.started; while :; do sleep 1; done; fi;; esac"#
     }
+}
+
+priv fn closed_layer_cmd() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        r#"if "%BONES_ROLE:~5,2%"=="T1" ((> ..\..\next\T1.started echo x) & (for /l %i in (1,1,60) do @if exist ..\..\next\log.jsonl C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul) & > parts\t1.py echo T1 = 1) else ((> ..\..\next\T2.started echo x) & (for /l %i in (1,1,60) do @if exist ..\..\next\log.jsonl C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul) & C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & > parts\t2.py echo T2 = 2)"#
+    } else {
+        r#"case "$BONES_ROLE" in "task T1|"*) echo $$ > ../../next/T1.tmp; mv ../../next/T1.tmp ../../next/T1.started; while [ -f ../../next/log.jsonl ]; do sleep 0.05; done; echo "T1 = 1" > parts/t1.py;; *) : > ../../next/T2.started; while [ -f ../../next/log.jsonl ]; do sleep 0.05; done; first=$(cat ../../next/T1.started); while grep -q "\"$first\":" ../../spawn.json; do sleep 0.05; done; echo "T2 = 2" > parts/t2.py;; esac"#
+    }
+}
+
+priv fn once_both_started(root: str, unix: str, windows: str) -> bones_first.io.Job needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.io.Error } {
+    let wait_unix = "until [ -f .bones/next/T1.started ] && [ -f .bones/next/T2.started ]; do sleep 0.05; done; ".clone()
+    wait_unix.push(unix)
+    let wait_windows = r#"(for /l %i in (1,1,60) do @if not exist .bones\next\T2.started C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul) & "#.clone()
+    wait_windows.push(windows)
+    later(root, wait_unix, wait_windows)?
 }
 
 priv const PLAN_FILES: [str; 4] = ["log.jsonl", "contract.json", "contract.locked.json", "contract.previous.json"]
@@ -1332,8 +1366,8 @@ priv fn lock_to_come(root: str, plan: str) needs { std.sys.Fs, std.sys.Env, std.
     put_text(root.clone(), ".bones/contract.locked.json", before_locked)?
 }
 
-priv fn swap_later(root: str) -> bones_first.io.Job needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.io.Error } {
-    later(root, "sleep 1; cp .bones/next/contract.previous.json .bones/next/contract.locked.json .bones/next/contract.json .bones/; cp .bones/next/log.jsonl .bones/log.jsonl", r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & copy /y .bones\next\*.* .bones\"#)?
+priv fn swap_when_started(root: str) -> bones_first.io.Job needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.io.Error } {
+    once_both_started(root, "cd .bones/next && mv contract.previous.json contract.locked.json contract.json log.jsonl ..", r#"move /y .bones\next\contract.previous.json .bones\ & move /y .bones\next\contract.locked.json .bones\ & move /y .bones\next\contract.json .bones\ & move /y .bones\next\log.jsonl .bones\"#)?
 }
 
 test "a new lock keeps running tasks whose cards did not change or only got more files" {
@@ -1388,11 +1422,11 @@ test "a running spawn survives a new lock and starts again only the changed card
         let t = std.test.TempDir.with_prefix("cmd-spawn-relock")?
         defer std.test.TempDir.close_quiet(move t)
         let r = join_path(t.path(), "p")
-        locked_project(r.clone(), join_path(t.path(), "roles.json"), slow_both_cmd())?
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), relock_cmd())?
         bones_first.tasks.start_task(r.clone(), "T1".clone())?
         bones_first.tasks.start_task(r.clone(), "T2".clone())?
         lock_to_come(r.clone(), grown_plan())?
-        let helper = swap_later(r.clone())?
+        let helper = swap_when_started(r.clone())?
         let ran = try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })
         bones_first.io.abort_job(move helper)
         let out = ran?
@@ -1410,14 +1444,14 @@ test "a spawn whose layer is closed no longer keeps the copy and counts no turns
         let t = std.test.TempDir.with_prefix("cmd-spawn-reopened")?
         defer std.test.TempDir.close_quiet(move t)
         let r = join_path(t.path(), "p")
-        locked_project(r.clone(), join_path(t.path(), "roles.json"), slow_both_cmd())?
+        locked_project(r.clone(), join_path(t.path(), "roles.json"), closed_layer_cmd())?
         bones_first.tasks.start_task(r.clone(), "T1".clone())?
         bones_first.tasks.start_task(r.clone(), "T2".clone())?
         let before = read_file(join_path(r.clone(), ".bones/log.jsonl"))?
         rec_json(r.clone(), "reopen", r#"{"layer":"L1","why":"its check broke again","counts":false}"#)?
         put_text(r.clone(), ".bones/next/log.jsonl", read_file(join_path(r.clone(), ".bones/log.jsonl"))?)?
         put_text(r.clone(), ".bones/log.jsonl", before)?
-        let helper = later(r.clone(), "sleep 1; cp .bones/next/log.jsonl .bones/log.jsonl", r#"C:\Windows\System32\ping.exe -n 2 127.0.0.1 > nul & copy /y .bones\next\log.jsonl .bones\log.jsonl"#)?
+        let helper = once_both_started(r.clone(), "mv .bones/next/log.jsonl .bones/log.jsonl", r#"move /y .bones\next\log.jsonl .bones\log.jsonl"#)?
         std.sys.Stdio.Capture.clear_stdout()
         match try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
             .Ok(_) => assert false,
@@ -1425,7 +1459,9 @@ test "a spawn whose layer is closed no longer keeps the copy and counts no turns
         }
         bones_first.io.abort_job(move helper)
         let printed = std.sys.Stdio.Capture.stdout_text() ?? "".clone()
-        assert std.text.contains(printed.clone(), "L2 no longer is the open layer")
+        assert std.text.contains(printed.clone(), "T1: L2 no longer is the open layer")
+        assert std.text.contains(printed.clone(), "T2: L2 no longer is the open layer")
+        assert !std.text.contains(printed.clone(), "changed its card")
         assert !std.text.contains(printed, "turn 2")
         assert std.sys.Fs.exists(join_path(r.clone(), ".bones/work/T1/parts/t1.py"))?
     }

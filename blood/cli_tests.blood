@@ -87,7 +87,7 @@ test "top-level help version and command names" {
     assert top.contains("bones-first: the big picture first, details later, proof always.")
     assert top.contains("hook-stop           for agent stop hooks")
     let names = command_names()
-    assert names.len() == 32
+    assert names.len() == 33
     for n in names {
         assert top.contains("    ${n}")
         match command_from_name(n) {
@@ -127,7 +127,7 @@ test "top-level help version and command names" {
     assert ok(["--bogus", "--version"]).is_version()
     assert ok(["--root", "r", "--version"]).is_version()
     assert ok(["-h", "status"]).help_target() is .None
-    expect_error(["--", "--help"], "bones", "argument cmd: invalid choice: '--' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["--", "--help"], "bones", "argument cmd: invalid choice: '--' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
 
     let subh = ok(["status", "-h"])
     assert subh.is_help()
@@ -169,7 +169,7 @@ test "all commands minimal parse and defaults" {
     assert i.request() is .None
     assert i.request_file() is .None
     assert (i.kind() ?? "") == "general"
-    assert (i.size() ?? "") == "standard"
+    assert (i.size() ?? "") == "auto"
     assert (i.worker() ?? "") == "worker"
 
     let b = ok(["brief", "critic"])
@@ -556,10 +556,10 @@ test "weird tokens and argparse edge cases" {
     assert ok(["--root", "r", "status"]).root == .Some("r")
     let e = bad(["--", "status"])
     assert e.program == "bones"
-    assert e.message == "argument cmd: invalid choice: '--' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')"
+    assert e.message == "argument cmd: invalid choice: '--' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')"
     expect_error(["--root", "r", "--", "status"], "bones", e.message)
     expect_error(["-x"], "bones", "the following arguments are required: cmd")
-    expect_error(["-"], "bones", "argument cmd: invalid choice: '-' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["-"], "bones", "argument cmd: invalid choice: '-' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
     expect_error(["--Version"], "bones", "the following arguments are required: cmd")
     expect_error(["-x", "status"], "bones", "unrecognized arguments: -x")
     expect_error(["status", "--wat"], "bones", "unrecognized arguments: --wat")
@@ -567,7 +567,7 @@ test "weird tokens and argparse edge cases" {
     expect_error(["status", "--root", "r"], "bones", "unrecognized arguments: --root r")
     expect_error(["--wat", "status", "--bogus"], "bones", "unrecognized arguments: --wat --bogus")
     expect_error(["status", "--wat", "x"], "bones", "unrecognized arguments: --wat x")
-    expect_error(["--node", "x"], "bones", "argument cmd: invalid choice: 'x' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["--node", "x"], "bones", "argument cmd: invalid choice: 'x' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
     expect_error(["status", "--version"], "bones", "unrecognized arguments: --version")
     expect_error(["init", "--kind", "code", "--version"], "bones", "unrecognized arguments: --version")
     expect_error(["init", "--wat", "--kind", "code"], "bones", "unrecognized arguments: --wat")
@@ -606,8 +606,8 @@ test "weird tokens and argparse edge cases" {
     assert (ok(["roles", "--quote", "-x y"]).quote() ?? "") == "-x y"
     expect_error(["init", "--kind", "x", "-h"], "bones init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
     expect_error(["wait", "--seconds", "x", "-h"], "bones wait", "argument --seconds: invalid int value: 'x'")
-    expect_error(["bogus", "-h"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
-    expect_error(["bogus", "--version"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["bogus", "-h"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["bogus", "--version"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
     expect_error(["out", "3", "--grep", "--help"], "bones out", "argument --grep: expected one argument")
     assert ok(["out", "--help", "3"]).help_target() is .Some(.Out)
     assert ok(["out", "-h", "3"]).help_target() is .Some(.Out)
@@ -621,15 +621,15 @@ test "errors missing commands values and invalid choices" {
     expect_error(["--root="], "bones", "the following arguments are required: cmd")
     expect_error(["--wat", "init"], "bones", "unrecognized arguments: --wat")
 
-    expect_error(["bogus"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
-    expect_error(["INIT"], "bones", "argument cmd: invalid choice: 'INIT' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
-    expect_error(["claim"], "bones", "argument cmd: invalid choice: 'claim' (choose from 'init', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["bogus"], "bones", "argument cmd: invalid choice: 'bogus' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["INIT"], "bones", "argument cmd: invalid choice: 'INIT' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
+    expect_error(["claim"], "bones", "argument cmd: invalid choice: 'claim' (choose from 'init', 'plan', 'status', 'brief', 'roles', 'ask', 'tasks', 'task', 'spawn', 'tell', 'inbox', 'wait', 'reply', 'critic', 'lock', 'amend', 'check', 'verdict', 'diagnose', 'run', 'out', 'reopen', 'decide', 'note', 'alone', 'pause', 'claims', 'cover', 'finish', 'report', 'gate', 'hook-stop', 'archive')")
 
     expect_error(["init", "--kind", "x"], "bones init", "argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')")
     expect_error(["init", "--kind", "CODE"], "bones init", "argument --kind: invalid choice: 'CODE' (choose from 'general', 'code', 'research')")
     expect_error(["init", "--kind="], "bones init", "argument --kind: invalid choice: '' (choose from 'general', 'code', 'research')")
-    expect_error(["init", "--size", "x"], "bones init", "argument --size: invalid choice: 'x' (choose from 'small', 'standard')")
-    expect_error(["init", "--size", "large"], "bones init", "argument --size: invalid choice: 'large' (choose from 'small', 'standard')")
+    expect_error(["init", "--size", "x"], "bones init", "argument --size: invalid choice: 'x' (choose from 'auto', 'small', 'standard')")
+    expect_error(["init", "--size", "large"], "bones init", "argument --size: invalid choice: 'large' (choose from 'auto', 'small', 'standard')")
     expect_error(["init", "--kind"], "bones init", "argument --kind: expected one argument")
     expect_error(["init", "extra"], "bones", "unrecognized arguments: extra")
     expect_error(["ask", "task"], "bones ask", "argument role: invalid choice: 'task' (choose from 'critic', 'worker', 'verifier', 'diagnose')")
@@ -722,14 +722,14 @@ test "exact argparse diagnostic golden" {
     assert e0.exit_code == 2
     assert e0.program == "bones"
     assert e0.message == "the following arguments are required: cmd"
-    assert e0.usage == "usage: bones [-h] [--root ROOT] [--version]\n                {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n"
+    assert e0.usage == "usage: bones [-h] [--root ROOT] [--version]\n                {init,plan,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n"
     let want0 = e0.usage.clone()
     want0.push("bones: error: the following arguments are required: cmd\n")
     assert e0.diagnostic == want0
 
     let e1 = bad(["init", "--kind", "x"])
     assert e1.program == "bones init"
-    assert e1.usage == "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {small,standard}] [--worker WORKER]\n"
+    assert e1.usage == "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {auto,small,standard}] [--worker WORKER]\n"
     let want1 = e1.usage.clone()
     want1.push("bones init: error: argument --kind: invalid choice: 'x' (choose from 'general', 'code', 'research')\n")
     assert e1.diagnostic == want1

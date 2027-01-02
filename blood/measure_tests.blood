@@ -1,0 +1,431 @@
+namespace bones_first.measure_tests
+
+priv const REQUEST: str = "Please add list, count and export to the notes tool and keep what already works"
+
+priv fn join_path(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn parse_j(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ??
+        {
+            std.json.Value.Null
+        }
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join_path(root.clone(), rel.clone())
+    match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
+        .Ok(parent) => if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        },
+        .Err(_) => {},
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn fget(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+priv fn s_of(v: std.json.Value, key: str) -> str {
+    bones_first.contract.as_str(fget(v, key)) ?? ""
+}
+
+priv fn l_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    bones_first.contract.list_items(fget(v, key)) ?? []
+}
+
+priv fn strs(v: std.json.Value, key: str) -> str {
+    let out: Vec<str> = []
+    for x in l_of(v, key) {
+        out.push(bones_first.contract.as_str(x) ?? "?")
+    }
+    std.text.join(out, ",")
+}
+
+priv fn has_part(lines: [str], part: str) -> bool {
+    for l in lines {
+        if std.text.contains(l.clone(), part.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn problems_of(res: bones_first.commands_core.CommandResult) -> Vec<str> {
+    match res.error {
+        .Some(e) => e.problems.clone(),
+        .None => [],
+    }
+}
+
+priv fn next_of(res: bones_first.commands_core.CommandResult) -> str {
+    match res.error {
+        .Some(e) => e.next.clone(),
+        .None => "".clone(),
+    }
+}
+
+priv fn start(root: str, kind: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock } fails { std.sys.IoError } {
+    let roles = join_path(root, "roles.json")
+    put_text(root, "roles.json", "{\"critic\":{\"name\":\"Carl\"},\"worker\":{\"name\":\"Wendy\"},\"verifier\":{\"name\":\"Vera\"}}")?
+    std.sys.Env.Test.set("BONES_ROLES", roles)
+    bones_first.commands_core.cmd_init(.Some(root.clone()), bones_first.cli.InitOptions {
+        goal: .Some("The notes tool can list, count and export".clone()),
+        request: .Some(REQUEST.clone()),
+        request_file: .None,
+        kind: kind.clone(),
+        size: "auto".clone(),
+        worker: "Wendy".clone(),
+    })
+}
+
+priv fn entry(id: str, what: str, files: [str]) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", .Str(id.clone()))
+    o.push("what", .Str(what.clone()))
+    let b: buf<std.json.Value> = std.buf.new()
+    for f in files {
+        b.push(.Str(f.clone()))
+    }
+    o.push("files", .List { items: b })
+    o.finish()
+}
+
+priv fn cpath(root: str) -> str {
+    bones_first.io.P(root, ["contract.json"])
+}
+
+priv fn contract(root: str) -> std.json.Value needs { std.sys.Fs } fails { bones_first.io.Error } {
+    bones_first.io.read_json(cpath(root), "contract")?
+}
+
+priv fn list_value(items: [std.json.Value]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn with(v: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    let found = false
+    for k in bones_first.contract.object_keys(v) ?? [] {
+        if std.text.cmp(k, key) == .Equal {
+            o.push(k.clone(), val.clone())
+            found = true
+        } else {
+            o.push(k.clone(), fget(v, k))
+        }
+    }
+    if !found {
+        o.push(key.clone(), val)
+    }
+    o.finish()
+}
+
+priv fn save(root: str, c: std.json.Value) needs { std.sys.Fs } fails { bones_first.io.Error } {
+    bones_first.io.write_json(cpath(root), c)?
+}
+
+priv fn fill(root: str, results: [std.json.Value], whole: str) needs { std.sys.Fs } fails { bones_first.io.Error } {
+    let c = contract(root)?
+    let s = std.json.object()
+    s.push("understood", .Str("He wants to handle notes from the shell without opening the file".clone()))
+    c = with(c, "sharpened", s.finish())
+    c = with(c, "results", list_value(results))
+    c = with(c, "whole_check", .Str(whole.clone()))
+    save(root, c)?
+}
+
+priv fn filled(c: std.json.Value) -> std.json.Value {
+    let layers: Vec<std.json.Value> = []
+    for x in l_of(c, "layers") {
+        let y = x.clone()
+        let cards: Vec<std.json.Value> = []
+        for t in l_of(x, "tasks") {
+            cards.push(with(t, "check", .Str("sh check.sh ${s_of(t, "id")}")))
+        }
+        if !cards.is_empty() {
+            y = with(y, "tasks", list_value(cards))
+        }
+        let crits: Vec<std.json.Value> = []
+        for k in l_of(x, "criteria") {
+            if s_of(k, "check").starts_with("TODO") {
+                let done = with(k, "check", .Str("sh check.sh format".clone()))
+                crits.push(with(done, "text", .Str("the format file names every field".clone())))
+            } else {
+                crits.push(k.clone())
+            }
+        }
+        layers.push(with(y, "criteria", list_value(crits)))
+    }
+    with(c, "layers", list_value(layers))
+}
+
+priv fn four() -> Vec<std.json.Value> {
+    let r: Vec<std.json.Value> = []
+    r.push(entry("R1", "add a list command for all notes", ["src/list.sh", "src/main.sh"]))
+    r.push(entry("R2", "count", ["src/count.sh", "./src/main.sh"]))
+    r.push(entry("R3", "export the notes as a csv file", ["src/export.sh"]))
+    r.push(entry("R4", "the help text looks good", ["src/help.sh"]))
+    r
+}
+
+test "init auto writes only the fields of the measurement and asks for the results" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-init")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let res = start(root, "code")?
+        assert res.error is .None
+        assert res.lines[res.lines.len() - 1] == "NEXT: list every separate result the user asked for and the files each will change, looking into the project only as far as that needs, then bones plan"
+        let c = contract(root)?
+        let keys = bones_first.contract.object_keys(c.clone()) ?? []
+        assert std.text.join(keys, " ") == "sharpened goal kind size rules out_of_scope questions skip_topics results whole_check"
+        assert std.text.join(bones_first.contract.object_keys(fget(c.clone(), "sharpened")) ?? [], " ") == "understood"
+        assert s_of(c.clone(), "size") == "auto"
+        assert s_of(l_of(c.clone(), "results")[0].clone(), "id") == "R1"
+        let p = bones_first.contract.contract_problems(c.clone(), REQUEST)
+        assert p.len() == 1 && p[0] == "size is auto: list every result with the files it will change, then bones plan"
+        let (s, _) = bones_first.state.load(root)?
+        assert bones_first.state.plan_next(s, c) == bones_first.measure.NEXT_AUTO
+        let status = bones_first.commands_tasks.cmd_status(root.clone())?
+        assert status.lines[status.lines.len() - 1] == "NEXT: ${bones_first.measure.NEXT_AUTO}"
+    }
+}
+
+test "plan refuses what is not ready and says where" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-refuse")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "general")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        let p = problems_of(res.clone())
+        assert has_part(p, "sharpened.understood: replace the TODO")
+        assert has_part(p, "R1: what: replace the TODO")
+        assert has_part(p, "R1: files: replace the TODO")
+        assert has_part(p, "whole_check: replace the TODO")
+        assert next_of(res) == "fix .bones/contract.json, then bones plan"
+
+        let bad: Vec<std.json.Value> = []
+        bad.push(parse_j(r#"{"id":"R1","what":5,"files":[]}"#))
+        bad.push(parse_j(r#"{"id":"R1","what":"a","files":["x"]}"#))
+        bad.push(parse_j(r#"{"what":"b","files":["x"]}"#))
+        bad.push(parse_j(r#""just a text""#))
+        bad.push(parse_j(r#"{"id":"R5","what":"c","files":"x.py"}"#))
+        fill(root, bad, "")?
+        let q = problems_of(bones_first.measure.cmd_plan(root.clone()))
+        assert has_part(q, "R1: what: one thing the user asked for, as a text")
+        assert has_part(q, "R1: files: the files that will change for it, at least one")
+        assert has_part(q, "result R1: the id is used twice")
+        assert has_part(q, "result 3: id: needs one")
+        assert has_part(q, "result 4: must be")
+        assert has_part(q, "R5: files: the files that will change for it, at least one")
+
+        let none: Vec<std.json.Value> = []
+        fill(root, none, "")?
+        assert has_part(problems_of(bones_first.measure.cmd_plan(root.clone())), "results: list at least one")
+
+        let many: Vec<std.json.Value> = []
+        for i in 0..201 {
+            many.push(entry("R${i}", "one more thing the user asked for", ["a.txt"]))
+        }
+        fill(root, many, "")?
+        assert has_part(problems_of(bones_first.measure.cmd_plan(root.clone())), "results: 201 entries, at most 200")
+
+        fill(root, four(), "")?
+        save(root, with(contract(root)?, "goal", .Str("TODO: one sentence".clone())))?
+        assert has_part(problems_of(bones_first.measure.cmd_plan(root.clone())), "goal: replace the TODO")
+        save(root, with(contract(root)?, "whole_check", .Null))?
+        assert has_part(problems_of(bones_first.measure.cmd_plan(root.clone())), "whole_check: the command")
+
+        save(root, with(contract(root)?, "size", .Str("standard".clone())))?
+        let w = bones_first.measure.cmd_plan(root.clone())
+        assert has_part(problems_of(w.clone()), "plan works only while size is auto")
+        assert next_of(w) == "bones status"
+    }
+}
+
+test "one result is small even with many files and may change them all" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-one")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        put_text(root, "a.txt", "one two three four five six seven eight\n")?
+        let _ = start(root, "code")?
+        let one: Vec<std.json.Value> = []
+        one.push(entry("R1", "rename the tool everywhere", ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]))
+        fill(root, one, "sh check.sh all")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.error is .None
+        assert res.lines[0] == "Measured: 1 result, 5 files, about 2025 tokens to read -> small"
+        assert res.lines[res.lines.len() - 1] == "NEXT: bones lock"
+        let c = contract(root)?
+        assert s_of(c.clone(), "size") == "small"
+        assert strs(c.clone(), "in_scope") == "a.txt,b.txt,c.txt,d.txt,e.txt"
+        let layers = l_of(c.clone(), "layers")
+        assert layers.len() == 1 && s_of(layers[0].clone(), "name") == "Result"
+        let k = l_of(layers[0].clone(), "criteria")
+        assert k.len() == 2
+        assert s_of(k[0].clone(), "id") == "L1.1" && s_of(k[0].clone(), "check") == "sh check.sh all"
+        assert s_of(k[1].clone(), "id") == "L1.2" && s_of(k[1].clone(), "text") == "rename the tool everywhere"
+        assert s_of(k[1].clone(), "result") == "R1" && s_of(k[1].clone(), "recheck") == "at_finish"
+        assert s_of(k[1].clone(), "judge") == bones_first.measure.JUDGE_REQUEST
+        assert strs(k[1].clone(), "watch") == "a.txt,b.txt,c.txt,d.txt,e.txt"
+        assert bones_first.contract.contract_problems(c, REQUEST).is_empty()
+
+        let lock = bones_first.commands_core.cmd_lock(root.clone())
+        assert lock.error is .None
+        assert has_part(problems_of(bones_first.measure.cmd_plan(root.clone())), "plan comes before the lock")
+        put_text(root, "check.sh", "exit 0\n")?
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            put_text(root, f, "changed\n")?
+        }
+        let dry = bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: true })
+        assert !has_part(problems_of(dry.clone()), "too big for size small")
+        assert !has_part(dry.lines.clone(), "too big for size small")
+    }
+}
+
+test "few files and few results are small, and without whole_check the request is the only proof" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-few")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "general")?
+        let three: Vec<std.json.Value> = []
+        three.push(entry("R1", "list", ["a.txt"]))
+        three.push(entry("R2", "count", ["a.txt", "b.txt"]))
+        three.push(entry("R3", "export", ["c.txt"]))
+        fill(root, three, "")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.lines[0] == "Measured: 3 results, 3 files, about 2000 tokens to read -> small"
+        let c = contract(root)?
+        let k = l_of(l_of(c.clone(), "layers")[0].clone(), "criteria")
+        assert k.len() == 3
+        assert s_of(k[0].clone(), "id") == "L1.1" && s_of(k[0].clone(), "text") == "list" && s_of(k[2].clone(), "id") == "L1.3"
+        assert bones_first.contract.contract_problems(c, REQUEST).is_empty()
+        assert bones_first.commands_core.cmd_lock(root.clone()).error is .None
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            put_text(root, f, "changed\n")?
+        }
+        let dry = bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: true })
+        assert has_part(problems_of(dry.clone()), "4 files changed: too big for size small") || has_part(dry.lines.clone(), "4 files changed: too big for size small")
+        assert !bones_first.measure.is_small(4, 3)
+        assert !bones_first.measure.is_small(3, 4)
+        assert bones_first.measure.is_small(1, 40)
+        assert bones_first.measure.is_small(3, 3)
+    }
+}
+
+test "standard with a frame: one card per result, shared files in shares, the request in the last layer" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-frame")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "code")?
+        fill(root, four(), "sh check.sh all")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.error is .None
+        assert res.lines[0] == "Measured: 4 results, 5 files, about 2000 tokens to read -> split"
+        assert res.lines[2] == "NEXT: edit .bones/contract.json: replace every TODO, join or split cards, then bones status"
+        let c = contract(root)?
+        assert s_of(c.clone(), "size") == "standard"
+        assert strs(c.clone(), "in_scope") == "src/list.sh,src/main.sh,src/count.sh,src/export.sh,src/help.sh"
+        let layers = l_of(c.clone(), "layers")
+        assert layers.len() == 3
+        assert s_of(layers[0].clone(), "id") == "L1" && s_of(layers[0].clone(), "name") == "Frame"
+        assert s_of(layers[1].clone(), "id") == "L2" && s_of(layers[1].clone(), "name") == "Parts"
+        assert s_of(layers[2].clone(), "id") == "L3" && s_of(layers[2].clone(), "name") == "Whole"
+        let cards = l_of(layers[1].clone(), "tasks")
+        assert cards.len() == 4
+        assert strs(cards[0].clone(), "writes") == "src/list.sh" && strs(cards[0].clone(), "shares") == "src/main.sh"
+        assert strs(cards[1].clone(), "writes") == "src/count.sh" && strs(cards[1].clone(), "shares") == "src/main.sh"
+        assert strs(cards[2].clone(), "writes") == "src/export.sh" && bones_first.contract.field(cards[2].clone(), "shares") is .None
+        assert s_of(cards[1].clone(), "goal") == "The user asked: count"
+        assert s_of(cards[1].clone(), "gives") == "count works as the user's words say"
+        assert strs(cards[1].clone(), "assumes") == "nothing beyond the user's words"
+        assert strs(cards[1].clone(), "reads") == ""
+        assert s_of(cards[1].clone(), "check").starts_with("TODO")
+        assert s_of(l_of(layers[1].clone(), "criteria")[0].clone(), "check") == "sh check.sh all"
+        let last = l_of(layers[2].clone(), "criteria")
+        assert last.len() == 4 && s_of(last[3].clone(), "id") == "L3.4" && s_of(last[3].clone(), "result") == "R4"
+        assert s_of(last[3].clone(), "text") == "the help text looks good"
+
+        let before = bones_first.contract.contract_problems(c.clone(), REQUEST)
+        assert has_part(before.clone(), "T1:") && has_part(before, "L1.1")
+        let done = filled(c)
+        assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
+        assert bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[2].clone())
+        assert !bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[1].clone())
+        assert !bones_first.measure.only_proof(done.clone(), l_of(done.clone(), "layers")[0].clone())
+        assert !bones_first.measure.only_proof(with(done.clone(), "size", .Str("small".clone())), l_of(done.clone(), "layers")[2].clone())
+
+        let reworded = with(last[3].clone(), "text", .Str("the help page looks good".clone()))
+        let l3 = with(layers[2].clone(), "criteria", list_value([last[0].clone(), last[1].clone(), last[2].clone(), reworded]))
+        let vague = with(done.clone(), "layers", list_value([l_of(done.clone(), "layers")[0].clone(), l_of(done.clone(), "layers")[1].clone(), l3]))
+        assert has_part(bones_first.contract.contract_problems(vague, REQUEST), "L3.4: 'looks good' cannot be checked")
+
+        let short = with(layers[2].clone(), "criteria", list_value([last[0].clone(), last[1].clone(), last[3].clone()]))
+        let missing = with(done.clone(), "layers", list_value([l_of(done.clone(), "layers")[0].clone(), l_of(done.clone(), "layers")[1].clone(), short]))
+        assert has_part(bones_first.contract.contract_problems(missing, REQUEST), "R3: the request itself is not checked")
+
+        let stray = with(last[2].clone(), "result", .Str("R9".clone()))
+        let other = with(layers[2].clone(), "criteria", list_value([last[0].clone(), last[1].clone(), stray, last[3].clone()]))
+        let wrong = with(done.clone(), "layers", list_value([l_of(done.clone(), "layers")[0].clone(), l_of(done.clone(), "layers")[1].clone(), other]))
+        assert has_part(bones_first.contract.contract_problems(wrong, REQUEST), "L3.3: result names no entry of results")
+
+        let plain = with(done.clone(), "results", .Null)
+        assert has_part(bones_first.contract.contract_problems(plain, REQUEST), "results: list at least one")
+    }
+}
+
+test "standard without a frame leaves out L1 and allows cards in the first layer" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-noframe")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "general")?
+        fill(root, four(), "")?
+        save(root, with(contract(root)?, "frame", .Str("".clone())))?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.error is .None
+        let c = contract(root)?
+        let layers = l_of(c.clone(), "layers")
+        assert layers.len() == 2 && s_of(layers[0].clone(), "id") == "L2" && s_of(layers[1].clone(), "id") == "L3"
+        assert l_of(layers[0].clone(), "tasks").len() == 4
+        assert s_of(l_of(layers[0].clone(), "criteria")[0].clone(), "check").starts_with("TODO")
+        let done = filled(c)
+        assert bones_first.contract.contract_problems(done.clone(), REQUEST).is_empty()
+        let framed = with(done, "frame", .Str("a format".clone()))
+        let p = bones_first.contract.contract_problems(framed, REQUEST)
+        assert has_part(p.clone(), "the first layer is one piece of work")
+        assert has_part(p, "the first layer must have scale 1")
+    }
+}
+
+test "a list of thirty results gives thirty cards, thirty request criteria" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("measure-thirty")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        let _ = start(root, "general")?
+        let many: Vec<std.json.Value> = []
+        for i in 1..=30 {
+            many.push(entry("R${i}", "repair the fault number ${i} of the list", ["src/f${i}.sh", "src/table.sh"]))
+        }
+        fill(root, many, "sh check.sh all")?
+        let res = bones_first.measure.cmd_plan(root.clone())
+        assert res.lines[0] == "Measured: 30 results, 31 files, about 2000 tokens to read -> split"
+        let c = contract(root)?
+        let layers = l_of(c.clone(), "layers")
+        assert l_of(layers[1].clone(), "tasks").len() == 30
+        let last = l_of(layers[2].clone(), "criteria")
+        assert last.len() == 30 && s_of(last[29].clone(), "id") == "L3.30"
+        assert bones_first.contract.contract_problems(filled(c), REQUEST).is_empty()
+    }
+}

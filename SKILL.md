@@ -21,11 +21,7 @@ Below, `bones` stands for that full command. Run it in the project folder.
 
 ## When to use which size
 
-| Task | Do this |
-|---|---|
-| A question, a one-line edit, or work you can hold in your head at once and check yourself | do not use this skill |
-| One result, at most 3 files, and a mistake costs little | `bones init --size small ...` (one layer, no reviewer) |
-| Anything else, also one page that matters | `bones init --kind general\|code\|research --request "the user's own words, complete"` |
+Do not use this skill for a question, a one-line edit, or work you can hold in your head at once and check yourself. For everything else: `bones init --kind general|code|research --request "the user's own words, complete"`. The size is measured, not guessed (section 1).
 
 `code` adds a conflict check and a check that must fail. `research` adds sources for every fact (`status` says where; tasks hand in theirs). You need nothing else from the reference files unless `NEXT:` or this page points to them.
 
@@ -41,31 +37,11 @@ A role with its own command: `bones ask critic|worker|verifier|diagnose` sends t
 
 ## 1. Plan: `.bones/contract.json`
 
-The user gives a vision. Understanding it, planning and splitting are **your** job: never tell the user to phrase it better, to use a command or to ask for agents.
+The user gives a vision. Understanding it, planning and splitting are **your** job: never tell the user to phrase it better or to ask for agents.
 
-**Sharpen first.** Fill in `sharpened`: what the user really wants, what an expert would add, what would prove it. Deeper, not bigger; ideas beyond the request go into `proposals`. Tell the user in two or three sentences what you understood and go on. How: [references/request.md](references/request.md).
+**Measure first.** Fill in `understood`, `goal`, `whole_check` (the command that proves the whole project, or `""`) and `results`: one entry per separate thing the user asked for, in his words, with the files it will change. Look into the project only as far as that needs. No shared decision or format behind the results? Set `"frame": ""`. Then `bones plan`. One result, or at most 3 results in 3 files, is small: one layer, no critic. Anything else gets one task per result. Either way the user's words become a question for the verifier. Tell the user in two or three sentences what you understood and go on.
 
-**Then the layers.** `init` writes a template with five. Keep the order, replace every TODO and **drop what you do not need**: two or three layers are enough for a one-page result, and every layer costs a round of proof.
-
-| Scale | Layer | Question it answers |
-|---|---|---|
-| 1 | Frame | What is the outcome, for whom, and which decisions does everything rest on? |
-| 2 | Skeleton | Does the whole thing exist from start to end, in rough form? |
-| 3 | Parts | Is every main part complete, and do the parts fit? |
-| 4 | Details | Are exceptions, special cases and exact values right? |
-| 5 | Polish | Wording, appearance, speed, comfort |
-
-One result must be able to meet all criteria at once. Test your order with one question: *if this layer turns out wrong, what above it is thrown away?* Whatever ruins the most comes first. Examples from different fields: [references/order.md](references/order.md).
-
-Every criterion has exactly one kind of proof:
-- `check`: a command that ends with exit code 0. Prefer this. Most things can be counted, compared or searched.
-- `judge`: a question for the verifier, plus `watch`, the files it depends on.
-
-Words such as "good" or "works properly" are refused. Write what one would see or measure.
-Files you write only for the checks (scripts, samples) go into `prepared` and are frozen by the lock; all other work starts after it. A format or a decision that all parts rest on is best written now too, into `prepared`: then the critic sees it.
-Put open points into `questions`: `answered` means the user or the material says so, `assumed` means you decided. All fields: [references/contract.md](references/contract.md).
-
-**Then cut.** Look for parts that do not wait for each other and give each a card in `tasks` of its layer: goal, needs, reads, writes, gives, assumes, check. The script refuses collisions, waits without a reason and work too large for one agent. A list of independent requests starts as one card each. One big file that several tasks change in different places goes into `shares`, it is no reason to queue. Up to 32 run at once; `max_parallel` changes that. Tasks come in twos or more, and never in the first layer. Decisions the parts share belong in an earlier layer. If nothing can be cut, say why in `why_no_split`. Read [references/split.md](references/split.md) before you write cards.
+**Then edit the draft.** Replace every TODO; join or split cards. Every criterion has one kind of proof: `check`, a command that ends with exit code 0 (prefer this), or `judge`, a question for the verifier plus `watch`, the files it depends on. Words such as "good" or "works properly" are refused. Files only the checks need go into `prepared`, as does a format all parts rest on; the lock freezes them. Put into `questions` what you assumed: nobody answers after the start. Fields: [references/contract.md](references/contract.md). Order of layers: [references/order.md](references/order.md). Cards: [references/split.md](references/split.md).
 
 ## 2. Conflicts, critic, lock
 

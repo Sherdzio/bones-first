@@ -486,7 +486,9 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
                 lines.push(line.clone())
             }
         }
-        let nxt: str = if !p.is_empty() {
+        let nxt: str = if fstr_or(c.clone(), "size", "") == "auto" {
+            bones_first.measure.NEXT_AUTO.clone()
+        } else if !p.is_empty() {
             "fill in .bones/contract.json, then bones status".clone()
         } else {
             bones_first.state.plan_next(s.clone(), c.clone())
@@ -676,6 +678,10 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
         lines.push("  all commands passed at the last check; what is missing is the verdict".clone())
         let via_s = bones_first.state.via_for(s.clone(), "verifier".clone())
         lines.push("NEXT: ${via_s}")
+        return output(lines)
+    }
+    if bones_first.measure.only_proof(c.clone(), x.clone()) {
+        lines.push("NEXT: nothing to build in this layer: bones check")
         return output(lines)
     }
     let worker_via = bones_first.brief.via_command("worker".clone())

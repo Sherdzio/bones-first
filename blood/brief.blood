@@ -78,6 +78,8 @@ You did not do this work. You know only the goal, the criteria and the result. A
 
 If an earlier verdict on unchanged work was wrong, add `"overrules": "what it got wrong"` to your entry. It goes into the report.
 
+A criterion with `result` asks about the request itself: `the_users_own_words` decide, not how the contract words it. `pass: false` names the failing case.
+
 You judge only the criteria in `layer`. If one of them demands the opposite of something in `criteria_of_other_layers`, say so in `observed`: then the contract needs a repair, not the work.
 
 `evidence` lists files you looked at. Notes or screenshots belong in `.bones/evidence/`.
@@ -2496,6 +2498,12 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         data.push("contract", opt_json(s.locked.clone()))
         data.push("layer", xv.clone())
+        for k in f_list(xv.clone(), "criteria") {
+            if fopt(k, "result") is .Some(_) {
+                data.push("the_users_own_words", opt_json(s.request.clone()))
+                break
+            }
+        }
         let ids = ids_of(xv.clone())
         let rules = bones_first.state.rules_of(c.clone())
         if rules.contains_str("sources") {
@@ -3227,7 +3235,14 @@ priv fn lock_merge(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clo
     }
 }
 
-priv fn snapshot_before_review(root: str) -> (Vec<(str, str)>, u64) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn look_only_note(root: str) -> str {
+    let out = "\nChange no file of the project. Notes and trial files go to ".clone()
+    out.push(bones_first.io.P(root, ["evidence"]))
+    out.push(" or a temporary folder.\n")
+    out
+}
+
+pub fn snapshot_before_review(root: str) -> (Vec<(str, str)>, u64) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
     let lock = lock_merge(root)?
     defer unlock_merge(move lock)
     let before = bones_first.io.manifest(root, [])
@@ -3238,7 +3253,7 @@ priv fn snapshot_before_review(root: str) -> (Vec<(str, str)>, u64) needs { std.
     (before, log.len())
 }
 
-priv fn snapshot_after_review(root: str, start: u64) -> (Vec<(str, str)>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+pub fn snapshot_after_review(root: str, start: u64) -> (Vec<(str, str)>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
     let lock = lock_merge(root)?
     defer unlock_merge(move lock)
     let after = bones_first.io.manifest(root, [])
@@ -3267,6 +3282,12 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
     let cfg = role_config(role.clone())?
     let name = cfg.name.clone()
     let command = cfg.command.clone()
+    if std.text.cmp(role, "verifier") == .Equal {
+        let groups = bones_first.groups.verifier_groups(root, opts.layer.clone(), opts.only.clone())?
+        if !groups.is_empty() {
+            return bones_first.groups.ask_verifiers(root, opts, cfg, groups)?
+        }
+    }
     let prompt = brief_text(root.clone(), role.clone(), opts.layer.clone(), .None, opts.only.clone())?
     match opts.say.clone() {
         .Some(say_text) => if !say_text.is_empty() {
@@ -3282,9 +3303,7 @@ pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std
         .None => {},
     }
     if std.text.cmp(role, "worker") != .Equal {
-        prompt.push("\nChange no file of the project. Notes and trial files go to ")
-        prompt.push(bones_first.io.P(root.clone(), ["evidence"]))
-        prompt.push(" or a temporary folder.\n")
+        prompt.push(look_only_note(root))
     }
     let before_man: Vec<(str, str)> = []
     let start: u64 = 0

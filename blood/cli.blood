@@ -5,6 +5,7 @@ pub const VERSION: str = "2.2.1"
 @derive(Copy, Eq)
 pub enum Command {
     Init
+    Plan
     Status
     Brief
     Roles
@@ -194,6 +195,7 @@ pub struct ArchiveOptions {
 @derive(Eq)
 pub enum Invocation {
     Init(InitOptions)
+    Plan
     Status
     Brief(BriefOptions)
     Roles(RolesOptions)
@@ -266,6 +268,7 @@ pub fn version_text() -> str {
 pub fn command_names() -> Vec<str> {
     let out: Vec<str> = []
     out.push("init")
+    out.push("plan")
     out.push("status")
     out.push("brief")
     out.push("roles")
@@ -303,6 +306,7 @@ pub fn command_names() -> Vec<str> {
 pub fn Command.name(c: Command) -> str {
     match c {
         .Init => "init",
+        .Plan => "plan",
         .Status => "status",
         .Brief => "brief",
         .Roles => "roles",
@@ -340,6 +344,9 @@ pub fn Command.name(c: Command) -> str {
 pub fn command_from_name(name: str) -> Option<Command> {
     if name == "init" {
         return .Some(.Init)
+    }
+    if name == "plan" {
+        return .Some(.Plan)
     }
     if name == "status" {
         return .Some(.Status)
@@ -496,6 +503,7 @@ pub fn parse(argv: [str]) -> Result<ParsedCommand, ParseError> {
 pub fn ParsedCommand.command_name(p: ParsedCommand) -> str {
     match p.invocation {
         .Init(_) => "init",
+        .Plan => "plan",
         .Status => "status",
         .Brief(_) => "brief",
         .Roles(_) => "roles",
@@ -535,6 +543,7 @@ pub fn ParsedCommand.command_name(p: ParsedCommand) -> str {
 pub fn ParsedCommand.command_kind(p: ParsedCommand) -> Option<Command> {
     match p.invocation {
         .Init(_) => .Some(.Init),
+        .Plan => .Some(.Plan),
         .Status => .Some(.Status),
         .Brief(_) => .Some(.Brief),
         .Roles(_) => .Some(.Roles),
@@ -1922,9 +1931,10 @@ priv fn actions_for(cmd: Command) -> Vec<Action> {
             a.push(opt_one("request", "--request"))
             a.push(opt_one("request_file", "--request-file"))
             a.push(opt_choice("kind", "--kind", ["general", "code", "research"], false))
-            a.push(opt_choice("size", "--size", ["small", "standard"], false))
+            a.push(opt_choice("size", "--size", ["auto", "small", "standard"], false))
             a.push(opt_one("worker", "--worker"))
         }
+        .Plan => {}
         .Status => {}
         .Brief => {
             a.push(pos_one("role", ["critic", "worker", "verifier", "diagnose", "task"]))
@@ -2127,7 +2137,7 @@ priv fn build_invocation(cmd: Command, actions: [Action], occs: [Taken]) -> Invo
     match cmd {
         .Init => {
             let kind: str = opt_str(occs, actions, "kind") ?? "general"
-            let size: str = opt_str(occs, actions, "size") ?? "standard"
+            let size: str = opt_str(occs, actions, "size") ?? "auto"
             let worker: str = opt_str(occs, actions, "worker") ?? "worker"
             Invocation.Init(InitOptions {
                 goal: opt_str(occs, actions, "goal"),
@@ -2138,6 +2148,7 @@ priv fn build_invocation(cmd: Command, actions: [Action], occs: [Taken]) -> Invo
                 worker: worker,
             })
         }
+        .Plan => Invocation.Plan,
         .Status => Invocation.Status,
         .Brief => {
             let id = opt_str(occs, actions, "id")
@@ -2316,12 +2327,13 @@ priv fn parse_subcommand(cmd: Command, tokens: [str]) -> Result<SubParsed, Parse
 }
 
 priv fn root_help() -> str {
-    "usage: bones [-h] [--root ROOT] [--version]\n                {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n\nbones-first: the big picture first, details later, proof always.\n\npositional arguments:\n  {init,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n    init                start a task\n    status              where are we and what is next\n    brief               print a ready prompt for a role, for any model\n    roles               show, set or test which model plays which role\n    ask                 send the brief to the model chosen for a role and hand\n                        in the answer\n    tasks               the tasks of this layer: what is ready, running, done\n    task                start, hand in or continue tasks\n    spawn               run every task with the worker's command, as many at a\n                        time as the plan allows\n    tell                a message to the other tasks or the lead\n    inbox               messages that wait for an answer\n    wait                lead: until a worker asks something or hands in\n    reply               answer a message\n    critic              submit a review of the contract\n    lock                freeze the contract and start\n    amend               change a locked contract, on the record\n    check               prove the current layer\n    verdict             submit the verifier's judgement\n    diagnose            submit the proven cause after three failures\n    run                 run a command, keep the output out of the conversation\n    out                 search a stored output\n    reopen              go back to a layer\n    decide              record the USER's decision\n    note                remember a problem outside the scope\n    alone               no fresh context and no user: go on, openly unreviewed\n    pause               wait for the user\n    claims              check that facts have sources, or hand in those of one\n                        task\n    cover               check that files were read in full\n    finish              prove everything once more and write the report\n    report              write .bones/REPORT.md\n    gate                exit 0 only if finished and unchanged\n    hook-stop           for agent stop hooks\n    archive             put the task away\n\noptions:\n  -h, --help            show this help message and exit\n  --root ROOT           project folder (default: search upwards from here)\n  --version             show program's version number and exit\n"
+    "usage: bones [-h] [--root ROOT] [--version]\n                {init,plan,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n                ...\n\nbones-first: the big picture first, details later, proof always.\n\npositional arguments:\n  {init,plan,status,brief,roles,ask,tasks,task,spawn,tell,inbox,wait,reply,critic,lock,amend,check,verdict,diagnose,run,out,reopen,decide,note,alone,pause,claims,cover,finish,report,gate,hook-stop,archive}\n    init                start a task\n    plan                measure the listed results and write the layers\n    status              where are we and what is next\n    brief               print a ready prompt for a role, for any model\n    roles               show, set or test which model plays which role\n    ask                 send the brief to the model chosen for a role and hand\n                        in the answer\n    tasks               the tasks of this layer: what is ready, running, done\n    task                start, hand in or continue tasks\n    spawn               run every task with the worker's command, as many at a\n                        time as the plan allows\n    tell                a message to the other tasks or the lead\n    inbox               messages that wait for an answer\n    wait                lead: until a worker asks something or hands in\n    reply               answer a message\n    critic              submit a review of the contract\n    lock                freeze the contract and start\n    amend               change a locked contract, on the record\n    check               prove the current layer\n    verdict             submit the verifier's judgement\n    diagnose            submit the proven cause after three failures\n    run                 run a command, keep the output out of the conversation\n    out                 search a stored output\n    reopen              go back to a layer\n    decide              record the USER's decision\n    note                remember a problem outside the scope\n    alone               no fresh context and no user: go on, openly unreviewed\n    pause               wait for the user\n    claims              check that facts have sources, or hand in those of one\n                        task\n    cover               check that files were read in full\n    finish              prove everything once more and write the report\n    report              write .bones/REPORT.md\n    gate                exit 0 only if finished and unchanged\n    hook-stop           for agent stop hooks\n    archive             put the task away\n\noptions:\n  -h, --help            show this help message and exit\n  --root ROOT           project folder (default: search upwards from here)\n  --version             show program's version number and exit\n"
 }
 
 priv fn command_help(c: Command) -> str {
     match c {
-        .Init => "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {small,standard}] [--worker WORKER]\n\noptions:\n  -h, --help            show this help message and exit\n  --goal GOAL           one sentence; can also be written into the contract\n                        later\n  --request REQUEST     the user's own words, complete and unchanged\n  --request-file REQUEST_FILE\n                        the same from a text file\n  --kind {general,code,research}\n  --size {small,standard}\n  --worker WORKER       name of whoever does the work\n",
+        .Init => "usage: bones init [-h] [--goal GOAL] [--request REQUEST]\n                     [--request-file REQUEST_FILE]\n                     [--kind {general,code,research}]\n                     [--size {auto,small,standard}] [--worker WORKER]\n\noptions:\n  -h, --help            show this help message and exit\n  --goal GOAL           one sentence; can also be written into the contract\n                        later\n  --request REQUEST     the user's own words, complete and unchanged\n  --request-file REQUEST_FILE\n                        the same from a text file\n  --kind {general,code,research}\n  --size {auto,small,standard}\n  --worker WORKER       name of whoever does the work\n",
+        .Plan => "usage: bones plan [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
         .Status => "usage: bones status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
         .Brief => "usage: bones brief [-h] [--layer LAYER] [--only ONLY]\n                      {critic,worker,verifier,diagnose,task} [id]\n\npositional arguments:\n  {critic,worker,verifier,diagnose,task}\n  id                    the task, for the role task\n\noptions:\n  -h, --help            show this help message and exit\n  --layer LAYER\n  --only ONLY           verifier: only these criteria, e.g. L3.1,L3.2\n",
         .Roles => "usage: bones roles [-h] [--set ROLE [NAME [COMMAND] ...]]\n                      [--context TOKENS] [--skip [TOPIC ...]] [--quote QUOTE]\n                      [--test] [--timeout TIMEOUT]\n\noptions:\n  -h, --help            show this help message and exit\n  --set ROLE [NAME [COMMAND] ...]\n  --context TOKENS      the most one agent may have to hold; the user decides\n  --skip [TOPIC ...]    topics every new task leaves out unless the user asks;\n                        none: clear the list\n  --quote QUOTE         context: the user's own words\n  --test                send one short message to every command\n  --timeout TIMEOUT\n",

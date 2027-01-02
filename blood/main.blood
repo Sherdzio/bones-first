@@ -515,6 +515,7 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
 priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     match inv {
         .Init(opts) => process_core(root.clone(), bones_first.commands_core.cmd_init(root_arg.clone(), opts)),
+        .Plan => process_core(root.clone(), bones_first.measure.cmd_plan(root.clone())),
         .Status => match try bones_first.commands_tasks.cmd_status(root.clone()) {
             .Ok(out) => process_task_output(root, out),
             .Err(e) => report_error(root, e),

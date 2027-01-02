@@ -778,8 +778,8 @@ test "rules task need says that messages wait for an answer" {
         let note = "1 message(s) wait for your answer, and their senders may be waiting: bones inbox T1"
         assert says(need(root.clone(), ["T1", "b.txt"]), note.clone())
         assert says(need(root.clone(), ["T1", "b.txt"]), note.clone())
-        let told = bones_first.brief.cmd_tell(root.clone(), bones_first.brief.TellOptions { sender: "T1", message_type: "assumption", text: "the parts are written as plain text", to: .None })?
-        assert has(told, note)
+        let synced = bones_first.commands_tasks.cmd_task(root.clone(), bones_first.cli.TaskOptions { do: "sync", ids: ["T1"], why: "", kept: "", note: "" })?
+        assert has(synced.lines, note)
     }
 }
 

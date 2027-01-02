@@ -1,0 +1,367 @@
+namespace bones_first.rules_tests
+
+priv const STD: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","a.txt","b.txt","c.txt","parts/**"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"prepared":[],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels"],"raw_material":["app.py"],"outside_check":"opening the page in a browser shows the report","proposals":[]},"why_no_split":"one file follows the other, nothing here runs side by side","layers":[{"id":"L1","scale":1,"name":"Frame","touch":["a.txt"],"criteria":[{"id":"C1","text":"the file a exists","check":"test -f a.txt"}]},{"id":"L2","scale":4,"name":"Details","touch":["b.txt"],"criteria":[{"id":"C2","text":"the file b exists","check":"test -f b.txt"}]}]}"#
+
+priv const CUT: str = r#"{"goal":"The report page renders every listed case correctly","kind":"general","size":"standard","rules":[],"in_scope":["app.py","a.txt","b.txt","parts/**"],"out_of_scope":[],"ignore":[".bones/**"],"questions":[],"prepared":[],"sharpened":{"understood":"an internal report page showing every listed case without surprises","professional":["valid markup","clear labels"],"raw_material":["app.py"],"outside_check":"opening the page in a browser shows the report","proposals":[]},"layers":[{"id":"L1","scale":1,"name":"Frame","touch":["a.txt"],"criteria":[{"id":"C1","text":"the file app.py exists","check":"test -f app.py"},{"id":"J1","text":"the page names its purpose","judge":"Does app.py name what it is for?","watch":["app.py"]}]},{"id":"L2","scale":4,"name":"Parts","touch":[],"criteria":[{"id":"C2","text":"every part exists","check":"test -f parts/t1.py && test -f parts/t2.py"}],"tasks":[{"id":"T1","goal":"the first part exists and returns its value","reads":[],"writes":["parts/t1.py"],"shares":[],"gives":"the first part","assumes":["plain text"],"check":"test -f parts/t1.py"},{"id":"T2","goal":"the second part exists and returns its value","reads":[],"writes":["parts/t2.py"],"shares":[],"gives":"the second part","assumes":["plain text"],"check":"test -f parts/t2.py"},{"id":"T3","goal":"the third part builds on the first part","needs":["T1"],"why_waits":"it reads what the first part writes","reads":["parts/t1.py"],"writes":["parts/t3.py"],"shares":[],"gives":"the third part","assumes":["plain text"],"check":"test -f parts/t3.py"}]}]}"#
+
+priv fn parse_j(s: str) -> std.json.Value {
+    std.json.Value.parse(s) ?? std.json.Value.Null
+}
+
+priv fn put_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), root, rel), text)?
+}
+
+priv fn put_contract(root: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(bones_first.io.P(root, ["contract.json"]), text)?
+}
+
+priv fn rec(root: str, kind: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { bones_first.io.Error } {
+    bones_first.io.record(root, kind, parse_j(text))?
+}
+
+priv fn start(root: str, contract: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl } fails { std.sys.IoError, bones_first.io.Error } {
+    std.sys.Env.Test.set("BONES_ROLES", std.path.join_in(std.path.host_flavor(), root.clone(), "no-roles.json"))
+    std.sys.Env.Test.set("BONES_SCRIPT", "bones".clone())
+    std.sys.Env.Test.unset("BONES")
+    std.sys.Fs.make_dir_all(bones_first.io.P(root.clone(), []))?
+    put_text(root.clone(), "app.py", "value = 1\n")?
+    put_contract(root.clone(), contract)?
+    let base = std.json.object()
+    for p in bones_first.io.manifest(root.clone(), []) {
+        base.push(p.0.clone(), .Str(p.1.clone()))
+    }
+    let files = base.finish()
+    bones_first.io.write_json(bones_first.io.P(root.clone(), ["baseline.json"]), files.clone())?
+    rec(root, "init", "{\"worker\":\"Claude\",\"baseline\":\"${bones_first.io.digest(files)}\",\"request\":\"build the report page with every listed case\"}")?
+}
+
+priv fn finding(severity: str, claim: str) -> str {
+    "{\"severity\":\"${severity}\",\"claim\":\"${claim}\",\"evidence\":\"seen in the contract\",\"status\":\"open\"}"
+}
+
+priv fn review(root: str, findings: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bones_first.io.Error } {
+    let c = parse_j(std.sys.Fs.read_text(bones_first.io.P(root.clone(), ["contract.json"]))?)
+    let dg = bones_first.io.digest(c)
+    let pairs = "[{\"tasks\":[\"T1\",\"T2\"],\"hidden_link\":\"both write plain text, which is written down\"},{\"tasks\":[\"T2\",\"T3\"],\"hidden_link\":\"they share no file and no format at all\"}]"
+    let text = "{\"contract\":\"${dg}\",\"by\":\"Rita\",\"examined\":[\"the order holds\",\"the checks can fail\",\"nothing is missing\"],\"order_risk\":\"a wrong first layer wastes everything above it\",\"against_request\":\"nothing is missing and nothing was added\",\"pairs\":${pairs},\"findings\":[${findings}]}"
+    put_text(root.clone(), "review.json", text)?
+    let path = std.path.join_in(std.path.host_flavor(), root.clone(), "review.json")
+    let res = bones_first.commands_core.cmd_critic(root, bones_first.cli.FileOptions { file: path.clone() })
+    match try std.sys.Fs.remove(path) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+    res
+}
+
+priv fn lock(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    bones_first.commands_core.cmd_lock(root)
+}
+
+priv fn amend(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    bones_first.commands_core.cmd_amend(root, bones_first.cli.AmendOptions { reason: "the plan has to be corrected at this point" })
+}
+
+priv fn gate(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    bones_first.commands_core.cmd_gate(root, bones_first.cli.GateOptions { rerun: false })
+}
+
+priv fn decide(root: str, choice: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    bones_first.commands_core.cmd_decide(root, bones_first.cli.DecideOptions { choice: choice.clone(), quote: "the user wrote this later" })
+}
+
+priv fn refused(res: bones_first.commands_core.CommandResult, part: str) -> bool {
+    match res.error {
+        .Some(e) => {
+            for p in e.problems {
+                if std.text.contains(p.clone(), part.clone()) {
+                    return true
+                }
+            }
+            false
+        },
+        .None => false,
+    }
+}
+
+priv fn has(lines: [str], part: str) -> bool {
+    for l in lines {
+        if std.text.contains(l.clone(), part.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn status(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+    bones_first.commands_tasks.cmd_status(root)?.lines
+}
+
+priv fn report_text(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(bones_first.io.P(root, ["REPORT.md"]))?
+}
+
+test "rules major findings are accepted and listed as not settled" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-major")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        let res = review(root.clone(), finding("major", "the second layer could be smaller"))?
+        assert res.error is .None
+        assert has(res.lines, "Review accepted.")
+        assert lock(root.clone()).error is .None
+        let _ = bones_first.brief.cmd_report(root.clone())?
+        let report = report_text(root.clone())?
+        assert std.text.contains(report.clone(), "## Not settled before the work")
+        assert std.text.contains(report, "major: the second layer could be smaller")
+    }
+}
+
+test "rules the second review is the last one" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-two")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        let first = review(root.clone(), finding("blocking", "the goal is missed by layer one"))?
+        assert refused(first, "review 1 of 2")
+        assert refused(lock(root.clone()), "no passed review")
+        put_contract(root.clone(), std.text.replace(STD, "one file follows the other", "the second file follows the first"))?
+        let second = review(root.clone(), finding("blocking", "the goal is still missed"))?
+        assert second.error is .None
+        assert has(second.lines, "NEXT: bones lock")
+        put_contract(root.clone(), std.text.replace(STD, "one file follows the other", "the later file follows the earlier"))?
+        assert has(status(root.clone())?, "NEXT: bones lock")
+        assert lock(root.clone()).error is .None
+        let s = bones_first.state.state(root.clone())?
+        assert s.carried.len() == 1
+    }
+}
+
+test "rules carried doubts reach the named task and everybody else" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-doubts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), CUT)?
+        let by_claim = finding("blocking", "T1 writes a format nobody reads")
+        let by_field = "{\"severity\":\"major\",\"task\":\"T2\",\"claim\":\"the second part is vague\",\"evidence\":\"seen in the card\",\"status\":\"open\"}"
+        let general = finding("minor", "the names could be clearer")
+        let other = finding("major", "T10 is not a card here")
+        let all = "${by_claim},${by_field},${general},${other}"
+        assert refused(review(root.clone(), all.clone())?, "review 1 of 2")
+        assert review(root.clone(), all)?.error is .None
+        assert lock(root.clone()).error is .None
+        let verifier = bones_first.brief.brief_text(root.clone(), "verifier", .Some("L1"), .None, .None)?
+        assert std.text.contains(verifier.clone(), "known_doubts_about_the_plan")
+        assert std.text.contains(verifier.clone(), "the names could be clearer")
+        assert std.text.contains(verifier.clone(), "T10 is not a card here")
+        assert !std.text.contains(verifier.clone(), "nobody reads")
+        assert !std.text.contains(verifier, "the second part is vague")
+        let worker = bones_first.brief.brief_text(root.clone(), "worker", .None, .None, .None)?
+        assert std.text.contains(worker.clone(), "the names could be clearer")
+        assert !std.text.contains(worker, "nobody reads")
+        rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
+        bones_first.tasks.start_task(root.clone(), "T1")?
+        bones_first.tasks.start_task(root.clone(), "T2")?
+        let one = bones_first.brief.task_brief(root.clone(), .Some("T1"))?
+        assert std.text.contains(one.clone(), "nobody reads")
+        assert std.text.contains(one.clone(), "the names could be clearer")
+        assert !std.text.contains(one, "the second part is vague")
+        let two = bones_first.brief.task_brief(root.clone(), .Some("T2"))?
+        assert std.text.contains(two.clone(), "the second part is vague")
+        assert !std.text.contains(two, "nobody reads")
+    }
+}
+
+test "rules a changed cut needs no critic" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-cut")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), CUT)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        let cut = std.text.replace(CUT, "the second part exists and returns its value", "the second part exists and returns a list")
+        put_contract(root.clone(), std.text.replace(cut, "\"prepared\":[]", "\"prepared\":[],\"max_parallel\":2"))?
+        let res = amend(root.clone())
+        assert res.error is .None
+        assert has(res.lines, "NEXT: bones lock")
+        assert lock(root.clone()).error is .None
+    }
+}
+
+test "rules the goal stays fixed also after a second amend" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-goal")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        put_contract(root.clone(), std.text.replace(STD, "every listed case correctly", "some cases"))?
+        assert refused(amend(root.clone()), "goal may not change")
+        put_contract(root.clone(), std.text.replace(STD, "the file b exists", "the file b may exist"))?
+        assert refused(amend(root.clone()), "text of criterion C2 may not change")
+        put_contract(root.clone(), std.text.replace(STD, "\"b.txt\",\"c.txt\",", "\"c.txt\","))?
+        assert refused(amend(root.clone()), "in_scope may not get smaller: b.txt")
+        put_contract(root.clone(), std.text.replace(STD, "\"id\":\"C2\"", "\"id\":\"C9\""))?
+        assert refused(amend(root.clone()), "criterion C2 may not be removed")
+        let first = std.text.replace(STD, "one file follows the other", "the second file follows the first")
+        put_contract(root.clone(), first.clone())?
+        assert amend(root.clone()).error is .None
+        put_contract(root.clone(), std.text.replace(first, "the file b exists", "the file b may exist"))?
+        assert review(root.clone(), "")?.error is .None
+        assert refused(lock(root.clone()), "text of criterion C2 may not change")
+        put_contract(root.clone(), first.clone())?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        put_contract(root.clone(), std.text.replace(first, "the file a exists", "the file a may exist"))?
+        assert refused(amend(root.clone()), "text of criterion C1 may not change")
+    }
+}
+
+test "rules a repaired check needs a critic and is shown" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-check")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert refused(review(root.clone(), finding("blocking", "the goal is missed"))?, "review 1 of 2")
+        assert review(root.clone(), finding("blocking", "the goal is missed"))?.error is .None
+        assert lock(root.clone()).error is .None
+        let repaired = std.text.replace(STD, "test -f a.txt", "test -e a.txt")
+        put_contract(root.clone(), repaired.clone())?
+        let res = amend(root.clone())
+        assert has(res.lines, "NEXT: bones brief critic")
+        assert refused(lock(root.clone()), "no passed review")
+        assert review(root.clone(), "")?.error is .None
+        put_contract(root.clone(), std.text.replace(STD, "test -f a.txt", "test -d a.txt"))?
+        assert refused(lock(root.clone()), "no passed review")
+        put_contract(root.clone(), repaired)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        let _ = bones_first.brief.cmd_report(root.clone())?
+        assert std.text.contains(report_text(root)?, "- C1: was `test -f a.txt`, now `test -e a.txt`")
+    }
+}
+
+test "rules a given up task does not stop the independent ones" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-given-up")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), CUT)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        rec(root.clone(), "close", "{\"layer\":\"L1\"}")?
+        bones_first.tasks.start_task(root.clone(), "T1")?
+        rec(root.clone(), "task_fail", "{\"task\":\"T1\",\"layer\":\"L2\",\"problems\":[\"still wrong\"]}")?
+        put_contract(root.clone(), std.text.replace(CUT, "\"id\":\"T1\"", "\"id\":\"T7\""))?
+        assert refused(amend(root.clone()), "task T1 had failed attempts")
+        put_contract(root.clone(), CUT)?
+        for _ in 0..2 {
+            rec(root.clone(), "task_fail", "{\"task\":\"T1\",\"layer\":\"L2\",\"problems\":[\"still wrong\"]}")?
+        }
+        let loaded = bones_first.state.load(root.clone())?
+        assert loaded.0.diagnose is .None
+        assert bones_first.state.unfinished(loaded.0, loaded.1) is .None
+        let shown = status(root.clone())?
+        assert has(shown, "T1     given up")
+        assert has(shown, "T2     ready")
+        assert has(shown, "waits for T1 (given up)")
+        assert has(shown, "NEXT: bones task start T2")
+        bones_first.tasks.start_task(root.clone(), "T2")?
+        rec(root.clone(), "task_done", "{\"task\":\"T2\",\"layer\":\"L2\",\"files\":[]}")?
+        let ended = status(root.clone())?
+        assert has(ended, "STATE: unfinished - layer L2: given up after 3 failed attempts: T1")
+        assert has(ended, "NEXT: bones finish, then report to the user from .bones/REPORT.md")
+        put_contract(root.clone(), std.text.replace(CUT, "the second part exists", "the second part is there"))?
+        assert refused(amend(root.clone()), "T1 given up")
+        put_contract(root.clone(), CUT)?
+        let fin = bones_first.commands_core.cmd_finish(root.clone())
+        assert fin.error is .None
+        assert has(fin.lines, "UNFINISHED")
+        let report = report_text(root.clone())?
+        assert std.text.contains(report.clone(), "Status: unfinished")
+        assert std.text.contains(report.clone(), "T1, last refusal: still wrong")
+        assert std.text.contains(report, "- open, not proven: C2")
+        assert refused(gate(root.clone()), "unfinished, this is not a pass")
+        assert bones_first.commands_core.cmd_hook_stop(root.clone()).exit_code == 0
+        assert decide(root.clone(), "retry").error is .None
+        let again = bones_first.state.load(root.clone())?
+        assert bones_first.state.unfinished(again.0, again.1) is .None
+        assert !bones_first.state.given_up(again.0, "T1")
+    }
+}
+
+test "rules used up repairs end as unfinished" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-used-up")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        for n in 0..4 {
+            for _ in 0..3 {
+                let res = bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false })
+                assert res.error is .Some(_)
+            }
+            if n < 3 {
+                rec(root.clone(), "diagnose", "{\"layer\":\"L1\",\"layer_at_fault\":\"L1\",\"cause\":\"cause ${n}\"}")?
+            }
+        }
+        assert has(status(root.clone())?, "STATE: unfinished - layer L1: 3 searches and 9 repairs did not solve it")
+        assert refused(bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }), "unfinished")
+        assert bones_first.commands_core.cmd_finish(root.clone()).error is .None
+        assert std.text.contains(report_text(root.clone())?, "Status: unfinished")
+        assert refused(gate(root.clone()), "unfinished, this is not a pass")
+        assert bones_first.commands_core.cmd_hook_stop(root.clone()).exit_code == 0
+        assert decide(root.clone(), "stop").error is .None
+        assert gate(root.clone()).error is .Some(_)
+    }
+}
+
+test "rules without a reviewer the work is unfinished" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-alone")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "no fresh context could be opened in any way" }).error is .None
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        put_text(root.clone(), "a.txt", "a\n")?
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+        put_text(root.clone(), "b.txt", "b\n")?
+        assert bones_first.commands_core.cmd_check(root.clone(), bones_first.cli.CheckOptions { dry: false }).error is .None
+        let fin = bones_first.commands_core.cmd_finish(root.clone())
+        assert fin.error is .None
+        assert has(fin.lines, "UNFINISHED")
+        assert has(status(root.clone())?, "STATE: unfinished - nobody except the worker has looked at it")
+        assert std.text.contains(report_text(root.clone())?, "Status: unfinished - nobody except the worker")
+        assert refused(gate(root.clone()), "unfinished, this is not a pass")
+        assert bones_first.commands_core.cmd_hook_stop(root.clone()).exit_code == 0
+        assert decide(root.clone(), "accept").error is .None
+        assert gate(root.clone()).error is .None
+    }
+}
+
+test "rules nothing waits for the user after the lock" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("rules-pause")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root: str = t.path()
+        start(root.clone(), STD)?
+        assert review(root.clone(), "")?.error is .None
+        assert lock(root.clone()).error is .None
+        let res = bones_first.commands_core.cmd_pause(root.clone(), bones_first.cli.PauseOptions { waiting_for: "an answer from the user" })
+        assert refused(res, "nothing waits for the user after the start")
+        let stop = bones_first.commands_core.cmd_hook_stop(root.clone())
+        assert stop.exit_code == 2
+        assert !has(stop.stderr_lines, "pause")
+    }
+}

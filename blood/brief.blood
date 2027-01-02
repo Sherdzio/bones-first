@@ -29,7 +29,8 @@ Rules:
 - `pairs` is needed only if tasks run at the same time: at least three pairs, or all if there are fewer.
 - Every finding has evidence: a place in the contract, a file and line, or a concrete example.
 - Do not invent findings. An empty list is a valid answer.
-- Most serious first. `blocking` = the goal will be missed. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- One pass, at most ten findings, the gravest first. `blocking` only when the goal will be missed and nobody later would notice; only that sends the plan back. `major` = expensive rework, measured against the size of the task: what can be repaired in a few minutes later is `minor`. `minor` = worth knowing.
+- A finding about one task names it: `"task": "T3"`. What stays open is shown to those who do the work.
 - Topics listed in `skip_topics` are out, unless you see one concrete, severe danger.
 
 Answer with this JSON and nothing else:
@@ -59,6 +60,7 @@ Do exactly one layer: `do_now`. The layers above it are not your concern yet, ev
 - Rehearse with `bones check --dry`.
 - Do not judge your own work and do not weaken a criterion.
 - `known_causes` were proven after earlier failures. Do not repeat what failed.
+- `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Answer with: what you changed (files), what the rehearsal printed, what you are not sure about, what you noticed outside the task.
 """
@@ -71,7 +73,7 @@ You did not do this work. You know only the goal, the criteria and the result. A
 2. Answer every `judge` question by looking. Criteria with a `check` are run by a script, skip them. Two exceptions: you see a fault the command does not catch (then `pass: false`), or they are named in `answer_these_too_although_they_have_a_command`.
 3. Try at least two ways to break it: a case nobody mentioned, a wrong input, the opposite reading, the oldest part after the newest change. Name them in `tried_to_break`.
    If `claims_with_their_sources` is there: open at least five of the sources (all, if there are fewer), the most important ones first, and compare number, name and date with the claim. One that says something else means `pass: false`; name the task it came `from`.
-4. Do not stop at the first thing that works. Do not repair anything.
+4. Do not stop at the first thing that works. Do not repair anything. Try what `known_doubts_about_the_plan` names.
 5. `pass` is false when the criterion is not met and the user would notice. Not sure, and the user would notice it? Then it is false too. What you would merely have written differently goes into `observed` and does not fail anything.
 
 If an earlier verdict on unchanged work was wrong, add `"overrules": "what it got wrong"` to your entry. It goes into the report.
@@ -144,6 +146,7 @@ Others work on other tasks of the same project right now. You cannot see their u
 - First read the files in `reads`. Keep exactly to what your card promises in `gives` and to what others promise in theirs.
 - Do the whole task, including its tests. Try it with the command in `check`, run inside your copy.
 - If `left_by_the_agent_before_you` is there, go on from that. Do not start again.
+- `known_doubts_about_the_plan` were not settled before the work. Watch for them.
 
 Talk only when it matters to others. Be exact: what was, what is now, what you need.
 
@@ -1104,7 +1107,7 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
         let t = ts[r.idx].clone()
         let tid = fstr_or(t, "id", "")
         let st = states.lookup_str(tid) ?? "open"
-        if std.text.cmp(st, "open") != .Equal {
+        if std.text.cmp(st, "open") != .Equal || bones_first.state.given_up(s, tid) {
             continue
         }
         let blocked: bool = false
@@ -1350,7 +1353,9 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
     for t in ts {
         let tid = fstr_or(t, "id", "")
         let st0 = task_state_name(s, tid)
-        let extra: str = if list_has(ready, tid) {
+        let extra: str = if bones_first.state.given_up(s, tid) {
+            "given up".clone()
+        } else if list_has(ready, tid) {
             "ready".clone()
         } else if list_has(held, tid) {
             "waits for a free place or resource".clone()
@@ -1358,13 +1363,19 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
             let waiting: Vec<str> = []
             for n in f_str_list(t, "needs") {
                 if std.text.cmp(task_state_name(s, n), "done") != .Equal {
-                    waiting.push(n.clone())
+                    if bones_first.state.given_up(s, n) {
+                        waiting.push("${n} (given up)")
+                    } else {
+                        waiting.push(n.clone())
+                    }
                 }
             }
             let joined = join_chars(waiting, ", ")
             "waits for ${joined}"
         }
-        let st = if std.text.cmp(st0, "running") == .Equal && field_task_left(s, tid) {
+        let st = if bones_first.state.given_up(s, tid) {
+            "given up".clone()
+        } else if std.text.cmp(st0, "running") == .Equal && field_task_left(s, tid) {
             "handed over, needs a fresh worker".clone()
         } else if std.text.cmp(st0, "running") == .Equal && ftruthy(t, "own_lead")
             && path_is_file(bones_first.io.P(root, ["work", tid.clone(), "log.jsonl"])) {
@@ -1386,7 +1397,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
                     if done_b {
                         ": its own plan is finished".clone()
                     } else if esc_b {
-                        ": its own plan is stuck, the user has to decide".clone()
+                        ": its own plan is unfinished".clone()
                     } else if locked_b {
                         let cur2 = bones_first.state.current(si)
                         let at = match cur2 {
@@ -1447,7 +1458,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) -> V
     let running: Vec<str> = []
     for t in ts {
         let tid = fstr_or(t, "id", "")
-        if std.text.cmp(task_state_name(s, tid), "running") == .Equal {
+        if std.text.cmp(task_state_name(s, tid), "running") == .Equal && !bones_first.state.given_up(s, tid) {
             running.push(tid)
         }
     }
@@ -1597,8 +1608,33 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         .Some(v) => bones_first.contract.truthy(v),
         .None => false,
     }
-    out.push(if finished { "Status: finished" } else { "Status: NOT finished" })
+    let stuck_why: Option<str> = bones_first.state.unfinished(s, c)
+    let nobody: bool = !bones_first.commands_core.unreviewed(s).is_empty() && match s.unreviewed_ok {
+        .Some(q) => q.is_empty(),
+        .None => true,
+    }
+    out.push(if stuck_why is .Some(_) {
+        "Status: unfinished"
+    } else if finished && nobody {
+        "Status: unfinished - nobody except the worker has looked at it"
+    } else if finished {
+        "Status: finished"
+    } else {
+        "Status: NOT finished"
+    })
     out.push("")
+    if stuck_why is .Some(why) {
+        out.push("## Why it is unfinished")
+        out.push("- ${why}")
+        for tid in bones_first.state.given_up_now(s, c) {
+            if s.tasks.lookup_str(tid) is .Some(tv) {
+                for y in tv.why {
+                    out.push("- ${tid}, last refusal: ${y}")
+                }
+            }
+        }
+        out.push("")
+    }
     out.push("## Proof")
     for x in bones_first.state.layers_of(c) {
         let lid = fstr_or(x, "id", "")
@@ -1728,7 +1764,39 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             out.push("- ${f}")
         }
     }
+    if !s.carried.is_empty() {
+        out.push("")
+        out.push("## Not settled before the work")
+        for x in s.carried {
+            out.push("- ${doubt_line(x)}")
+        }
+    }
+    if !s.repaired.is_empty() {
+        out.push("")
+        out.push("## Repaired check commands")
+        for x in s.repaired {
+            if fopt(x, "file") is .Some(file) {
+                out.push("- prepared file changed: ${bones_first.contract.py_str(file)}")
+            } else {
+                let id = fstr_or(x, "id", "")
+                let was = bones_first.contract.py_str(fget(x, "was"))
+                let now = bones_first.contract.py_str(fget(x, "now"))
+                out.push("- ${id}: was `${was}`, now `${now}`")
+            }
+        }
+    }
     let soft: Vec<str> = []
+    if stuck_why is .Some(_) {
+        for x in bones_first.state.layers_of(c) {
+            if !s.closed.contains_str(fstr_or(x, "id", "")) {
+                for k in f_list(x, "criteria") {
+                    let kid = fstr_or(k, "id", "")
+                    let ktext = bones_first.contract.py_str_opt(fopt(k, "text"))
+                    soft.push("- open, not proven: ${kid} ${ktext}")
+                }
+            }
+        }
+    }
     for k in s.closed.keys_view() {
         match s.closed.lookup_str(k) {
             .Some(cd) => match cd.quote {
@@ -1982,6 +2050,25 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
         },
     }
     path
+}
+
+priv fn doubt_line(f: std.json.Value) -> str {
+    let severity = fstr_or(f, "severity", "")
+    let claim = bones_first.contract.py_str_opt(fopt(f, "claim"))
+    let task = fstr_or(f, "task", "")
+    if task.is_empty() {
+        "${severity}: ${claim}"
+    } else {
+        "${severity} (${task}): ${claim}"
+    }
+}
+
+priv fn doubt_lines(s: bones_first.state.State, c: std.json.Value, task: Option<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for f in bones_first.state.doubts_for(s, c, task) {
+        lines.push(doubt_line(f))
+    }
+    lines
 }
 
 pub fn cmd_report(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
@@ -2258,6 +2345,10 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
         }
         let layer_x = ls[k].clone()
         data.push("goal", fget(c.clone(), "goal"))
+        let doubts = doubt_lines(s, c, .None)
+        if !doubts.is_empty() {
+            data.push("known_doubts_about_the_plan", str_list_value(doubts))
+        }
         data.push("do_now", layer_x.clone())
         let names: Vec<std.json.Value> = []
         for i in (k + 1)..ls.len() {
@@ -2395,6 +2486,10 @@ pub fn brief_text(root: str, role: str, layer: Option<str>, task: Option<str>, o
             .None => .Null,
         }
         data.push("goal", fget(c.clone(), "goal"))
+        let doubts = doubt_lines(s, c, .None)
+        if !doubts.is_empty() {
+            data.push("known_doubts_about_the_plan", str_list_value(doubts))
+        }
         data.push("contract", opt_json(s.locked.clone()))
         data.push("layer", xv.clone())
         let ids = ids_of(xv.clone())
@@ -2695,6 +2790,10 @@ pub fn task_brief(root: str, tid: Option<str>) -> str needs { std.sys.Fs, std.sy
     data.push("your_copy", json_str(bones_first.io.P(root, ["work", tid_v.clone()])))
     data.push("other_tasks", value_list(mut_objs))
     data.push("not_part_of_the_work", fopt(c.clone(), "out_of_scope") ?? str_list_value([]))
+    let doubts = doubt_lines(s, c, .Some(tid_v.clone()))
+    if !doubts.is_empty() {
+        data.push("known_doubts_about_the_plan", str_list_value(doubts))
+    }
     let msgs: Vec<std.json.Value> = []
     for m in bones_first.checks.waiting_for(s.clone(), tid_v.clone()) {
         let o = std.json.object()

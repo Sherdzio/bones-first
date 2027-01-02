@@ -377,11 +377,11 @@ test "critic bad review serious finding disappeared and accepted" {
             "findings: a list (empty is allowed: do not invent problems)".clone(),
         ], "fix the review file and submit it again", false)
 
-        let finding = parse_j("{\"severity\":\"major\",\"claim\":\"The check only echoes ok and proves little\",\"evidence\":\"C1 just runs echo ok\",\"status\":\"open\"}")
+        let finding = parse_j("{\"severity\":\"blocking\",\"claim\":\"The check only echoes ok and proves little\",\"evidence\":\"C1 just runs echo ok\",\"status\":\"open\"}")
         let serious = review_file(root.clone(), "serious.json", dg.clone(), [finding.clone()])?
         let res2 = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: serious })
-        assert_lines(res2, ["  major: The check only echoes ok and proves little".clone()])
-        assert_error(res2, ["1 serious finding(s) are open (review round 1)".clone()], "change the contract and get it reviewed again", false)
+        assert_lines(res2, ["  blocking: The check only echoes ok and proves little".clone()])
+        assert_error(res2, ["1 blocking finding(s) are open (review 1 of 2)".clone()], "change the contract and get it reviewed again", false)
         let log = bones_first.io.load_log(root.clone())?
         let crit_data = fget(log[log.len() - 1].clone(), "data")
         assert fstr_or(crit_data.clone(), "contract", "") == dg
@@ -390,7 +390,7 @@ test "critic bad review serious finding disappeared and accepted" {
         assert fstr_or(crit_data.clone(), "order_risk", "") == "If the frame is wrong every later detail layer has to be rewritten from scratch"
         let findings = bones_first.contract.list_items(fget(crit_data, "findings")) ?? []
         assert findings.len() == 1
-        assert fstr_or(findings[0].clone(), "severity", "") == "major"
+        assert fstr_or(findings[0].clone(), "severity", "") == "blocking"
 
         let accepted = review_file(root.clone(), "ok.json", dg.clone(), [])?
         let res3 = bones_first.commands_core.cmd_critic(root.clone(), bones_first.cli.FileOptions { file: accepted })
@@ -472,12 +472,12 @@ test "amend unchanged short and recorded" {
         let res = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "The contract has to change because the scope was wrong".clone() })
         assert_lines(res, [])
         assert_error(res, ["contract.json and the prepared files are unchanged".clone()], "edit them first, then amend", false)
-        let c2 = parse_j("{\"goal\":\"The report page shows the updated greeting clearly\",\"kind\":\"general\",\"size\":\"small\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[],\"ignore\":[\".bones/**\"],\"read_fully\":[],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"C1\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
+        let c2 = parse_j("{\"goal\":\"The report page shows the greeting clearly\",\"kind\":\"general\",\"size\":\"small\",\"rules\":[],\"in_scope\":[\"app.py\",\"docs/**\"],\"out_of_scope\":[\"printing\"],\"ignore\":[\".bones/**\"],\"read_fully\":[],\"skip_topics\":[],\"max_unverified_share\":0.2,\"questions\":[],\"prepared\":[],\"layers\":[{\"id\":\"L1\",\"scale\":1,\"name\":\"Frame\",\"touch\":[\"app.py\"],\"criteria\":[{\"id\":\"C1\",\"text\":\"the command prints ok\",\"check\":\"python -c \\\"print('ok')\\\"\"}]}]}")
         bones_first.io.write_json(bones_first.io.P(root.clone(), ["contract.json"]), c2.clone())?
         let res2 = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "short".clone() })
         assert_lines(res2, [])
         assert_error(res2, ["say why the contract has to change".clone()], "bones amend --reason \"...\"", false)
-        let res3 = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "The goal now names the updated greeting shown on the page".clone() })
+        let res3 = bones_first.commands_core.cmd_amend(root.clone(), bones_first.cli.AmendOptions { reason: "Printing is now named as not part of this task".clone() })
         assert res3.error is .None
         assert_lines(res3, [
             "Amendment recorded; it will be shown in the report.".clone(),
@@ -485,9 +485,9 @@ test "amend unchanged short and recorded" {
         ])
         let log = bones_first.io.load_log(root.clone())?
         let d = fget(log[log.len() - 1].clone(), "data")
-        assert fstr_or(d.clone(), "reason", "") == "The goal now names the updated greeting shown on the page"
+        assert fstr_or(d.clone(), "reason", "") == "Printing is now named as not part of this task"
         assert fstr_or(d.clone(), "was", "") == "8a2b934943a1e831"
-        assert fstr_or(d, "now", "") == "4a8cb0e681faa714"
+        assert fstr_or(d, "now", "") == "780c0f6e2e08e9c0"
         let st = bones_first.state.state(root.clone())?
         assert st.locked is .None
         assert st.amends.len() == 1
@@ -986,7 +986,7 @@ test "reopen decide note and pause" {
         setup(root3.clone(), parse_j(CS_JSON), false, false)?
         let d1 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "retry".clone(), quote: "Please try again later".clone() })
         assert_lines(d1, [])
-        assert_error(d1, ["there is nothing to decide: no layer is escalated".clone()], "bones status", false)
+        assert_error(d1, ["there is nothing to decide: the work is not unfinished".clone()], "bones status", false)
         let d2 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "Stop this task for now".clone() })
         assert d2.error is .None
         assert d2.then_status
@@ -999,24 +999,6 @@ test "reopen decide note and pause" {
         assert fget(dd, "unreviewed") == .Bool { value: false }
         let d3 = bones_first.commands_core.cmd_decide(root3.clone(), bones_first.cli.DecideOptions { choice: "stop".clone(), quote: "no".clone() })
         assert_error(d3, ["quote the user's words".clone()], "bones decide --choice ... --quote \"...\"", false)
-
-        let t4 = std.test.TempDir.with_prefix("cmd-core-stall")?
-        defer std.test.TempDir.close_quiet(move t4)
-        let root4: str = t4.path()
-        setup(root4.clone(), parse_j(CS_JSON), false, false)?
-        let dg = bones_first.io.digest(parse_j(CS_JSON))
-        let cdata = "{\"contract\":\"${dg}\",\"by\":\"Reviewer\",\"open\":1,\"findings\":[{\"severity\":\"major\",\"claim\":\"The check only echoes ok and proves little\",\"evidence\":\"C1 just runs echo ok\",\"status\":\"open\"}],\"order_risk\":\"If the frame is wrong every later detail layer has to be rewritten from scratch\"}"
-        for _ in 0..9 {
-            rec_json(root4.clone(), "critic", cdata.clone())?
-            let _ = dg
-        }
-        let d4 = bones_first.commands_core.cmd_decide(root4.clone(), bones_first.cli.DecideOptions { choice: "accept".clone(), quote: "I accept the plan anyway".clone() })
-        assert_error(d4, ["before the lock only retry or stop makes sense".clone()], "bones decide --choice retry|stop --quote \"their words\"", true)
-        let d5 = bones_first.commands_core.cmd_decide(root4.clone(), bones_first.cli.DecideOptions { choice: "retry".clone(), quote: "Please try the review again".clone() })
-        assert d5.error is .None
-        assert d5.then_status
-        let st4 = bones_first.state.state(root4.clone())?
-        assert st4.critic_rounds == 0
 
         let t5 = std.test.TempDir.with_prefix("cmd-core-accept")?
         defer std.test.TempDir.close_quiet(move t5)
@@ -1202,11 +1184,11 @@ test "alone success already recorded and command refused" {
         std.sys.Env.Test.set("BONES_ROLES", join_path(root.clone(), "no_roles.json"))
         let res = bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "short".clone() })
         assert_lines(res, [])
-        assert_error(res, ["say in at least 30 characters what you tried to get a fresh context, and why the user cannot help".clone()], "bones alone --why \"...\"", false)
+        assert_error(res, ["say in at least 30 characters what you tried to get a fresh context".clone()], "bones alone --why \"...\"", false)
         let res2 = bones_first.commands_core.cmd_alone(root.clone(), bones_first.cli.AloneOptions { why: "No fresh context is available and the user cannot help with reviews now".clone() })
         assert res2.error is .None
         assert res2.then_status
-        assert_lines(res2, ["Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.".clone()])
+        assert_lines(res2, ["Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the work counts as unfinished and the gate stays shut.".clone()])
         let log = bones_first.io.load_log(root.clone())?
         let ad = fget(log[log.len() - 1].clone(), "data")
         assert fstr_or(ad, "why", "") == "No fresh context is available and the user cannot help with reviews now"
@@ -1261,7 +1243,7 @@ test "gate pass changes unreviewed and rerun" {
         let fin2 = bones_first.commands_core.cmd_finish(root2.clone())
         assert fin2.error is .None
         let g4 = bones_first.commands_core.cmd_gate(root2.clone(), bones_first.cli.GateOptions { rerun: false })
-        assert_error(g4, ["finished, but nobody except the worker has looked at it".clone()], bones_first.commands_core.UNREVIEWED.clone(), true)
+        assert_error(g4, ["unfinished, this is not a pass: nobody except the worker has looked at it".clone()], bones_first.commands_core.UNREVIEWED.clone(), false)
         let dec = bones_first.commands_core.cmd_decide(root2.clone(), bones_first.cli.DecideOptions { choice: "accept".clone(), quote: "I accept the unreviewed result".clone() })
         assert dec.error is .None
         let g5 = bones_first.commands_core.cmd_gate(root2.clone(), bones_first.cli.GateOptions { rerun: false })
@@ -1322,7 +1304,7 @@ test "hook stop writes memo and respects paused planning env" {
         assert h1.error is .None
         assert h1.exit_code == 2
         assert_lines(h1, [])
-        assert same_list(h1.stderr_lines.clone(), ["bones-first: the task is not finished. Run `bones status` and do the NEXT step. If you need the user, run `bones pause --waiting-for \"...\"` and ask.".clone()])
+        assert same_list(h1.stderr_lines.clone(), ["bones-first: the task is not finished. Run `bones status` and do the NEXT step. Nothing waits for the user: decide it yourself.".clone()])
         assert hook_memo_n(root.clone())? == 2
         let h2 = bones_first.commands_core.cmd_hook_stop(root.clone())
         assert h2.exit_code == 0

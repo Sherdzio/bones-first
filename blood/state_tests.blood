@@ -51,7 +51,6 @@ test "replay golden A lifecycle verdicts tasks" {
     assert state.defs.lookup_str("L2") == .Some("d2")
     assert state.prepared.len() == 0
     assert state.critic_rounds == 0
-    assert !state.critic_stalled
     match state.critic {
         .Some(cr) => {
             assert cr.contract == .Some("h1")
@@ -198,11 +197,10 @@ test "replay golden B escalation and retry reset" {
     assert state2.last_check is .Some(_)
 }
 
-test "replay golden C critic rounds stall and retry reset" {
+test "replay golden C critic rounds counted and reset by nothing but a lock" {
     let c1 = parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}}]"#)?
     let state = replay(c1)
     assert state.critic_rounds == 9
-    assert state.critic_stalled
     assert state.locked is .None
     assert state.stopped is .None
     assert state.critic is .Some(_)
@@ -218,14 +216,12 @@ test "replay golden C critic rounds stall and retry reset" {
     assert state.decisions.len() == 0
 
     let state2 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"retry","quote":"again","layer":null,"unreviewed":false}}]"#)?)
-    assert state2.critic_rounds == 0
-    assert !state2.critic_stalled
+    assert state2.critic_rounds == 9
     assert state2.decisions.len() == 1
     assert state2.critic is .Some(_)
 
     let state3 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"retry","quote":"again","layer":null,"unreviewed":false}},{"n":12,"type":"critic","data":{"contract":"hx","by":"critic","open":1,"findings":[]}}]"#)?)
-    assert state3.critic_rounds == 1
-    assert !state3.critic_stalled
+    assert state3.critic_rounds == 10
     match state3.critic {
         .Some(cr) => assert cr.contract == .Some("hx") && cr.findings.len() == 0,
         .None => assert false,
@@ -234,7 +230,6 @@ test "replay golden C critic rounds stall and retry reset" {
     let state4 = replay(parse_log(r#"[{"n":1,"type":"init","data":{"worker":"w","baseline":"base0","request":"req"}},{"n":2,"type":"critic","data":{"contract":"h0","by":"critic","open":1,"findings":[{"claim":"finding 0","severity":"minor","status":"open"}]}},{"n":3,"type":"critic","data":{"contract":"h1","by":"critic","open":2,"findings":[{"claim":"finding 1","severity":"minor","status":"open"}]}},{"n":4,"type":"critic","data":{"contract":"h2","by":"critic","open":3,"findings":[{"claim":"finding 2","severity":"minor","status":"open"}]}},{"n":5,"type":"critic","data":{"contract":"h0","by":"critic","open":4,"findings":[{"claim":"finding 3","severity":"minor","status":"open"}]}},{"n":6,"type":"critic","data":{"contract":"h1","by":"critic","open":5,"findings":[{"claim":"finding 4","severity":"minor","status":"open"}]}},{"n":7,"type":"critic","data":{"contract":"h2","by":"critic","open":6,"findings":[{"claim":"finding 5","severity":"minor","status":"open"}]}},{"n":8,"type":"critic","data":{"contract":"h0","by":"critic","open":7,"findings":[{"claim":"finding 6","severity":"minor","status":"open"}]}},{"n":9,"type":"critic","data":{"contract":"h1","by":"critic","open":8,"findings":[{"claim":"finding 7","severity":"minor","status":"open"}]}},{"n":10,"type":"critic","data":{"contract":"h2","by":"critic","open":9,"findings":[{"claim":"finding 8","severity":"minor","status":"open"}]}},{"n":11,"type":"decide","data":{"choice":"stop","quote":"stop","layer":null,"unreviewed":false}}]"#)?)
     assert state4.critic_rounds == 9
     assert state4.stopped is .Some(_)
-    assert !state4.critic_stalled
     assert state4.decisions.len() == 1
     assert tv_field_str(state4.decisions[0], "choice") == .Some("stop")
 }
@@ -424,6 +419,7 @@ test "plan_next golden outputs" {
             open: true,
             findings: [],
             by: .Some("critic"),
+            proof: .None,
             raw: c.clone(),
         })
         assert plan_next(base, c) == "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
@@ -433,6 +429,7 @@ test "plan_next golden outputs" {
                 open: false,
                 findings: cr.findings.clone(),
                 by: cr.by.clone(),
+                proof: .None,
                 raw: cr.raw.clone(),
             }),
             .None => {}
@@ -448,11 +445,6 @@ test "plan_next golden outputs" {
         s2.amends.push(parse_value("{\"reason\": \"why\"}")?)
         s2.alone = .Some("nobody")
         assert plan_next(s2, small) == "no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief critic, save the JSON, bones critic FILE"
-
-        let s3 = State {}
-        s3.request = .Some("make total() safe")
-        s3.critic_stalled = true
-        assert plan_next(s3, c) == "show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\""
     }
 }
 
@@ -462,11 +454,8 @@ test "stuck golden messages" {
         let s = State {}
         assert stuck(s) is .None
         s.escalated = .Some("L1")
-        assert stuck(s) == .Some("show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"")
+        assert stuck(s) == .Some("bones finish, then report to the user from .bones/REPORT.md")
         s.escalated = .None
-        s.critic_stalled = true
-        assert stuck(s) == .Some("show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\"")
-        s.critic_stalled = false
         s.diagnose = .Some("L1")
         assert stuck(s) == .Some("stop repairing. bones brief diagnose -> worker and critic search the wider context together -> bones diagnose FILE")
         s.alone = .Some("why")
@@ -521,6 +510,7 @@ test "require_locked golden failures and success" {
             open: false,
             findings: [],
             by: .Some("critic"),
+            proof: .None,
             raw: c.clone(),
         })
         let (p2, n2, u2) = lock_problem(s2, c, false)
@@ -540,9 +530,9 @@ test "require_locked golden failures and success" {
         s4.locked = .Some("9a4df18f5ca1cae7")
         s4.escalated = .Some("L1")
         let (p4, n4, u4) = lock_problem(s4, c, false)
-        assert p4 == "layer L1: 3 searches and 9 repairs did not solve it"
-        assert n4 == "show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
-        assert u4
+        assert p4 == "unfinished: layer L1: 3 searches and 9 repairs did not solve it"
+        assert n4 == "bones finish, then report to the user from .bones/REPORT.md"
+        assert !u4
 
         let s5 = State {}
         s5.locked = .Some("9a4df18f5ca1cae7")

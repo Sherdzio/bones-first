@@ -1365,7 +1365,7 @@ pub fn running_task(root: str, tid: str) -> (bones_first.state.State, std.json.V
         }
     }
     if x.fails >= MAX_ROUNDS {
-        fail st_err("${tid} failed ${MAX_ROUNDS} times: the cause is probably not where you are looking", "stop repairing and tell the lead: bones status")
+        fail st_err("${tid} is given up after ${MAX_ROUNDS} failed attempts", "end your work and tell the lead; for the lead: bones status")
     }
     let base_hash = x.base ?? ""
     let base_val = read_json_stop(W(root, ["${tid}.${base_hash}.json"]), "snapshot of the task")?
@@ -1409,7 +1409,7 @@ pub fn fail_task(root: str, tid: str, lid: str, problems: [str]) needs { std.sys
     let next = if n < MAX_ROUNDS {
         "repair it in your copy and hand it in again (${MAX_ROUNDS - n} attempt(s) left)"
     } else {
-        "stop repairing: the cause is probably outside this task. Tell the lead".clone()
+        "the task is given up: end your work and tell the lead".clone()
     }
     fail st_errs(what, next, false)
 }
@@ -3757,7 +3757,7 @@ pub fn show_tasks(root: str, s: bones_first.state.State, c: std.json.Value) need
                         let plan = if si.done is .Some(_) {
                             "finished".clone()
                         } else if si.escalated is .Some(_) {
-                            "stuck, the user has to decide".clone()
+                            "unfinished".clone()
                         } else if si.locked is .Some(_) {
                             let cur_inner = bones_first.state.current(si.clone()) ?? ""
                             "at ${cur_inner}"
@@ -3952,7 +3952,7 @@ pub fn ready_tasks(s: bones_first.state.State, c: std.json.Value) -> (Vec<str>, 
         let t = cards[r.1]
         let id = fstr_or(t, "id", "")
         let st = task_states.lookup_str(id.clone()) ?? "open"
-        if st != "open" {
+        if st != "open" || bones_first.state.given_up(s, id) {
             continue
         }
         let needs_ok = true

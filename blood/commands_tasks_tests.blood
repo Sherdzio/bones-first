@@ -188,28 +188,6 @@ test "status planning and blocked states" {
         assert contains_line(bad.lines, "  open: size: small or standard")
         assert std.text.starts_with(bad.lines[bad.lines.len() - 1].clone(), "NEXT: fill in .bones/contract.json, then bones status")
 
-        let r_stall = join_path(tmp.clone(), "planning_stalled")
-        std.sys.Env.Test.set("BONES_ROLES", join_path(r_stall.clone(), "roles.json"))
-        let cs = parse_j(STATUS_CONTRACT)
-        setup_project(r_stall.clone(), cs.clone(), false, false)?
-        for _ in 0..9 {
-            let ev = std.json.object()
-            ev.push("contract", .Str(bones_first.io.digest(cs.clone())))
-            ev.push("by", .Str("critic: Carl".clone()))
-            ev.push("open", std.json.Value.from_u64(1))
-            let find = std.json.object()
-            find.push("severity", .Str("major".clone()))
-            find.push("claim", .Str("finding in the contract".clone()))
-            find.push("evidence", .Str("in contract".clone()))
-            find.push("status", .Str("open".clone()))
-            ev.push("findings", vec_values([find.finish()]))
-            ev.push("order_risk", .Str("The first layer risk is described in a whole sentence.".clone()))
-            rec_val(r_stall.clone(), "critic", ev.finish())?
-        }
-        let stall = bones_first.commands_tasks.cmd_status(r_stall.clone())?
-        assert stall.lines[3] == "STATE: blocked - the contract failed critic review 9 times; the user has to decide"
-        assert stall.lines[4] == "NEXT: show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\""
-
         let r_diag = join_path(tmp.clone(), "blocked_diag")
         std.sys.Env.Test.set("BONES_ROLES", join_path(r_diag.clone(), "roles.json"))
         setup_project(r_diag.clone(), parse_j(STATUS_CONTRACT), true, false)?
@@ -268,8 +246,8 @@ test "status planning and blocked states" {
             }
         }
         let esc = bones_first.commands_tasks.cmd_status(r_esc.clone())?
-        assert contains_line(esc.lines, "STATE: blocked - layer L1: 3 searches and 9 repairs did not solve it")
-        assert contains_line(esc.lines, "NEXT: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"")
+        assert contains_line(esc.lines, "STATE: unfinished - layer L1: 3 searches and 9 repairs did not solve it")
+        assert contains_line(esc.lines, "NEXT: bones finish, then report to the user from .bones/REPORT.md")
 
         let r_stop = join_path(tmp.clone(), "blocked_stop")
         std.sys.Env.Test.set("BONES_ROLES", join_path(r_stop.clone(), "roles.json"))
@@ -333,7 +311,12 @@ test "status working states plans tasks and verdicts" {
         assert contains_line(tasks_out.lines, "  do not touch yet: Polish")
         assert contains_line(tasks_out.lines, "  T1     ready: parts/t1.py renders the report heading correctly")
         assert contains_line(tasks_out.lines, "  T2     ready: parts/t2.py explains every listed report case")
-        assert contains_line(tasks_out.lines, "NEXT: bones task start T1 T2")
+        assert contains_line(tasks_out.lines, "NEXT: compare the cards of L2 with what you know now (still right? too many, too few, in the right order?); change them with `amend` if not; then bones task start T1 T2")
+        rec_json(r_t.clone(), "task_start", r#"{"task":"T1","layer":"L2","base":"b"}"#)?
+        let begun = bones_first.commands_tasks.cmd_status(r_t.clone())?
+        for line in begun.lines {
+            assert !std.text.contains(line.clone(), "compare the cards")
+        }
 
         let r_v = join_path(tmp.clone(), "wants_verdict")
         std.sys.Env.Test.set("BONES_ROLES", join_path(r_v.clone(), "roles.json"))
@@ -556,7 +539,7 @@ test "status all closed done and nested escalation" {
         fun.push("work", std.json.object().finish())
         rec_val(r_un.clone(), "finish", fun.finish())?
         let un = bones_first.commands_tasks.cmd_status(r_un.clone())?
-        assert un.lines[3] == "STATE: finished, NOT independently reviewed"
+        assert un.lines[3] == "STATE: unfinished - nobody except the worker has looked at it"
         assert un.lines[4] == "NEXT: ${bones_first.commands_tasks.UNREVIEWED}"
 
         let r_ua = join_path(tmp.clone(), "done_unreviewed_ok")
@@ -639,7 +622,7 @@ test "status all closed done and nested escalation" {
         }
         let nested = bones_first.commands_tasks.cmd_status(child.clone())?
         let me_parent = "${script} --root \"${parent}\"".clone()
-        let want_nxt = "${me_parent} tell T1 blocked \"what was tried and what has to be decided\", then ${me_parent} inbox T1 --wait 600; with the answer: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
+        let want_nxt = "bones finish, then report to the user from .bones/REPORT.md; then ${me_parent} tell T1 blocked \"unfinished, see .bones/REPORT.md in the copy\" and end"
         assert contains_line(nested.lines, "NEXT: ${want_nxt}")
     }
 }

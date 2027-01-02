@@ -1,6 +1,6 @@
 namespace bones_first.commands_tasks
 
-pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
+pub const UNREVIEWED: str = "report to the user from .bones/REPORT.md and say first that nobody except the worker has looked at it; only a later message of his can accept that: bones decide --choice accept --quote \"his words\""
 
 @derive(Eq)
 pub struct CommandOutput {
@@ -443,7 +443,7 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
         .None => true,
     }
     if mut_done && !unreviewed(s.clone()).is_empty() && ok_missing {
-        lines.push("STATE: finished, NOT independently reviewed".clone())
+        lines.push("STATE: unfinished - nobody except the worker has looked at it")
         lines.push("NEXT: ${UNREVIEWED}")
         return output(lines)
     }
@@ -465,12 +465,6 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
         return output(lines)
     }
     if s.locked is .None && !stopped_on {
-        if s.critic_stalled {
-            lines.push("STATE: blocked - the contract failed critic review ${s.critic_rounds} times; the user has to decide")
-            let nxt = bones_first.state.stuck(s.clone()) ?? "None".clone()
-            lines.push("NEXT: ${nxt}")
-            return output(lines)
-        }
         let request = s.request ?? "".clone()
         let p0 = bones_first.contract.contract_problems(c.clone(), request)
         let p: Vec<str> = if p0.is_empty() {
@@ -498,6 +492,18 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
             bones_first.state.plan_next(s.clone(), c.clone())
         }
         lines.push("NEXT: ${nxt}")
+        return output(lines)
+    }
+    if bones_first.state.unfinished(s, c) is .Some(why) {
+        lines.push("STATE: unfinished - ${why}")
+        let tail: str = match outer_task(root.clone()) {
+            .Some(pair) => {
+                let m = bones_first.brief.me(pair.0.clone())
+                "; then ${m} tell ${pair.1} blocked \"unfinished, see .bones/REPORT.md in the copy\" and end"
+            },
+            .None => "",
+        }
+        lines.push("NEXT: ${bones_first.state.UNFINISHED_NEXT}${tail}")
         return output(lines)
     }
     match try bones_first.state.require_locked(s.clone(), c.clone(), false) {
@@ -613,7 +619,12 @@ pub fn cmd_status(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, s
     if !ts.is_empty() && !((wants || stale_here) && !waiting_lead && all_done) {
         let tl = bones_first.brief.show_tasks(root.clone(), s.clone(), c.clone())?
         for line in tl {
-            lines.push(line.clone())
+            if s.look_up && line.starts_with("NEXT: ") {
+                let rest = line[6..line.len()].clone()
+                lines.push("NEXT: compare the cards of ${cur} with what you know now (still right? too many, too few, in the right order?); change them with `amend` if not; then ${rest}")
+            } else {
+                lines.push(line.clone())
+            }
         }
         return output(lines)
     }
@@ -1110,7 +1121,7 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
                 .Some(tv) => tv.state == "running",
                 .None => false,
             }
-            if running && !given_up.contains_str(k.clone()) && !active_ids.contains_str(k.clone()) && !states.contains_str(k.clone()) {
+            if running && !bones_first.state.given_up(s, k) && !given_up.contains_str(k.clone()) && !active_ids.contains_str(k.clone()) && !states.contains_str(k.clone()) {
                 let started: Option<u64> = match s.tasks.lookup_str(k.clone()) {
                     .Some(tv) => tv.started,
                     .None => .None,
@@ -1285,7 +1296,11 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
                                     let fcount = task_fails(s2.clone(), tid.clone())
                                     let diagnose_here = opt_eq_str(s2.diagnose.clone(), lid.clone())
                                     if fcount >= 3 || (diagnose_here && fcount > 0) {
-                                        lines.push("  ${tid}: stopped, the cause has to be searched")
+                                        if fcount >= bones_first.state.MAX_ROUNDS {
+                                            lines.push("  ${tid}: given up after ${fcount} failed attempts")
+                                        } else {
+                                            lines.push("  ${tid}: stopped, the cause has to be searched")
+                                        }
                                         let _ = states.remove(tid.clone())
                                         let _ = given_up.insert(tid.clone())
                                     } else {
@@ -1364,9 +1379,10 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
         for k in bad {
             problems.push("${k} is not done")
         }
-        let next = match bones_first.state.stuck(s.clone()) {
-            .Some(v) => v,
-            .None => "bones tasks".clone(),
+        let next: str = if bones_first.state.unfinished(s, loaded.1) is .Some(_) {
+            bones_first.state.UNFINISHED_NEXT.clone()
+        } else {
+            bones_first.state.stuck(s.clone()) ?? "bones tasks".clone()
         }
         let partial = ""
         for line in lines.clone() {

@@ -1,6 +1,6 @@
 namespace bones_first.commands_core
 
-pub const UNREVIEWED: str = "tell the user so, first thing. He can accept that: bones decide --choice accept --quote \"his words\"; or have it checked by someone else and start again with reviewers"
+pub const UNREVIEWED: str = "report to the user from .bones/REPORT.md and say first that nobody except the worker has looked at it; only a later message of his can accept that: bones decide --choice accept --quote \"his words\""
 pub const REPAIR: str = "find the part at fault, then bones task again ID --why \"...\" (a few lines may be repaired directly in the project), then bones check"
 
 @derive(Eq)
@@ -849,13 +849,6 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
     if s.locked is .Some(_) {
         fail st_one("the contract is already locked", "bones status")
     }
-    if s.critic_stalled {
-        let msg = "the contract has failed critic review "
-        msg.push_u64(s.critic_rounds)
-        msg.push(" times: the user has to decide")
-        let next = bones_first.state.stuck(s.clone()) ?? ""
-        fail state_error([msg], next, true)
-    }
     let p = critic_problems_and_size(root.clone(), c.clone(), s.request ?? "")
     if !p.is_empty() {
         fail state_error(p, "fix .bones/contract.json first; the critic reviews a complete contract", false)
@@ -1034,7 +1027,7 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
             let sev = fstr_or(f.clone(), "severity", "")
             let status_absent: bool = fopt(f.clone(), "status") is .None
             let status_str: str = if status_absent { "open".clone() } else { fstr_or(f.clone(), "status", "\u{1}") }
-            if std.text.cmp(sev, "minor") != .Equal && status_str == "open" {
+            if std.text.cmp(sev, "blocking") == .Equal && status_str == "open" {
                 let claim_val = fget(f.clone(), "claim")
                 let claim_s = bones_first.contract.py_str(claim_val.clone())
                 let norm = std.text.lower(std.text.trim(claim_s))
@@ -1062,10 +1055,18 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
             open_fs.push(f.clone())
         }
     }
+    let blocking: u64 = 0
+    for f in open_fs {
+        if std.text.cmp(fstr_or(f, "severity", ""), "blocking") == .Equal {
+            blocking += 1
+        }
+    }
+    let proof = bones_first.state.proof_digest(c, bones_first.state.prepared_now(root, c))
     let rec = std.json.object()
     rec.push("contract", .Str(dg.clone()))
     rec.push("by", fget(r.clone(), "by"))
-    rec.push("open", std.json.Value.from_u64(open_fs.len()))
+    rec.push("proof", .Str(proof))
+    rec.push("open", std.json.Value.from_u64(blocking))
     rec.push("findings", jlist_values(mut_fs.clone()))
     rec.push("order_risk", fget(r.clone(), "order_risk"))
     record_cmd(root.clone(), "critic", rec.finish())?
@@ -1073,20 +1074,17 @@ priv fn cmd_critic_impl(root: str, opts: bones_first.cli.FileOptions, mut lines:
         let line = "  ${fstr_or(f.clone(), "severity", "")}: ${bones_first.contract.py_str(fget(f.clone(), "claim"))}"
         lines.push(line)
     }
-    if !open_fs.is_empty() {
-        let n: u64 = s.critic_rounds + 1
-        let nxt: str = if n % bones_first.state.MAX_ROUNDS != 0 {
-            "change the contract and get it reviewed again".clone()
-        } else if n < bones_first.state.MAX_ROUNDS * bones_first.state.MAX_ANALYSES {
-            "patching does not settle it: rethink the first layer (outcome, limits, assumptions), then review again".clone()
-        } else {
-            "show the findings to the user, then bones decide --choice retry|stop --quote \"their words\"".clone()
-        }
-        let open_msg = "${open_fs.len()} serious finding(s) are open (review round ${n})"
-        fail state_error([open_msg], nxt, n >= bones_first.state.MAX_ROUNDS * bones_first.state.MAX_ANALYSES)
+    let n: u64 = s.critic_rounds + 1
+    if blocking > 0 && n < bones_first.state.MAX_REVIEWS {
+        let open_msg = "${blocking} blocking finding(s) are open (review ${n} of ${bones_first.state.MAX_REVIEWS})"
+        fail state_error([open_msg], "change the contract and get it reviewed again", false)
     }
-    lines.push("Review accepted.".clone())
-    lines.push("NEXT: bones lock".clone())
+    if blocking > 0 {
+        lines.push("Review recorded. No further review is needed; what is still open is carried into the briefs and the report.")
+    } else {
+        lines.push("Review accepted.")
+    }
+    lines.push("NEXT: bones lock")
 }
 
 pub fn cmd_critic(root: str, opts: bones_first.cli.FileOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -1105,10 +1103,6 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     if s.stopped is .Some(_) {
         fail st_one("the user stopped this task", "bones archive")
     }
-    if s.critic_stalled {
-        let next = bones_first.state.stuck(s.clone()) ?? ""
-        fail state_error(["the contract is blocked by the critic loop: the user has to decide".clone()], next, true)
-    }
     if s.locked is .Some(_) {
         fail st_one("already locked", "bones status")
     }
@@ -1116,33 +1110,30 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     if !e0.is_empty() {
         fail state_error(e0, "fix .bones/contract.json", false)
     }
+    let previous: Option<std.json.Value> = if s.lock_hash is .Some(_) {
+        match bones_first.state.last_locked(root, s) {
+            .Some(v) => .Some(v),
+            .None => fail st_one("contract.locked.json is missing or was changed by hand", "restore .bones/contract.locked.json from version control"),
+        }
+    } else {
+        .None
+    }
+    if previous is .Some(old) {
+        let moved = bones_first.state.moved_goal(s, old, c)
+        if !moved.is_empty() {
+            fail state_error(moved, "the goal is fixed by the first lock: put it back as in .bones/contract.locked.json", false)
+        }
+    }
     let ids: Vec<str> = []
     let ls = bones_first.state.layers_of(c.clone())
     for x in ls.clone() {
         ids.push(fstr_or(x, "id", ""))
     }
-    let c_small: bool = std.text.cmp(fstr_or(c.clone(), "size", ""), "small") == .Equal
-    if !c_small || !s.amends.is_empty() {
-        let dg_c = bones_first.io.digest(c.clone())
-        let mut_has_review: bool = false
-        match s.critic {
-            .Some(cr) => {
-                let same_c = match cr.contract {
-                    .Some(cc) => std.text.cmp(cc, dg_c) == .Equal,
-                    .None => false,
-                }
-                if same_c && !cr.open {
-                    mut_has_review = true
-                }
-            },
-            .None => {}
-        }
-        if !mut_has_review {
-            let mut_s = s.clone()
-            mut_s.critic = .None
-            let next = bones_first.state.plan_next(mut_s, c.clone())
-            fail st_one("this version of the contract has no passed review", next)
-        }
+    if bones_first.state.review_needed(s, c) {
+        let mut_s = s.clone()
+        mut_s.critic = .None
+        let next = bones_first.state.plan_next(mut_s, c.clone())
+        fail st_one("this version of the contract has no passed review", next)
     }
     if bones_first.state.rules_of(c.clone()).contains_str("conflicts") {
         match bones_first.evidence.conflict_problems(root.clone()) {
@@ -1171,7 +1162,7 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
             for x in lost {
                 problems.push("layer ${x} had failed attempts and is gone from the contract")
             }
-            fail state_error(problems, "keep its id (with fewer criteria if the user cut the task), or archive and start again", false)
+            fail state_error(problems, "keep its id", false)
         }
     } else {
         let base_map = bones_first.state.baseline(root.clone(), c.clone())?
@@ -1277,6 +1268,24 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     rec.push("replaces", replaces_o.finish())
     rec.push("where", where_o.finish())
     rec.push("prepared", prep_o.finish())
+    if s.critic_rounds > 0 {
+        let doubts: Vec<std.json.Value> = []
+        if s.critic is .Some(cr) {
+            for f in cr.findings {
+                if std.text.cmp(fstr_or(f, "status", "open"), "open") == .Equal {
+                    doubts.push(f.clone())
+                }
+            }
+        }
+        rec.push("doubts", jlist_values(doubts))
+    }
+    if previous is .Some(old) {
+        let now = bones_first.state.prepared_now(root, c)
+        let repaired = bones_first.state.repaired_checks(old, c, s.prepared, now)
+        if !repaired.is_empty() {
+            rec.push("repaired", jlist_values(repaired))
+        }
+    }
     record_cmd(root.clone(), "lock", rec.finish())?
     lines.push("Contract locked.".clone())
     let all_ls = bones_first.state.layers_of(c.clone())
@@ -1336,9 +1345,16 @@ priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines:
         let next = bones_first.state.plan_next(s.clone(), c.clone())
         fail st_one("the contract is not locked, just edit it", next)
     }
-    if s.escalated is .Some(_) || s.stopped is .Some(_) {
-        let next = bones_first.state.stuck(s.clone()) ?? "bones archive".clone()
-        fail state_error(["the decision belongs to the user first".clone()], next, true)
+    if s.stopped is .Some(_) {
+        fail state_error(["the user stopped this task"], "bones archive", true)
+    }
+    if s.escalated is .Some(_) {
+        fail state_error(["the work is unfinished: the contract stays as it is"], bones_first.state.UNFINISHED_NEXT.clone(), false)
+    }
+    let gone = bones_first.state.given_up_now(s, c)
+    if !gone.is_empty() {
+        let names = std.text.join(gone, ", ")
+        fail state_error(["${names} given up: the contract stays as it is"], "bones tasks", false)
     }
     let man = manifest_map(root.clone(), [])
     let dg = bones_first.io.digest(c.clone())
@@ -1366,6 +1382,14 @@ priv fn cmd_amend_impl(root: str, opts: bones_first.cli.AmendOptions, mut lines:
     let reason_trim = std.text.trim(opts.reason.clone())
     if std.text.char_count(reason_trim) < 15 {
         fail st_one("say why the contract has to change", "bones amend --reason \"...\"")
+    }
+    let old: std.json.Value = match bones_first.state.last_locked(root, s) {
+        .Some(v) => v,
+        .None => fail st_one("contract.locked.json is missing or was changed by hand", "restore .bones/contract.locked.json from version control"),
+    }
+    let moved = bones_first.state.moved_goal(s, old, c)
+    if !moved.is_empty() {
+        fail state_error(moved, "the goal is fixed by the first lock: put it back as in .bones/contract.locked.json", false)
     }
     let rec = std.json.object()
     rec.push("reason", .Str(opts.reason.clone()))
@@ -3726,16 +3750,22 @@ priv fn cmd_decide_impl(root: str, opts: bones_first.cli.DecideOptions, mut line
         .None => false,
     }
     let seen_by_nobody = std.text.cmp(opts.choice.clone(), "accept") == .Equal && !unrev.is_empty() && done_truthy
-    if s.critic_stalled && s.locked is .None && !(opts.choice == "retry" || opts.choice == "stop") {
-        fail state_error(["before the lock only retry or stop makes sense".clone()], "bones decide --choice retry|stop --quote \"their words\"", true)
+    let stuck_here: bool = bones_first.state.unfinished(s, c) is .Some(_)
+    if std.text.cmp(opts.choice.clone(), "stop") != .Equal && !stuck_here && !seen_by_nobody {
+        fail st_one("there is nothing to decide: the work is not unfinished", "bones status")
     }
-    if std.text.cmp(opts.choice.clone(), "stop") != .Equal && s.escalated is .None && !s.critic_stalled && !seen_by_nobody {
-        fail st_one("there is nothing to decide: no layer is escalated", "bones status")
+    let layer: Option<str> = if stuck_here {
+        match s.escalated {
+            .Some(l) => .Some(l.clone()),
+            .None => bones_first.state.current(s),
+        }
+    } else {
+        .None
     }
     let rec = std.json.object()
     rec.push("choice", .Str(opts.choice.clone()))
     rec.push("quote", .Str(opts.quote.clone()))
-    rec.push("layer", opt_json_str(s.escalated.clone()))
+    rec.push("layer", opt_json_str(layer))
     rec.push("unreviewed", jbool(seen_by_nobody))
     record_cmd(root.clone(), "decide", rec.finish())?
     if seen_by_nobody {
@@ -3772,7 +3802,10 @@ pub fn cmd_note(root: str, opts: bones_first.cli.NoteOptions) -> CommandResult n
 }
 
 priv fn cmd_pause_impl(root: str, opts: bones_first.cli.PauseOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bones_first.state.StateError } {
-    let _ = bones_first.state.load(root.clone())?
+    let loaded = bones_first.state.load(root.clone())?
+    if loaded.0.lock_hash is .Some(_) {
+        fail st_one("nothing waits for the user after the start", "decide it yourself, write it down with bones note \"...\", then bones status")
+    }
     if std.text.char_count(std.text.trim(opts.waiting_for.clone())) < 8 {
         fail st_one("say what you are waiting for", "bones pause --waiting-for \"...\"")
     }
@@ -3927,6 +3960,12 @@ priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
+    if bones_first.state.unfinished(s, c) is .Some(why) {
+        let path = bones_first.brief.report(root.clone(), .None)?
+        lines.push("UNFINISHED: ${why}. Report: ${path}")
+        lines.push("NEXT: report to the user from .bones/REPORT.md")
+        return
+    }
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     let done_truthy: bool = match s.done.clone() {
         .Some(dv) => bones_first.contract.truthy(dv),
@@ -3999,7 +4038,11 @@ priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.
     rec.push("info", fr.info.clone())
     rec.push("work", work.finish())
     record_cmd(root.clone(), "finish", rec.finish())?
-    lines.push("DONE. Report: ${path}")
+    if unreviewed(s).is_empty() {
+        lines.push("DONE. Report: ${path}")
+    } else {
+        lines.push("UNFINISHED: nobody except the worker has looked at it. Report: ${path}")
+    }
 }
 
 pub fn cmd_finish(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
@@ -4034,12 +4077,12 @@ priv fn cmd_alone_impl(root: str, opts: bones_first.cli.AloneOptions, mut lines:
         fail state_error(problems, "bones ask ${has[0]}", false)
     }
     if std.text.char_count(std.text.trim(opts.why.clone())) < 30 {
-        fail st_one("say in at least 30 characters what you tried to get a fresh context, and why the user cannot help", "bones alone --why \"...\"")
+        fail st_one("say in at least 30 characters what you tried to get a fresh context", "bones alone --why \"...\"")
     }
     let rec = std.json.object()
     rec.push("why", .Str(opts.why.clone()))
     record_cmd(root.clone(), "alone", rec.finish())?
-    lines.push("Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.")
+    lines.push("Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the work counts as unfinished and the gate stays shut.")
 }
 
 pub fn cmd_alone(root: str, opts: bones_first.cli.AloneOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -4062,6 +4105,9 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
+    if bones_first.state.unfinished(s, c) is .Some(why) {
+        fail st_one("unfinished, this is not a pass: ${why}", bones_first.state.UNFINISHED_NEXT.clone())
+    }
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     let done_opt = s.done.clone()
     if !done_value_truthy(done_opt.clone()) {
@@ -4078,7 +4124,7 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
         .None => false,
     }
     if !unrev.is_empty() && !unreviewed_ok {
-        fail state_error(["finished, but nobody except the worker has looked at it".clone()], UNREVIEWED.clone(), true)
+        fail state_error(["unfinished, this is not a pass: nobody except the worker has looked at it"], UNREVIEWED.clone(), false)
     }
     if opts.rerun {
         let fr = bones_first.checks.run_final(root.clone(), s.clone(), c.clone(), true)?
@@ -4159,6 +4205,9 @@ priv fn hook_load_waiting(root: str) -> Result<bool, bones_first.state.StateErro
     let loaded = match try bones_first.state.load(root.clone()) {
         .Ok(v) => v,
         .Err(e) => return .Err(e),
+    }
+    if bones_first.state.unfinished(loaded.0, loaded.1) is .Some(_) {
+        return .Ok(true)
     }
     match try bones_first.state.require_locked(loaded.0.clone(), loaded.1.clone(), false) {
         .Ok(_) => {}
@@ -4253,7 +4302,7 @@ pub fn cmd_hook_stop(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env
         .Err(er) => return failed_after([], io_write_error(er, "check .bones/hook.json")),
     }
     CommandResult {
-        stderr_lines: ["bones-first: the task is not finished. Run `bones status` and do the NEXT step. If you need the user, run `bones pause --waiting-for \"...\"` and ask.".clone()],
+        stderr_lines: ["bones-first: the task is not finished. Run `bones status` and do the NEXT step. Nothing waits for the user: decide it yourself.".clone()],
         exit_code: 2,
     }
 }

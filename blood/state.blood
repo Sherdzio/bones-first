@@ -2,6 +2,8 @@ namespace bones_first.state
 
 pub const MAX_ROUNDS: u64 = 3
 pub const MAX_ANALYSES: u64 = 3
+pub const MAX_REVIEWS: u64 = 2
+pub const UNFINISHED_NEXT: str = "bones finish, then report to the user from .bones/REPORT.md"
 pub const ASK_ROLES: str = "ask the USER for each role (critic, worker, verifier): which model, from which provider, and started how - by you as a fresh subagent, or by a command of its own? Then bones roles --set ROLE NAME [COMMAND] for each, bones roles --test, and init again. Details: references/models.md"
 
 @derive(Eq)
@@ -22,6 +24,7 @@ pub struct CriticReview {
     pub open: bool
     pub findings: Vec<std.json.Value>
     pub by: Option<str>
+    pub proof: Option<str>
     pub raw: std.json.Value
 }
 
@@ -76,7 +79,11 @@ pub struct State {
     pub defs: Map<str, str> = []
     pub critic: Option<CriticReview> = .None
     pub critic_rounds: u64 = 0
-    pub critic_stalled: bool = false
+    pub carried: Vec<std.json.Value> = []
+    pub repaired: Vec<std.json.Value> = []
+    pub look_up: bool = false
+    pub cut_only: bool = false
+    pub proof_unseen: bool = false
     pub closed: Map<str, Closed> = []
     pub verdicts: Map<str, Verdict> = []
     pub rounds: Map<str, u64> = []
@@ -533,6 +540,9 @@ pub fn replay(log: [std.json.Value]) -> State {
         if std.text.cmp(t, "pause") != .Equal {
             s.paused = .None
         }
+        if std.text.cmp(t, "note") != .Equal {
+            s.look_up = std.text.cmp(t, "close") == .Equal
+        }
         let mut_vd_bad: bool = false
         if std.text.cmp(t, "verdict") == .Equal {
             for v in f_list(d, "verdicts") {
@@ -570,6 +580,7 @@ pub fn replay(log: [std.json.Value]) -> State {
                 open: ftruthy(d, "open"),
                 findings: findings.clone(),
                 by: fstr(d, "by"),
+                proof: fstr(d, "proof"),
                 raw: d.clone(),
             })
             s.critic_rounds += 1
@@ -646,10 +657,6 @@ pub fn replay(log: [std.json.Value]) -> State {
                     .None => TaskState {},
                 }
                 if !now.contains_str(k) {
-                    if (std.text.cmp(tv.state, "running") == .Equal || std.text.cmp(tv.state, "open") == .Equal)
-                        && tv.fails >= MAX_ROUNDS && s.escalated.is_none() {
-                        s.diagnose = .Some(tv.layer.clone())
-                    }
                     let _ = s.tasks.shift_remove(k)
                     continue
                 }
@@ -725,6 +732,12 @@ pub fn replay(log: [std.json.Value]) -> State {
             s.defs = defs
             s.critic_rounds = 0
             s.done = .None
+            if bones_first.contract.has_field(d, "doubts") {
+                s.carried = f_list(d, "doubts")
+            }
+            for x in f_list(d, "repaired") {
+                s.repaired.push(x.clone())
+            }
             if s.diagnose is .Some(dg) {
                 if !vec_contains(s.order, dg) {
                     s.diagnose = .None
@@ -892,9 +905,6 @@ pub fn replay(log: [std.json.Value]) -> State {
         } else if std.text.cmp(t, "decide") == .Equal {
             s.decisions.push(d.clone())
             let choice = fstr_or(d, "choice", "")
-            if s.locked.is_none() && std.text.cmp(choice, "retry") == .Equal {
-                s.critic_rounds = 0
-            }
             let lid: Option<str> = .None
             if s.escalated is .Some(esc) {
                 if !esc.is_empty() {
@@ -1123,37 +1133,6 @@ pub fn replay(log: [std.json.Value]) -> State {
             s.done = .Some(d.clone())
         }
     }
-    s.critic_stalled = s.locked.is_none() && s.stopped.is_none()
-        && match s.critic {
-            .Some(c) => c.open,
-            .None => false,
-        }
-        && s.critic_rounds >= MAX_ROUNDS * MAX_ANALYSES
-    if s.locked.is_some() && s.diagnose.is_none() && s.escalated.is_none() {
-        if current(s) is .Some(cur) {
-            let any_failed: bool = false
-            for k in s.tasks.keys_view() {
-                if s.tasks.lookup_str(k) is .Some(tv) {
-                    if std.text.cmp(tv.layer, cur) == .Equal
-                        && (std.text.cmp(tv.state, "running") == .Equal || std.text.cmp(tv.state, "open") == .Equal)
-                        && tv.fails >= MAX_ROUNDS {
-                        any_failed = true
-                    }
-                }
-            }
-            if any_failed {
-                let n_analyses: u64 = 0
-                if s.analyses.lookup_str(cur) is .Some(ds) {
-                    n_analyses = ds.len()
-                }
-                if n_analyses >= MAX_ANALYSES {
-                    s.escalated = .Some(cur)
-                } else {
-                    s.diagnose = .Some(cur)
-                }
-            }
-        }
-    }
     s
 }
 
@@ -1265,7 +1244,383 @@ pub fn load(root: str) -> (State, std.json.Value) needs { std.sys.Fs, std.sys.En
     let rules = rules_of(c)
     let conflicts_path: str = bones_first.io.P(root, ["conflicts.json"])
     s.look_first = rules.contains_str("conflicts") && !path_is_file(conflicts_path)
+    let amended: bool = s.locked is .None && s.lock_hash is .Some(_)
+    if amended {
+        if last_locked(root, s) is .Some(old) {
+            let now = prepared_now(root, c)
+            let same_prepared: bool = std.text.cmp(
+                proof_digest(old, now), proof_digest(old, s.prepared)) == .Equal
+            s.cut_only = same_prepared
+                && std.text.cmp(without_cut(old), without_cut(c)) == .Equal
+            let proof = proof_digest(c, now)
+            if std.text.cmp(proof, proof_digest(old, s.prepared)) != .Equal {
+                let seen: bool = match s.critic {
+                    .Some(cr) => match cr.proof {
+                        .Some(p) => std.text.cmp(p, proof) == .Equal,
+                        .None => false,
+                    },
+                    .None => false,
+                }
+                s.proof_unseen = !seen
+            }
+        }
+    }
     (s, c)
+}
+
+pub fn last_locked(root: str, s: State) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let want: str = s.lock_hash ?? {
+        return .None
+    }
+    let path: str = bones_first.io.P(root, ["contract.locked.json"])
+    match try bones_first.io.read_json(path, "locked contract") {
+        .Ok(v) => if std.text.cmp(bones_first.io.digest(v), want) == .Equal {
+            .Some(v)
+        } else {
+            .None
+        },
+        .Err(_) => .None,
+    }
+}
+
+pub fn prepared_now(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.Fs } {
+    let patterns = f_str_list(c, "prepared")
+    let out: Map<str, str> = Map.new()
+    for p in bones_first.io.manifest(root, []) {
+        if bones_first.io.matches(p.0.clone(), patterns) {
+            out.insert(p.0.clone(), p.1.clone())
+        }
+    }
+    out
+}
+
+priv fn criteria_of(c: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for layer in layers_of(c) {
+        for k in f_list(layer, "criteria") {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+pub fn proof_digest(c: std.json.Value, prepared: Map<str, str>) -> str {
+    let o = std.json.object()
+    for k in criteria_of(c) {
+        let one = std.json.object()
+        one.push("check", fget(k, "check"))
+        one.push("expect", fget(k, "expect"))
+        o.push(fstr_or(k, "id", ""), one.finish())
+    }
+    let files = std.json.object()
+    for name in prepared.keys_view() {
+        if prepared.lookup_str(name) is .Some(h) {
+            files.push(name.clone(), str_value(h))
+        }
+    }
+    let all = std.json.object()
+    all.push("criteria", o.finish())
+    all.push("prepared", files.finish())
+    bones_first.io.digest(all.finish())
+}
+
+priv fn without_keys(v: std.json.Value, drop: [str]) -> std.json.Value {
+    match v {
+        .Object { keys: ks, values: vs } => {
+            let o = std.json.object()
+            for i in 0..ks.len() {
+                let k = std.buf.get(ks, i)
+                if !vec_contains(drop, k) {
+                    o.push(k.clone(), std.buf.get(vs, i).clone())
+                }
+            }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn without_cut(c: std.json.Value) -> str {
+    let layers = std.json.Value.parse("[]") ?? .Null
+    let parts: Vec<str> = []
+    for layer in layers_of(c) {
+        parts.push(bones_first.io.digest(without_keys(layer, ["tasks", "touch"])))
+    }
+    let top = without_keys(c, ["layers", "max_parallel", "why_no_split"])
+    let out = bones_first.io.digest(top)
+    for p in parts {
+        out.push(p)
+    }
+    out
+}
+
+priv fn same_field(a: std.json.Value, b: std.json.Value, key: str) -> bool {
+    std.text.cmp(bones_first.io.digest(fget(a, key)), bones_first.io.digest(fget(b, key))) == .Equal
+}
+
+priv fn missing_from(old: std.json.Value, new: std.json.Value, key: str) -> Vec<str> {
+    let have = f_str_list(new, key)
+    let out: Vec<str> = []
+    for p in f_str_list(old, key) {
+        if !vec_contains(have, p) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+pub fn moved_goal(s: State, old: std.json.Value, new: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["goal", "kind", "rules", "results"] {
+        if !same_field(old, new, key) {
+            out.push("${key} may not change after the lock")
+        }
+    }
+    for p in missing_from(old, new, "in_scope") {
+        out.push("in_scope may not get smaller: ${p} is gone")
+    }
+    for p in missing_from(old, new, "read_fully") {
+        out.push("read_fully may not get smaller: ${p} is gone")
+    }
+    for p in missing_from(new, old, "ignore") {
+        out.push("ignore may not grow after the lock: ${p}")
+    }
+    if ftruthy(new, "allow_self_review") && !ftruthy(old, "allow_self_review") {
+        out.push("allow_self_review may not be switched on after the lock")
+    }
+    if !same_field(old, new, "max_unverified_share") {
+        out.push("max_unverified_share may not change after the lock")
+    }
+    let now = criteria_of(new)
+    for k in criteria_of(old) {
+        let id = fstr_or(k, "id", "")
+        let found: Option<std.json.Value> = .None
+        for n in now {
+            if std.text.cmp(fstr_or(n, "id", ""), id) == .Equal {
+                found = .Some(n.clone())
+                break
+            }
+        }
+        let n: std.json.Value = match found {
+            .Some(v) => v,
+            .None => {
+                out.push("criterion ${id} may not be removed")
+                continue
+            }
+        }
+        for key in ["text", "judge", "result", "must_fail"] {
+            if !same_field(k, n, key) {
+                out.push("${key} of criterion ${id} may not change")
+            }
+        }
+        for p in missing_from(k, n, "watch") {
+            out.push("watch of criterion ${id} may not get smaller: ${p} is gone")
+        }
+    }
+    let cards: std.Set<str> = std.Set.new()
+    for layer in layers_of(new) {
+        for t in tasks_of(layer) {
+            let _ = cards.insert(fstr_or(t, "id", ""))
+        }
+    }
+    for tid in s.tasks.keys_view() {
+        if s.tasks.lookup_str(tid) is .Some(tv) {
+            if tv.fails > 0 && std.text.cmp(tv.state, "done") != .Equal && !cards.contains_str(tid) {
+                out.push("task ${tid} had failed attempts and is gone from the contract: keep its id")
+            }
+        }
+    }
+    out
+}
+
+pub fn repaired_checks(old: std.json.Value, new: std.json.Value, was: Map<str, str>, now: Map<str, str>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let fresh = criteria_of(new)
+    for k in criteria_of(old) {
+        let id = fstr_or(k, "id", "")
+        for n in fresh {
+            if std.text.cmp(fstr_or(n, "id", ""), id) == .Equal && !same_field(k, n, "check") {
+                let o = std.json.object()
+                o.push("id", str_value(id))
+                o.push("was", fget(k, "check"))
+                o.push("now", fget(n, "check"))
+                out.push(o.finish())
+            }
+        }
+    }
+    for name in was.keys_view() {
+        let before: str = was.lookup_str(name) ?? ""
+        let after: str = now.lookup_str(name) ?? ""
+        if std.text.cmp(before, after) != .Equal {
+            let o = std.json.object()
+            o.push("file", str_value(name.clone()))
+            out.push(o.finish())
+        }
+    }
+    out
+}
+
+pub fn given_up(s: State, tid: str) -> bool {
+    match s.tasks.lookup_str(tid) {
+        .Some(tv) => tv.fails >= MAX_ROUNDS && std.text.cmp(tv.state, "done") != .Equal,
+        .None => false,
+    }
+}
+
+pub fn given_up_now(s: State, c: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = current(s) ?? {
+        return out
+    }
+    for layer in layers_of(c) {
+        if std.text.cmp(fstr_or(layer, "id", ""), cur) == .Equal {
+            for t in tasks_of(layer) {
+                let tid = fstr_or(t, "id", "")
+                if given_up(s, tid) {
+                    out.push(tid)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn unfinished(s: State, c: std.json.Value) -> Option<str> {
+    if s.stopped is .Some(_) {
+        return .None
+    }
+    if s.escalated is .Some(lid) {
+        return .Some("layer ${lid}: ${MAX_ANALYSES} searches and ${MAX_ANALYSES * MAX_ROUNDS} repairs did not solve it")
+    }
+    if s.locked is .None {
+        return .None
+    }
+    if s.done is .Some(_) {
+        return .None
+    }
+    let gone = given_up_now(s, c)
+    if gone.is_empty() {
+        return .None
+    }
+    let cur: str = current(s) ?? ""
+    let cards: Vec<std.json.Value> = []
+    for layer in layers_of(c) {
+        if std.text.cmp(fstr_or(layer, "id", ""), cur) == .Equal {
+            cards = tasks_of(layer)
+        }
+    }
+    let blocked: std.Set<str> = std.Set.new()
+    for g in gone {
+        let _ = blocked.insert(g.clone())
+    }
+    let grew: bool = true
+    while grew {
+        grew = false
+        for t in cards {
+            let tid = fstr_or(t, "id", "")
+            if blocked.contains_str(tid) {
+                continue
+            }
+            for n in f_str_list(t, "needs") {
+                if blocked.contains_str(n) {
+                    let _ = blocked.insert(tid.clone())
+                    grew = true
+                    break
+                }
+            }
+        }
+    }
+    for t in cards {
+        let tid = fstr_or(t, "id", "")
+        let done: bool = match s.tasks.lookup_str(tid) {
+            .Some(tv) => std.text.cmp(tv.state, "done") == .Equal,
+            .None => false,
+        }
+        if !done && !blocked.contains_str(tid) {
+            return .None
+        }
+    }
+    let names = std.text.join(gone, ", ")
+    .Some("layer ${cur}: given up after ${MAX_ROUNDS} failed attempts: ${names}")
+}
+
+pub fn review_needed(s: State, c: std.json.Value) -> bool {
+    if s.proof_unseen {
+        return true
+    }
+    if s.cut_only {
+        return false
+    }
+    let size_small: bool = match fstr(c, "size") {
+        .Some(sz) => std.text.cmp(sz, "small") == .Equal,
+        .None => false,
+    }
+    if size_small && s.amends.is_empty() {
+        return false
+    }
+    if s.critic_rounds >= MAX_REVIEWS {
+        return false
+    }
+    let dg = bones_first.io.digest(c)
+    match s.critic {
+        .Some(cr) => match cr.contract {
+            .Some(cc) => std.text.cmp(cc, dg) != .Equal || cr.open,
+            .None => true,
+        },
+        .None => true,
+    }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || b == '-'
+}
+
+priv fn names_word(text: str, word: str) -> bool {
+    if word.is_empty() {
+        return false
+    }
+    let from: u64 = 0
+    while true {
+        let at: u64 = text.find_from(word, from) catch {
+            NotFound {} => return false,
+        }
+        let end = at + word.len()
+        let before: bool = at > 0 && is_word_byte(text.byte(at - 1))
+        let after: bool = end < text.len() && is_word_byte(text.byte(end))
+        if !before && !after {
+            return true
+        }
+        from = at + 1
+    }
+    false
+}
+
+pub fn doubts_for(s: State, c: std.json.Value, task: Option<str>) -> Vec<std.json.Value> {
+    let ids: Vec<str> = []
+    for layer in layers_of(c) {
+        for t in tasks_of(layer) {
+            ids.push(fstr_or(t, "id", ""))
+        }
+    }
+    let out: Vec<std.json.Value> = []
+    for f in s.carried {
+        let named: Vec<str> = []
+        let given = fstr_or(f, "task", "")
+        let claim = fstr_or(f, "claim", "")
+        for id in ids {
+            if std.text.cmp(id, given) == .Equal || names_word(claim, id) {
+                named.push(id.clone())
+            }
+        }
+        let wanted: bool = named.is_empty() || match task {
+            .Some(tid) => vec_contains(named, tid),
+            .None => false,
+        }
+        if wanted {
+            out.push(f.clone())
+        }
+    }
+    out
 }
 
 pub fn baseline(root: str, c: std.json.Value) -> Map<str, str> needs { std.sys.Fs } fails { StateError } {
@@ -1433,10 +1788,7 @@ pub fn via_for(s: State, role: str) -> str needs { std.sys.Env, std.sys.Fs } {
 
 pub fn stuck(s: State) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if s.escalated is .Some(_) {
-        return .Some("show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\"".clone())
-    }
-    if s.critic_stalled {
-        return .Some("show the user the findings and what was tried, then bones decide --choice retry|stop --quote \"their words\"".clone())
+        return .Some(UNFINISHED_NEXT.clone())
     }
     if s.diagnose is .Some(_) {
         let out = "stop repairing. "
@@ -1470,19 +1822,8 @@ pub fn require_locked(s: State, c: std.json.Value, diagnosing: bool) needs { std
             user: false,
         }
     }
-    if s.escalated is .Some(lid) {
-        let msg = "layer "
-        msg.push(lid)
-        msg.push(": ")
-        msg.push_u64(MAX_ANALYSES)
-        msg.push(" searches and ")
-        msg.push_u64(MAX_ANALYSES * MAX_ROUNDS)
-        msg.push(" repairs did not solve it")
-        fail StateError {
-            problems: [msg],
-            next: stuck(s) ?? "",
-            user: true,
-        }
+    if unfinished(s, c) is .Some(why) {
+        fail StateError { problems: ["unfinished: ${why}"], next: UNFINISHED_NEXT.clone(), user: false }
     }
     if s.diagnose is .Some(lid) && !diagnosing {
         let msg = ""
@@ -1502,9 +1843,6 @@ pub fn require_locked(s: State, c: std.json.Value, diagnosing: bool) needs { std
 }
 
 pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
-    if s.critic_stalled {
-        return stuck(s) ?? "bones decide --choice retry|stop --quote \"their words\""
-    }
     let request: str = match s.request {
         .Some(r) => r.clone(),
         .None => "",
@@ -1512,12 +1850,7 @@ pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sy
     if !bones_first.contract.contract_problems(c, request).is_empty() {
         return "fill in .bones/contract.json, then bones status"
     }
-    let size_small: bool = match fstr(c, "size") {
-        .Some(sz) => std.text.cmp(sz, "small") == .Equal,
-        .None => false,
-    }
-    let amends_any: bool = !s.amends.is_empty()
-    if (!size_small || amends_any) {
+    if review_needed(s, c) {
         let dg = bones_first.io.digest(c)
         let reviewed_same: bool = match s.critic {
             .Some(cr) => match cr.contract {
@@ -1526,19 +1859,13 @@ pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sy
             },
             .None => false,
         }
-        if !reviewed_same {
-            if s.look_first {
-                return "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones status"
-            }
-            return via_for(s, "critic")
+        if reviewed_same && !s.proof_unseen {
+            return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
         }
-    }
-    let critic_open: bool = match s.critic {
-        .Some(cr) => cr.open,
-        .None => false,
-    }
-    if critic_open {
-        return "solve the critic's open findings in .bones/contract.json, then have it reviewed again"
+        if s.look_first {
+            return "look for conflicts with what already exists and write .bones/conflicts.json (dependents, dependencies, names, settings, data: references/contract.md), then bones status"
+        }
+        return via_for(s, "critic")
     }
     "bones lock"
 }

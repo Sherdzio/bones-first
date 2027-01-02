@@ -713,9 +713,10 @@ test "alone amend reopen decide retry and nested user routing" {
         setup_project(root.clone(), c.clone(), true, false)?
 
         let c2 = parse_j(STANDARD_CONTRACT)
-        let changed = std.text.replace(STANDARD_CONTRACT, "The report page shows the greeting clearly", "The report page shows the updated greeting clearly")
+        let changed = std.text.replace(STANDARD_CONTRACT, "\"out_of_scope\":[]", "\"out_of_scope\":[\"printing\"]")
+        assert changed != STANDARD_CONTRACT
         put_text(root.clone(), ".bones/contract.json", changed.clone())?
-        let (amc, amo, ame) = run_cli(["--root".clone(), root.clone(), "amend".clone(), "--reason".clone(), "The goal now names the updated greeting shown on the page".clone()])?
+        let (amc, amo, ame) = run_cli(["--root".clone(), root.clone(), "amend".clone(), "--reason".clone(), "Printing is now named as not part of this task".clone()])?
         assert amc == 0 && ame == ""
         assert amo == "Amendment recorded; it will be shown in the report.\nNEXT: bones brief critic -> give it to a fresh reviewer -> bones critic FILE\n"
         let _ = c2
@@ -729,11 +730,11 @@ test "alone amend reopen decide retry and nested user routing" {
 
         let (drc, dro, dre) = run_cli(["--root".clone(), root.clone(), "decide".clone(), "--choice".clone(), "retry".clone(), "--quote".clone(), "try again please".clone()])?
         assert drc == 1 && dre == ""
-        assert dro == "PROBLEM: there is nothing to decide: no layer is escalated\nNEXT: bones status\n"
+        assert dro == "PROBLEM: there is nothing to decide: the work is not unfinished\nNEXT: bones status\n"
 
         let (alc, alo, ale) = run_cli(["--root".clone(), root.clone(), "alone".clone(), "--why".clone(), "No fresh context is available and the user cannot help with reviews now".clone()])?
         assert alc == 0 && ale == ""
-        assert std.text.starts_with(alo.clone(), "Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the gate stays shut until the user accepts work that nobody else has seen.\n")
+        assert std.text.starts_with(alo.clone(), "Recorded. Do the reviews yourself now, honestly and as a separate step (by: your name). Everything else stays compulsory. At the end the work counts as unfinished and the gate stays shut.\n")
         assert std.text.contains(alo.clone(), "STATE: planning\nNEXT: no fresh context can be had, so do it yourself, honestly and as a separate step: bones brief critic, save the JSON, bones critic FILE\n")
 
         let parent = join_path(tmp.clone(), "parent")
@@ -773,8 +774,6 @@ test "alone amend reopen decide retry and nested user routing" {
         }
         let (nc, no, ne) = run_cli(["--root".clone(), child.clone(), "amend".clone(), "--reason".clone(), "The user has to decide how this layer should be repaired now".clone()])?
         assert nc == 1 && ne == ""
-        let mep = "${script} --root \"${parent}\"".clone()
-        let want_next = "${mep} tell T1 blocked \"what was tried and what has to be decided\", then ${mep} inbox T1 --wait 600; with the answer: show the user what was tried, then bones decide --choice retry|accept|stop --quote \"their words\""
-        assert no == "PROBLEM: the decision belongs to the user first\nNEXT: ${want_next}\n"
+        assert no == "PROBLEM: the work is unfinished: the contract stays as it is\nNEXT: bones finish, then report to the user from .bones/REPORT.md\n"
     }
 }

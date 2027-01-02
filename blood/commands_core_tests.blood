@@ -414,7 +414,7 @@ test "critic bad review serious finding disappeared and accepted" {
 
 
 test "lock happy path errors and early changes" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-lock")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -496,7 +496,7 @@ test "amend unchanged short and recorded" {
 
 
 test "check success failure and dry fail" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-check-ok")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -563,7 +563,7 @@ test "check success failure and dry fail" {
 }
 
 test "check dry judge and missing verdict" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t4 = std.test.TempDir.with_prefix("cmd-core-check-dryj")?
         defer std.test.TempDir.close_quiet(move t4)
         let root4: str = t4.path()
@@ -779,7 +779,7 @@ priv fn diagnosis_obj(dg: str, proof: std.json.Value) -> std.json.Value {
 }
 
 test "diagnose bad proof failure and accepted" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-diag")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -853,7 +853,7 @@ test "diagnose bad proof failure and accepted" {
 
 
 test "run and out golden cases" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-run")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1132,7 +1132,7 @@ test "claims add report and cover" {
 
 
 test "finish success open again and broken" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-finish")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1232,7 +1232,7 @@ test "alone success already recorded and command refused" {
 
 
 test "gate pass changes unreviewed and rerun" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-gate")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1358,7 +1358,7 @@ test "hook stop writes memo and respects paused planning env" {
 }
 
 test "archive unfinished stopped and moves files" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-archive")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -1394,7 +1394,7 @@ test "archive unfinished stopped and moves files" {
 }
 
 test "lock prints a recheck hint for overlapping later layers" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-core-hint")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

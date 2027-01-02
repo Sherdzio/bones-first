@@ -655,7 +655,7 @@ priv fn untagged_all_finish_lines() -> Vec<str> {
 
 
 test "tasks list start allow and errors" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-task-start")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -782,7 +782,7 @@ priv fn vec_strings_2(items: [str]) -> Vec<str> {
 }
 
 test "task command handover done sync again and errors" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-task-finish")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -964,7 +964,7 @@ priv fn delayed_marker_cmd() -> str needs { std.sys.Env } {
 }
 
 test "spawn runs tasks and handles exit codes timeouts and retries" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-ok")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1006,7 +1006,7 @@ test "spawn runs tasks and handles exit codes timeouts and retries" {
 }
 
 test "spawn runs ready tasks in parallel up to max_parallel" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-par")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1057,11 +1057,11 @@ test "spawn on_term kills registered children and returns 143" {
         let pid_s = ""
         pid_s.push_u64(pid)
         let agents = std.json.object()
-        agents.push(pid_s, .Str("1".clone()))
+        agents.push(pid_s, .Str(bones_first.io.started(pid) ?? ""))
         let top = std.json.object()
         top.push("children", agents.finish())
         bones_first.io.write_json(spawn_json.clone(), top.finish())?
-        let code = bones_first.commands_tasks.on_term()
+        let code = bones_first.commands_tasks.on_term(root.clone())
         assert code == 143
         std.sys.Clock.sleep(std.time.millis(1600))
         let marker = std.path.join_in(std.path.host_flavor(), root.clone(), "marker.txt")
@@ -1071,7 +1071,7 @@ test "spawn on_term kills registered children and returns 143" {
 }
 
 test "spawn kills orphaned children listed in spawn.json" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-orphan")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1112,7 +1112,7 @@ test "spawn kills orphaned children listed in spawn.json" {
 }
 
 test "spawn leaves alone a process that only has the number of an old worker" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-stranger")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1153,7 +1153,7 @@ test "spawn leaves alone a process that only has the number of an old worker" {
 }
 
 test "spawn refusals and exhausted turns" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-err")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -1260,7 +1260,7 @@ test "spawn refusals and exhausted turns" {
 }
 
 test "spawn does not start while another scheduler holds the lock of the file itself" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("cmd-spawn-two")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()

@@ -370,7 +370,7 @@ priv fn error_shows_output(e: bones_first.state.StateError, name: str) -> bool {
     error_not_answered(e.clone(), name) || error_no_json(e)
 }
 
-priv fn ask_submit(root: str, role: str, path: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn ask_submit(root: str, role: str, path: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     let opts = bones_first.cli.FileOptions { file: path.clone() }
     if std.text.cmp(role.clone(), "critic") == .Equal {
         return bones_first.commands_core.cmd_critic(root.clone(), opts)
@@ -406,7 +406,7 @@ priv fn wrap_ask_error(role: str, path: str, result: bones_first.commands_core.C
     }
 }
 
-priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     let role = opts.role.clone()
     let ask_opts = bones_first.brief.AskOptions {
         role: role.clone(),
@@ -512,7 +512,7 @@ priv fn dispatch_ask(root: str, opts: bones_first.cli.AskOptions) -> i32 needs {
 }
 
 
-priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocation) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     match inv {
         .Init(opts) => process_core(root.clone(), bones_first.commands_core.cmd_init(root_arg.clone(), opts)),
         .Status => match try bones_first.commands_tasks.cmd_status(root.clone()) {
@@ -639,7 +639,7 @@ priv fn dispatch(root_arg: Option<str>, root: str, inv: bones_first.cli.Invocati
     }
 }
 
-pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+pub fn run(argv: [str]) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
     let parsed = match bones_first.cli.parse(argv) {
         .Ok(p) => p,
         .Err(e) => {

@@ -422,7 +422,7 @@ test "save_mark fresh golden" {
 
 
 test "evaluate golden commands cards criteria verdict missing" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-a")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -448,7 +448,7 @@ test "evaluate golden commands cards criteria verdict missing" {
 }
 
 test "evaluate reruns failing task check alone" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-e")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -469,7 +469,7 @@ test "evaluate reruns failing task check alone" {
 }
 
 test "evaluate golden dirty rewrite loop" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-b")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -491,7 +491,7 @@ test "evaluate golden dirty rewrite loop" {
 }
 
 test "evaluate golden fresh at_finish stale and accepted skip" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-eval-c")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -615,7 +615,7 @@ test "seen_faults golden failures only" {
 }
 
 test "run_final golden elsewhere and guards" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("chk-runfinal")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()

@@ -559,3 +559,30 @@ test "read_json says that Infinity and NaN are not allowed" {
         assert other.starts_with("config is not valid JSON: ") && !other.contains("not allowed")
     }
 }
+
+test "a signal that asks the program to stop ends the running command" {
+    provide { std.sys.Host } {
+        if !std.sys.host_is_windows() {
+            let t = std.test.TempDir.with_prefix("bones-io-stop")?
+            defer std.test.TempDir.close_quiet(move t)
+            let root: str = t.path()
+            for name in ["TERM", "INT"] {
+                let watcher = watch_stop()
+                defer unwatch_stop(move watcher)
+                let spec = JobSpec {
+                    id: "stop".clone(),
+                    cmd: "kill -${name} $$PPID; sleep 2; echo alive > marker.txt",
+                    root: root.clone(),
+                    timeout_s: 20,
+                    text_in: .None,
+                    env: [],
+                    uses: [],
+                }
+                let res = wait_job(start_job(spec)?, watcher)
+                assert res.stopped
+            }
+            std.sys.Clock.sleep(std.time.millis(2300))
+            assert !std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), root, "marker.txt"))?
+        }
+    }
+}

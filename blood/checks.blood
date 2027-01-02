@@ -386,7 +386,7 @@ priv fn criterion_outcome(k: std.json.Value, keep_root: str, cmd: str, timeout: 
     }
 }
 
-pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+pub fn run_criterion(k: std.json.Value, root: str, keep_in: Option<str>) -> CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
     let cmd: str = fstr_or(k, "check", "")
     let timeout: u64 = timeout_of(k)
     let noenv: [(str, Option<str>)] = []
@@ -414,7 +414,7 @@ priv fn cpu_guess() -> u64 needs { std.sys.Env } {
     }
 }
 
-pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+pub fn run_together(cards: [std.json.Value], root: str) -> Map<str, CriterionResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
     let out: Map<str, CriterionResult> = Map.new()
     let n: u64 = cards.len()
     if n == 0 {
@@ -877,7 +877,7 @@ pub fn save_mark(root: str, c: std.json.Value, working_on: Option<str>) needs { 
     }
 }
 
-pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: str, final: bool) -> EvalResult needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn evaluate(root: str, s: bones_first.state.State, c: std.json.Value, upto: str, final: bool) -> EvalResult needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
     let ls = bones_first.state.layers_of(c)
     let ids: Vec<str> = []
     for x in ls {
@@ -1181,7 +1181,7 @@ pub fn final_problems(root: str, c: std.json.Value) -> (Vec<str>, std.json.Value
     (e, info)
 }
 
-pub fn run_final(root: str, s: bones_first.state.State, c: std.json.Value, elsewhere: bool) -> FinalResult needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn run_final(root: str, s: bones_first.state.State, c: std.json.Value, elsewhere: bool) -> FinalResult needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
     let last_layer: str = if s.order.len() > 0 { s.order[s.order.len() - 1].clone() } else { "" }
     let ev = evaluate(root, s, c.clone(), last_layer.clone(), true)?
     let g: Vec<str> = []

@@ -176,7 +176,7 @@ priv fn lines_of(text: str) -> Vec<str> {
     out
 }
 
-priv fn run_cli(argv: [str]) -> (i32, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+priv fn run_cli(argv: [str]) -> (i32, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Signals } fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let code = bones_first.run(argv)
@@ -204,7 +204,7 @@ priv fn script_command(dir: str, name: str, windows: str, posix: str) -> str nee
 }
 
 test "help version parse errors and rootless behavior" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-basic")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -268,7 +268,7 @@ test "help version parse errors and rootless behavior" {
 
 
 test "critic and lock use real evidence checks" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-evidence")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -307,7 +307,7 @@ test "critic and lock use real evidence checks" {
 
 
 test "init status roles critic lock check verdict finish gate report end to end" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-happy")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -425,7 +425,7 @@ test "init status roles critic lock check verdict finish gate report end to end"
 
 
 test "run out note pause cover claims amend reopen archive and errors" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-core")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -492,7 +492,7 @@ test "run out note pause cover claims amend reopen archive and errors" {
 
 
 test "roles tell inbox reply wait and ask worker/critic dispatch" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-ask")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -669,7 +669,7 @@ test "roles tell inbox reply wait and ask worker/critic dispatch" {
 
 
 test "task start allow spawn command dispatch and small graph" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-tasks")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()
@@ -708,7 +708,7 @@ test "task start allow spawn command dispatch and small graph" {
 }
 
 test "alone amend reopen decide retry and nested user routing" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("main-edges")?
         defer std.test.TempDir.close_quiet(move t)
         let tmp: str = t.path()

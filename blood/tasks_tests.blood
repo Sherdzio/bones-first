@@ -351,7 +351,7 @@ test "put_back journal values and stdout golden" {
 }
 
 test "begin_merging recovers interrupted journal" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-tasks-journal")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
@@ -615,7 +615,7 @@ test "nested problems and changed outside writes" {
 }
 
 test "allow files spawning and show tasks" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-tasks-allow")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()

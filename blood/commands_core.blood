@@ -1106,7 +1106,7 @@ pub fn cmd_critic(root: str, opts: bones_first.cli.FileOptions) -> CommandResult
 }
 
 
-priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -1325,7 +1325,7 @@ priv fn cmd_lock_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sy
     }
 }
 
-pub fn cmd_lock(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_lock(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_lock_impl(root, mut lines) {
         .Ok(_) => {
@@ -1421,7 +1421,7 @@ pub fn cmd_amend(root: str, opts: bones_first.cli.AmendOptions) -> CommandResult
 }
 
 
-priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -1641,7 +1641,7 @@ priv fn cmd_check_impl(root: str, opts: bones_first.cli.CheckOptions, mut lines:
     lines.push("${cur} closed.")
 }
 
-pub fn cmd_check(root: str, opts: bones_first.cli.CheckOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_check(root: str, opts: bones_first.cli.CheckOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_check_impl(root, opts, mut lines) {
         .Ok(_) => {
@@ -3165,7 +3165,7 @@ priv fn re_search(pat: str, line: str, ci: bool) -> Result<bool, str> {
 }
 
 
-priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -3420,7 +3420,7 @@ priv fn cmd_diagnose_impl(root: str, opts: bones_first.cli.FileOptions, mut line
     }
 }
 
-pub fn cmd_diagnose(root: str, opts: bones_first.cli.FileOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_diagnose(root: str, opts: bones_first.cli.FileOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_diagnose_impl(root, opts, mut lines) {
         .Ok(_) => CommandResult { lines: lines, then_status: true },
@@ -3528,7 +3528,7 @@ priv fn shlex_join(words: [str]) -> str {
     out
 }
 
-priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let _ = bones_first.state.load(root.clone())?
     let words: Vec<str> = []
     let raw_words = opts.command.clone()
@@ -3591,7 +3591,7 @@ priv fn cmd_run_impl(root: str, opts: bones_first.cli.RunOptions, mut lines: Vec
     mut_exit
 }
 
-pub fn cmd_run(root: str, opts: bones_first.cli.RunOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+pub fn cmd_run(root: str, opts: bones_first.cli.RunOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_run_impl(root, opts, mut lines) {
         .Ok(code) => CommandResult { lines: lines, exit_code: code },
@@ -3966,7 +3966,7 @@ pub fn cmd_cover(root: str, opts: bones_first.cli.CoverOptions) -> CommandResult
 }
 
 
-priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -4055,7 +4055,7 @@ priv fn cmd_finish_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.
     }
 }
 
-pub fn cmd_finish(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_finish(root: str) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_finish_impl(root, mut lines) {
         .Ok(_) => CommandResult { lines: lines },
@@ -4111,7 +4111,7 @@ priv fn done_value_truthy(opt: Option<std.json.Value>) -> bool {
     }
 }
 
-priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -4202,7 +4202,7 @@ priv fn cmd_gate_impl(root: str, opts: bones_first.cli.GateOptions, mut lines: V
     lines.push("GATE PASSED".clone())
 }
 
-pub fn cmd_gate(root: str, opts: bones_first.cli.GateOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_gate(root: str, opts: bones_first.cli.GateOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_gate_impl(root, opts, mut lines) {
         .Ok(_) => CommandResult { lines: lines },
@@ -4346,7 +4346,7 @@ priv fn local_stamp() -> str needs { std.sys.Clock } {
     out
 }
 
-priv fn cmd_archive_impl(root: str, opts: bones_first.cli.ArchiveOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn cmd_archive_impl(root: str, opts: bones_first.cli.ArchiveOptions, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.state.load(root.clone())?
     let s = loaded.0
     let done_truthy: bool = match s.done.clone() {
@@ -4409,7 +4409,7 @@ priv fn cmd_archive_impl(root: str, opts: bones_first.cli.ArchiveOptions, mut li
     lines.push("Moved to ${dst}")
 }
 
-pub fn cmd_archive(root: str, opts: bones_first.cli.ArchiveOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+pub fn cmd_archive(root: str, opts: bones_first.cli.ArchiveOptions) -> CommandResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
     let lines: Vec<str> = []
     match try cmd_archive_impl(root, opts, mut lines) {
         .Ok(_) => CommandResult { lines: lines },

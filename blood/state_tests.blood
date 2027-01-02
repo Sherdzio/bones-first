@@ -137,7 +137,7 @@ test "replay golden A lifecycle verdicts tasks" {
             assert t.kept.len() == 1
             assert tv_field_str(t.kept[0], "x") is .None
             assert t.conflicts.lookup_str("x") == .Some("hx")
-            assert t.brought.lookup_str("y") == .Some("hy")
+            assert t.brought.lookup_str("y") == .Some(.Str("hy"))
             assert t.took is .Some(_)
             assert t.weak is .Some(_)
             assert t.open == ["todo"]
@@ -255,8 +255,8 @@ test "replay golden D amend swings tasks messages flags" {
     assert state.done is .Some(_)
     assert state.paused is .None
     assert state.notes == ["remember this"]
-    assert state.synced.lookup_str("a.txt") == .Some("ha")
-    assert state.synced.lookup_str("b.txt") == .Some("hb")
+    assert state.synced.lookup_str("a.txt") == .Some(.Some("ha"))
+    assert state.synced.lookup_str("b.txt") == .Some(.Some("hb"))
     assert state.broken == ["T1", "T2"]
     assert state.retired.lookup_str("OLD") == .Some("T1")
     assert state.lock_hash == .Some("h1")

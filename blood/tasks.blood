@@ -507,7 +507,7 @@ priv fn remove_empty_parents(start_path: str) needs { std.sys.Fs } {
     }
 }
 
-pub fn link_dir(src: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn link_dir(src: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
     if std.os.target() is .Windows {
         let cmd = "mklink /J \"${dst}\" \"${src}\""
         let noenv: [(str, Option<str>)] = []
@@ -530,7 +530,7 @@ priv fn is_link_dir_name(name: str) -> bool {
     name == "node_modules" || name == ".venv" || name == "venv"
 }
 
-priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
     match try std.sys.Fs.make_dir_all(dst_dir) {
         .Ok(_) => {}
         .Err(e) => fail st_err("cannot create ${dst_dir}: ${e.kind.message()}", "check the folder and rights"),
@@ -577,7 +577,7 @@ priv fn copy_dir(src_dir: str, dst_dir: str, rel: str, dst_root: str) needs { st
     }
 }
 
-pub fn copy_project(root: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
+pub fn copy_project(root: str, dst: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Signals } fails { bones_first.state.StateError } {
     copy_dir(root, dst, "", dst)?
 }
 
@@ -829,15 +829,15 @@ pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
     }
 }
 
-pub fn merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+pub fn merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     begin_merging(root)?
 }
 
-pub fn end_merging(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+pub fn end_merging(move lock: bones_first.io.Lock) needs { std.sys.Fs } {
     bones_first.io.unlock(move lock)
 }
 
-pub fn begin_merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+pub fn begin_merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let lock = match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
         .Ok(l) => l,
         .Err(e) => fail err_from_io(e, "wait and try again"),
@@ -852,7 +852,7 @@ pub fn begin_merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.C
     lock
 }
 
-priv fn recover_merge_under_lock(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+priv fn recover_merge_under_lock(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let jpath = journal(root)
     if path_is_file(jpath) {
         let j = read_json_stop(jpath, "merge journal")?
@@ -1282,7 +1282,7 @@ priv fn json_pairs_map(pairs: Vec<(str, str)>) -> std.json.Value {
     o.finish()
 }
 
-pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn start_task(root: str, tid: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let lock = begin_merging(root)?
     defer bones_first.io.unlock(move lock)
     let (s, c) = load_tasks(root)?
@@ -1423,7 +1423,7 @@ pub fn tail_of(r: bones_first.checks.CriterionResult) -> str {
     out
 }
 
-pub fn prove(k: std.json.Value, root: str, keep_in: Option<str>) -> bones_first.checks.CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bones_first.state.StateError } {
+pub fn prove(k: std.json.Value, root: str, keep_in: Option<str>) -> bones_first.checks.CriterionResult needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { bones_first.state.StateError } {
     bones_first.checks.run_criterion(k, root, keep_in)?
 }
 
@@ -1459,11 +1459,8 @@ pub fn nested_problems(root: str, t: std.json.Value, tid: str) -> Vec<str> needs
                     .None => false,
                 }
                 if !same_hash {
-                    let synced_ok = match now_h {
-                        .Some(nh) => match synced_h {
-                            .Some(sh) => nh == sh,
-                            .None => false,
-                        },
+                    let synced_ok = match synced_h {
+                        .Some(sh) => sh == now_h,
                         .None => false,
                     }
                     if !synced_ok {
@@ -1920,7 +1917,7 @@ priv fn combine_brought(news: std.json.Value, old: Option<std.json.Value>) -> st
     ])
 }
 
-pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn sync_task(root: str, tid: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
     let ws = W(root, [tid.clone()])
     let ign = ignore_of(c.clone())
@@ -2258,6 +2255,31 @@ priv fn lost_changes(root: str, tid: str, mine: [str], kept: str, s: bones_first
                     missing.push(y.clone())
                 }
             }
+            missing.sort_by { p, q => std.text.cmp(p, q) }
+            if missing.len() > 3000 {
+                missing = missing.slice(0, 3000)
+            }
+            let added: Vec<str> = []
+            for y in have {
+                if !list_contains(began, y.clone()) && !list_contains(old_gone, y.clone()) {
+                    added.push(y.clone())
+                }
+            }
+            added.sort_by { p, q => std.text.cmp(p, q) }
+            if added.len() > 300 {
+                added = added.slice(0, 300)
+            }
+            for y in added {
+                if bones_first.textmerge.closest_line(y, missing) is .Some(n) {
+                    let left: Vec<str> = []
+                    for i in 0..missing.len() {
+                        if i != n {
+                            left.push(missing[i].clone())
+                        }
+                    }
+                    missing = left
+                }
+            }
             let filtered: Vec<str> = []
             for y in mut_gone {
                 if list_contains(missing, y.clone()) || missing.len() >= 3000 {
@@ -2379,7 +2401,7 @@ priv fn finish_merge(
     free: Vec<str>,
     taken: Vec<str>,
     told: Vec<str>,
-) -> FinishMerge needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+) -> FinishMerge needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let lock = begin_merging(root)?
     defer bones_first.io.unlock(move lock)
     let (s, c, lid2, t, x, base) = running_task(root, tid.clone())?
@@ -2734,7 +2756,7 @@ priv fn finish_merge(
     FinishMerge { bad: bad, later: later, joined: joined, weak: mut_weak_is }
 }
 
-pub fn finish_task(root: str, tid: str, kept: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn finish_task(root: str, tid: str, kept: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let (s, c, lid, t, x, base) = running_task(root, tid.clone())?
     let ws = W(root, [tid.clone()])
     let ign = ignore_of(c.clone())
@@ -2837,7 +2859,7 @@ pub fn finish_task(root: str, tid: str, kept: str) -> Vec<str> needs { std.sys.F
     finish_after_free(root, tid, kept, s, c, lid, t, x, base, now, chmod, mine, free)?
 }
 
-priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.State, c: std.json.Value, lid: str, t: std.json.Value, x: bones_first.state.TaskState, base: Map<str, str>, now: Map<str, str>, chmod: Vec<str>, mine: Vec<str>, free: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.State, c: std.json.Value, lid: str, t: std.json.Value, x: bones_first.state.TaskState, base: Map<str, str>, now: Map<str, str>, chmod: Vec<str>, mine: Vec<str>, free: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let ws = W(root, [tid.clone()])
     let ign = ignore_of(c.clone())
     let writes = bones_first.state.writes_of(t.clone(), .Some(s.clone()))
@@ -3201,7 +3223,7 @@ priv fn finish_after_free(root: str, tid: str, kept: str, s: bones_first.state.S
     out_lines
 }
 
-pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids: [str], why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn allow_files(root: str, s: bones_first.state.State, c: std.json.Value, ids: [str], why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     bones_first.state.require_locked(s.clone(), c.clone(), false)?
     if ids.len() < 2 || std.text.trim(why.clone()).len() < 10 {
         let first = if !ids.is_empty() { ids[0].clone() } else { "T1".clone() }

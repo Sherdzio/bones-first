@@ -2954,7 +2954,7 @@ priv fn obj_from_existing(v: std.json.Value) -> std.json.ObjectBuilder {
     o
 }
 
-pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+pub fn cmd_roles(root: str, opts: RolesOptions) -> RolesOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals } fails { bones_first.state.StateError } {
     let path: str = match roles_file() {
         .Some(p) => p,
         .None => fail bones_first.state.StateError {
@@ -3224,11 +3224,11 @@ priv fn pad4(n: u64) -> str {
     out
 }
 
-priv fn unlock_merge(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+priv fn unlock_merge(move lock: bones_first.io.Lock) needs { std.sys.Fs } {
     bones_first.io.unlock(move lock)
 }
 
-priv fn lock_merge(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+priv fn lock_merge(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
     match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
         .Ok(l) => l,
         .Err(e) => fail from_io(e, "wait and try again"),
@@ -3275,7 +3275,7 @@ pub fn snapshot_after_review(root: str, start: u64) -> (Vec<(str, str)>, Vec<str
     (after, merged)
 }
 
-pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn cmd_ask(root: str, opts: AskOptions) -> AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let _ = bones_first.state.load(root.clone())?
     let role = opts.role.clone()
     let roles_txt: str = roles_file() ?? "".clone()

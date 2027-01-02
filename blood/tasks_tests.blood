@@ -351,7 +351,7 @@ test "put_back journal values and stdout golden" {
 }
 
 test "begin_merging recovers interrupted journal" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-tasks-journal")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
@@ -417,7 +417,7 @@ test "start task finish task sync task golden scenario" {
         assert f_str_list(td.clone(), "shared").len() == 0
         assert f_is_null(td.clone(), "kept")
         assert f_str_list(td.clone(), "replaces").len() == 0
-        assert fstr_or(td.clone(), "card", "") == "1b620be40a76fe68"
+        assert fstr_or(td.clone(), "card", "") == if std.sys.host_is_windows() { "1b620be40a76fe68" } else { "39734aa1b7414761" }
         assert f_is_null(td.clone(), "alone")
         let h0 = fget(td.clone(), "hashes")
         assert fstr_or(h0, "parts/t1.py", "") == "5d080563b5728727"
@@ -615,7 +615,7 @@ test "nested problems and changed outside writes" {
 }
 
 test "allow files spawning and show tasks" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-tasks-allow")?
         defer std.test.TempDir.close_quiet(move t)
         let root = t.path()
@@ -699,5 +699,62 @@ test "finish changed nothing and primes runners" {
                 assert e.next == "do the work in ${W(root, ["T1"])}"
             },
         }
+    }
+}
+
+test "a task may extend the line another task has just extended" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-extend")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        setup_project(root.clone(), [c1, c2], .Some("NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let _ = sync_task(root.clone(), "T2".clone())?
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "NAMES = ['alpha', 'beta']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+
+        put_text(root, ".bones/work/T2/parts/core.py", "REMOVED\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let dropped = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => "".clone(),
+            .Err(e) => e.problems[0].clone(),
+        }
+        assert dropped.starts_with("parts/core.py: the last sync brought changes of others which your version undoes")
+
+        put_text(root, ".bones/work/T2/parts/core.py", "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T2".clone(), "")?
+        assert read_text_at(root.clone(), "parts/core.py")? == "NAMES = ['alpha', 'beta', 'gamma']\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+    }
+}
+
+test "the brief names the files a sync brought during a failed hand-in" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("bones-tasks-brought")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c1 = card_json("T1".clone(), ["parts/t1.py"], ["parts/core.py"], exit_cmd_s(0), false)
+        let c2 = card_json("T2".clone(), ["parts/t2.py"], ["parts/core.py"], exit_cmd_s(1), false)
+        setup_project(root.clone(), [c1, c2], .Some("first = 0\nkeep one\nkeep two\nkeep three\nlast = 0\n".clone()))?
+        start_task(root.clone(), "T1".clone())?
+        start_task(root.clone(), "T2".clone())?
+        put_text(root, ".bones/work/T1/parts/core.py", "first = 1\nkeep one\nkeep two\nkeep three\nlast = 0\n")?
+        put_text(root, ".bones/work/T1/parts/t1.py", "ONE=1\n")?
+        put_text(root, ".bones/work/T2/parts/t2.py", "TWO=2\n")?
+        put_text(root, ".bones/work/T2/parts/core.py", "first = 0\nkeep one\nkeep two\nkeep three\nlast = 2\n")?
+        let _ = finish_task(root.clone(), "T1".clone(), "")?
+        let refused: bool = match try finish_task(root.clone(), "T2".clone(), "") {
+            .Ok(_) => false,
+            .Err(_) => true,
+        }
+        assert refused
+        assert read_text_at(root.clone(), ".bones/work/T2/parts/core.py")? == "first = 1\nkeep one\nkeep two\nkeep three\nlast = 2\n"
+        let brief = bones_first.brief.task_brief(root.clone(), .Some("T2".clone()))?
+        assert brief.contains("others_changed_these_files_since_you_started")
     }
 }

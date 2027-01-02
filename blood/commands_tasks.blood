@@ -325,12 +325,8 @@ priv fn done_changed(root: str, s: bones_first.state.State, c: std.json.Value, d
         if h_ok {
             continue
         }
-        let synced_opt = s.synced.lookup_str(f.clone())
-        let same_with_synced = match synced_opt {
-            .Some(sy) => match man_opt {
-                .Some(m) => std.text.cmp(sy, m) == .Equal,
-                .None => false,
-            },
+        let same_with_synced = match s.synced.lookup_str(f.clone()) {
+            .Some(sy) => sy == man_opt,
             .None => false,
         }
         if !same_with_synced {
@@ -718,7 +714,7 @@ pub fn cmd_tasks(root: str) -> CommandOutput needs { std.sys.Fs, std.sys.Env, st
     output(lines)
 }
 
-pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn cmd_task(root: str, opts: bones_first.cli.TaskOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let action = opts.do.clone()
     let ids = opts.ids.clone()
     let why = opts.why.clone()
@@ -948,18 +944,21 @@ priv fn stop_path(root: str) -> str {
 }
 
 priv fn spawn_children(root: str) -> Map<str, str> needs { std.sys.Fs } {
-    let out: Map<str, str> = Map.new()
     let path = spawn_path(root.clone())
     let raw = match try std.sys.Fs.read(path) {
         .Ok(v) => v,
-        .Err(_) => return out,
+        .Err(_) => return Map.new(),
     }
     let text = std.text.from_utf8_lossy(raw)
     let v = match try std.json.Value.parse(text) {
         .Ok(v) => v,
-        .Err(_) => return out,
+        .Err(_) => return Map.new(),
     }
-    let kids = fget(v, "children")
+    spawn_records(fget(v, "children"))
+}
+
+priv fn spawn_records(kids: std.json.Value) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
     match kids {
         .Object { keys: ks, values: vs } => {
             for i in 0..ks.len() {
@@ -967,8 +966,6 @@ priv fn spawn_children(root: str) -> Map<str, str> needs { std.sys.Fs } {
                 let val = std.buf.get(vs, i)
                 if bones_first.contract.as_str(val) is .Some(s) {
                     out.insert(k, s)
-                } else if bones_first.contract.truthy(val) {
-                    out.insert(k, "1".clone())
                 }
             }
         }
@@ -998,9 +995,9 @@ priv fn pid_text(pid: u64) -> str {
     s
 }
 
-priv fn spawn_add(root: str, pid: u64) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+priv fn spawn_add(root: str, pid: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
     let m = spawn_children(root.clone())
-    m.insert(pid_text(pid), "1".clone())
+    m.insert(pid_text(pid), bones_first.io.started(pid) ?? "")
     spawn_store(root, m)?
 }
 
@@ -1013,14 +1010,18 @@ priv fn spawn_remove_quiet(root: str, pid: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn cleanup_orphans(root: str) needs { std.sys.Fs, std.sys.Process } {
-    let m = spawn_children(root.clone())
+priv fn kill_recorded(m: Map<str, str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     for k in m.keys_view() {
         let pid: u64 = std.num.parse_u64(k.clone()) ?? 0
-        if pid > 0 {
+        let when = m.lookup_str(k.clone()) ?? ""
+        if pid > 0 && !when.is_empty() && bones_first.io.started(pid) == .Some(when) {
             bones_first.io.kill_tree(pid)
         }
     }
+}
+
+priv fn cleanup_orphans(root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    kill_recorded(spawn_children(root.clone()))
     let empty: Map<str, str> = Map.new()
     match try spawn_store(root, empty) {
         .Ok(_) => {}
@@ -1060,7 +1061,7 @@ priv fn write_partial_stdout(text: str) needs { std.sys.Stdio } {
     }
 }
 
-pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let role = bones_first.tasks.role_config("worker".clone())?
     let name = role.0
     let command = role.1
@@ -1073,7 +1074,13 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     let states: Map<str, RunState> = Map.new()
     let stopm = stop_path(root.clone())
     remove_quiet(stopm.clone())
+    let watcher = bones_first.io.watch_stop()
+    defer bones_first.io.unwatch_stop(move watcher)
     while true {
+        if bones_first.io.stop_asked(watcher) {
+            let _ = on_term(root.clone())
+            bones_first.io.leave_stopped()
+        }
         if (active.len() > 0 || states.keys_view().len() > 0) && path_exists(stopm.clone()) {
             let problems: Vec<str> = []
             for i in 0..active.len() {
@@ -1402,7 +1409,7 @@ pub fn run_graph(root: str, lid: str, timeout: i64) -> CommandOutput needs { std
     output(lines)
 }
 
-pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bones_first.state.StateError } {
+pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { bones_first.state.StateError } {
     let loaded = bones_first.tasks.load_tasks(root.clone())?
     let s = loaded.0
     let c = loaded.1
@@ -1436,7 +1443,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
         .Ok(v) => v,
         .Err(e) => fail from_io(e, "wait and try again"),
     }
-    let lock: std.sys.Fs.Lock = match lock_opt {
+    let lock: bones_first.io.Lock = match lock_opt {
         .Some(l) => l,
         .None => fail st_err("bones spawn is already at work here", "bones tasks"),
     }
@@ -1448,17 +1455,10 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
     out
 }
 
-priv fn fallback_spawn_json() -> Option<str> needs { std.sys.Fs } {
-    match bones_first.io.find_root(".".clone()) {
-        .Some(root) => .Some(spawn_path(root)),
-        .None => .None,
-    }
-}
-
-pub fn on_term() -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+pub fn on_term(root: str) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let from_env: Option<str> = match std.sys.Env.var("BONES_SPAWN_JSON".clone()) {
-        .Some(p) => if p.is_empty() { fallback_spawn_json() } else { .Some(p.clone()) },
-        .None => fallback_spawn_json(),
+        .Some(p) => if p.is_empty() { .Some(spawn_path(root.clone())) } else { .Some(p.clone()) },
+        .None => .Some(spawn_path(root.clone())),
     }
     match from_env {
         .Some(path) => {
@@ -1473,15 +1473,8 @@ pub fn on_term() -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
                     .Err(_) => std.json.Value.Null,
                 }
                 let kids = fget(v, "children")
-                let kid_keys = bones_first.contract.object_keys(kids.clone()) ?? []
-                let is_kids_obj = std.json.Value.is_object(kids.clone())
-                if is_kids_obj {
-                    for i in 0..kid_keys.len() {
-                        let pid: u64 = std.num.parse_u64(kid_keys[i].clone()) ?? 0
-                        if pid > 0 {
-                            bones_first.io.kill_tree(pid)
-                        }
-                    }
+                if std.json.Value.is_object(kids.clone()) {
+                    kill_recorded(spawn_records(kids))
                     let stop = match try std.path.parent_in(std.path.host_flavor(), path.clone()) {
                         .Ok(parent) => std.path.join_in(std.path.host_flavor(), parent, "spawn.stop".clone()),
                         .Err(_) => "".clone(),

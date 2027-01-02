@@ -268,6 +268,16 @@ priv fn write_roles(root: str, worker_cmd: str, critic_cmd: str) needs { std.sys
 }
 
 
+priv fn script_command(dir: str, name: str, windows: str, posix: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.host_is_windows() {
+        put_text(dir, "${name}.cmd", windows)?
+        "call \"${dir}\\${name}.cmd\"".clone()
+    } else {
+        put_text(dir, "${name}.sh", posix)?
+        "sh \"${dir}/${name}.sh\"".clone()
+    }
+}
+
 test "pretty json find_json and role references" {
     let v = parse_j(r#"{"z":1.50,"a":"caf\u00e9 \u2014","arr":[true,null,{"k":"v"}],"empty":[],"obj":{}}"#)
     let want = "{\n  \"z\": 1.5,\n  \"a\": \"café —\",\n  \"arr\": [\n    true,\n    null,\n    {\n      \"k\": \"v\"\n    }\n  ],\n  \"empty\": [],\n  \"obj\": {}\n}"
@@ -332,7 +342,8 @@ test "only_the_lead guards a model started by ask" {
             .Ok(_) => assert true,
             .Err(_) => assert false,
         }
-        std.sys.Env.Test.set("BONES_ROLE", "task T1|C:/work/report/".clone())
+        let slashed: str = if std.sys.host_is_windows() { "task T1|C:/work/report/" } else { "task T1|${root}/" }
+        std.sys.Env.Test.set("BONES_ROLE", slashed)
         let ids1: Vec<str> = ["T1".clone()]
         match try bones_first.brief.only_the_lead(root.clone(), "task".clone(), false, "start".clone(), ids1.clone()) {
             .Ok(_) => assert true,
@@ -639,7 +650,7 @@ test "task brief plans and task table" {
         let root: str = t.path()
         let roles_path = join_path(root.clone(), "roles.json")
         std.sys.Env.Test.set("BONES_ROLES", roles_path)
-        let script = "C:\\repo\\scripts\\bones".clone()
+        let script: str = if std.sys.host_is_windows() { "C:\\repo\\scripts\\bones" } else { "/repo/scripts/bones" }
         std.sys.Env.Test.set("BONES_SCRIPT", script.clone())
         for i in 0..6 {
             put_text(root.clone(), "bulk/f${i}.txt", "bulk ${i}\n")?
@@ -697,7 +708,7 @@ test "task brief plans and task table" {
         let body10 = bones_first.brief.task_brief(root.clone(), .Some("T10".clone()))?
         assert std.text.starts_with(body10.clone(), "# You work on one task: T10\n")
         assert std.text.contains(body10.clone(), "## You are a lead yourself")
-        let skill_line = "Read `C:\\repo\\SKILL.md`"
+        let skill_line: str = if std.sys.host_is_windows() { "Read `C:\\repo\\SKILL.md`" } else { "Read `/repo/SKILL.md`" }
         assert std.text.contains(body10.clone(), skill_line)
         let w10 = bones_first.io.P(root.clone(), ["work".clone(), "T10".clone()])
         let root_line = "`--root \"${w10}\"`"
@@ -781,7 +792,7 @@ test "task brief plans and task table" {
 
 
 test "roles show set test context skip and errors" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-roles")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -802,31 +813,31 @@ test "roles show set test context skip and errors" {
         let sets: Vec<Vec<str>> = []
         let c1: Vec<str> = ["critic".clone(), "Carl".clone(), "echo ok".clone()]
         sets.push(c1)
-        let w1: Vec<str> = ["worker".clone(), "Wendy".clone(), "exit /b 3".clone()]
+        let w1: Vec<str> = ["worker".clone(), "Wendy".clone(), "exit 3".clone()]
         sets.push(w1)
         let v1: Vec<str> = ["verifier".clone(), "Vera".clone(), "echo ok".clone()]
         sets.push(v1)
         let setres = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(sets) })?
         assert setres.error is .None
         assert setres.lines[0] == "  critic    Carl: echo ok"
-        assert setres.lines[1] == "  worker    Wendy: exit /b 3"
+        assert setres.lines[1] == "  worker    Wendy: exit 3"
         assert setres.lines[2] == "  verifier  Vera: echo ok"
         assert setres.lines[3] == "  diagnose  like critic"
         assert setres.lines[6] == "NEXT: bones status"
         let saved = parse_j(read_file(rpath.clone())?)
         assert text_has(saved.clone(), "critic", "echo ok")
-        assert text_has(saved.clone(), "worker", "exit /b 3")
+        assert text_has(saved.clone(), "worker", "exit 3")
 
         let dg: Vec<Vec<str>> = []
-        let d1: Vec<str> = ["diagnose".clone(), "Doc".clone(), "exit /b 3".clone()]
+        let d1: Vec<str> = ["diagnose".clone(), "Doc".clone(), "exit 3".clone()]
         dg.push(d1)
         let set_dg = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { set_values: .Some(dg) })?
-        assert set_dg.lines[3] == "  diagnose  Doc: exit /b 3"
+        assert set_dg.lines[3] == "  diagnose  Doc: exit 3"
         let test_bad = bones_first.brief.cmd_roles(root.clone(), bones_first.brief.RolesOptions { test_flag: true, timeout: 30 })?
         assert test_bad.lines.len() == 10
         assert test_bad.lines[0] == "  critic    Carl: echo ok"
         assert test_bad.lines[1] == "            answers: ok"
-        assert test_bad.lines[2] == "  worker    Wendy: exit /b 3"
+        assert test_bad.lines[2] == "  worker    Wendy: exit 3"
         assert test_bad.lines[3] == "            does NOT answer: nothing"
         assert std.text.contains(test_bad.lines[test_bad.lines.len() - 1].clone(), "(from ${rpath})")
         match test_bad.error {
@@ -947,7 +958,7 @@ priv fn opt_set2(a: str, b: str) -> Vec<Vec<str>> {
 }
 
 test "ask runs the worker saves replies and refuses bad answers" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bones-brief-ask")?
         defer std.test.TempDir.close_quiet(move t)
         let root: str = t.path()
@@ -960,9 +971,8 @@ test "ask runs the worker saves replies and refuses bad answers" {
         let c = parse_j(CONTRACT_BASIC)
         lock_contract(root.clone(), c.clone())?
 
-        let worker_batch = join_path(root.clone(), "worker.cmd")
-        put_text(root.clone(), "worker.cmd", "@echo off\r\nset BONES_ROLE > .bones\\worker_role.txt\r\n> worker_touched.txt echo touched\r\necho Changed the report page file.\r\n")?
-        write_roles(root.clone(), "call \"${worker_batch}\"".clone(), "echo I cannot answer.".clone())?
+        let worker_batch = script_command(root.clone(), "worker", "@echo off\r\nset BONES_ROLE > .bones\\worker_role.txt\r\n> worker_touched.txt echo touched\r\necho Changed the report page file.\r\n", "echo \"BONES_ROLE=$$BONES_ROLE\" > .bones/worker_role.txt\necho touched > worker_touched.txt\necho Changed the report page file.\n")?
+        write_roles(root.clone(), worker_batch.clone(), "echo I cannot answer.".clone())?
         let say = "Please change app.py carefully and keep the guide accurate.".clone()
         let presented = bones_first.brief.brief_text(root.clone(), "worker".clone(), .None, .None, .None)?
         std.sys.Stdio.Capture.clear_stdout()
@@ -991,7 +1001,7 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert asked_n == 1
         assert last_asked(log1.clone()) == .Some("worker/Wendy".clone())
 
-        write_roles(root.clone(), "echo worker failed badly & exit /b 3".clone(), "echo I cannot answer.".clone())?
+        write_roles(root.clone(), "echo worker failed badly && exit 3".clone(), "echo I cannot answer.".clone())?
         std.sys.Stdio.Capture.clear_stdout()
         match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "worker".clone() }) {
             .Err(e) => {
@@ -1017,9 +1027,8 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert count_asked(log3.clone()) == 2
         assert last_asked(log3.clone()) == .Some("critic/Carl".clone())
 
-        let touch_batch = join_path(root.clone(), "critic_touch.cmd")
-        put_text(root.clone(), "critic_touch.cmd", "@echo off\r\n> app.py echo changed by reviewer\r\necho I modified app.py.\r\n")?
-        write_roles(root.clone(), "echo ok".clone(), "call \"${touch_batch}\"".clone())?
+        let touch_batch = script_command(root.clone(), "critic_touch", "@echo off\r\n> app.py echo changed by reviewer\r\necho I modified app.py.\r\n", "echo changed by reviewer > app.py\necho I modified app.py.\n")?
+        write_roles(root.clone(), "echo ok".clone(), touch_batch.clone())?
         match try bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() }) {
             .Err(e) => {
                 assert same_list(e.problems, ["Carl changed app.py although it only had to look"])
@@ -1031,9 +1040,8 @@ test "ask runs the worker saves replies and refuses bad answers" {
 
         let response = join_path(root.clone(), "response.json")
         put_text(root.clone(), "response.json", r#"{"findings":[],"by":"model x","contract":"old"}"#)?
-        let good_batch = join_path(root.clone(), "critic_good.cmd")
-        put_text(root.clone(), "critic_good.cmd", "@echo off\r\ntype \"${response}\"\r\n")?
-        write_roles(root.clone(), "echo ok".clone(), "call \"${good_batch}\"".clone())?
+        let good_batch = script_command(root.clone(), "critic_good", "@echo off\r\ntype \"${response}\"\r\n", "cat \"${response}\"\n")?
+        write_roles(root.clone(), "echo ok".clone(), good_batch.clone())?
         let good = bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() })?
         assert good.code == .Some(0)
         assert good.touched.len() == 0
@@ -1051,9 +1059,8 @@ test "ask runs the worker saves replies and refuses bad answers" {
         assert text_has(reply.clone(), "by", "critic: Carl")
         assert std.sys.Fs.exists(join_path(root.clone(), ".bones/out/5.txt"))?
 
-        let extra_batch = join_path(root.clone(), "critic_extra.cmd")
-        put_text(root.clone(), "critic_extra.cmd", "@echo off\r\n> extra_review_note.txt echo note\r\ntype \"${response}\"\r\n")?
-        write_roles(root.clone(), "echo ok".clone(), "call \"${extra_batch}\"".clone())?
+        let extra_batch = script_command(root.clone(), "critic_extra", "@echo off\r\n> extra_review_note.txt echo note\r\ntype \"${response}\"\r\n", "echo note > extra_review_note.txt\ncat \"${response}\"\n")?
+        write_roles(root.clone(), "echo ok".clone(), extra_batch.clone())?
         let extra = bones_first.brief.cmd_ask(root.clone(), bones_first.brief.AskOptions { role: "critic".clone() })?
         assert extra.touched.len() == 0
         assert same_list(extra.extra, ["extra_review_note.txt"])

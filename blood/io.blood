@@ -313,6 +313,16 @@ priv fn json_bytes(value: std.json.Value, sorted: bool, pretty: bool, ascii_only
     out
 }
 
+priv fn refused_constant(body: str, at: u64) -> Option<str> {
+    for name in ["Infinity", "-Infinity", "NaN"] {
+        let end: u64 = at + name.len()
+        if end <= body.len() && body.is_char_boundary(at) && body.is_char_boundary(end) && body[at..end] == name {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
 pub fn read_json(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind: k, path: p } => fail error_io(k, p, what)
@@ -329,7 +339,10 @@ pub fn read_json(path: str, what: str) -> std.json.Value needs { std.sys.Fs } fa
             let msg = ""
             msg.push(what)
             msg.push(" is not valid JSON: ")
-            msg.push(std.json.Bad.format(e))
+            match refused_constant(body, e.at) {
+                .Some(name) => msg.push("${name} is not allowed"),
+                .None => msg.push(std.json.Bad.format(e)),
+            }
             fail error_text(.BadJson, msg, path.clone())
         }
     }
@@ -704,22 +717,34 @@ pub fn inside(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 
-pub fn try_lock(path: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { Error } {
-    match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
-        .Ok(fd) => std.sys.Fs.close_quiet(move fd),
+pub struct Lock {
+    fd: std.os.Fd
+}
+
+pub fn try_lock(path: str) -> Option<Lock> needs { std.sys.Fs } fails { Error } {
+    let fd = match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
+        .Ok(v) => v,
         .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot open lock file"),
     }
-    match try std.sys.Fs.try_lock_path(path) {
-        .Ok(v) => v,
-        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "this disk cannot lock files"),
+    match try std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) {
+        .Ok(_) => .Some(Lock { fd: move fd }),
+        .Err(std.sys.IoError { kind: k, path: _ }) => {
+            std.sys.Fs.close_quiet(move fd)
+            if k is .WouldBlock {
+                .None
+            } else {
+                fail error_io(k, path.clone(), "this disk cannot lock files")
+            }
+        },
     }
 }
 
-pub fn unlock(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
-    std.sys.Fs.Lock.release(move lock)
+pub fn unlock(move lock: Lock) needs { std.sys.Fs } {
+    let Lock { fd } = move lock
+    std.sys.Fs.close_quiet(move fd)
 }
 
-priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     match try_lock(path)? {
         .Some(l) => l,
         .None => {
@@ -737,7 +762,7 @@ priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> std.sys.Fs.Lock ne
     }
 }
 
-pub fn log_lock(root: str, name: str, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn log_lock(root: str, name: str, patience_ms: u64) -> Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     wait_lock(P(root, [name.clone()]), std.sys.Clock.now(), patience_ms)?
 }
 
@@ -872,6 +897,74 @@ pub fn record(root: str, kind: str, data: std.json.Value) -> () needs { std.sys.
 }
 
 
+pub fn started(pid: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let number = ""
+    number.push_u64(pid)
+    if std.sys.host_is_windows() {
+        let cmd = std.sys.command("powershell")
+        std.sys.arg(mut cmd, "-NoProfile")
+        std.sys.arg(mut cmd, "-Command")
+        std.sys.arg(mut cmd, "(Get-Process -Id ${number}).StartTime.ToFileTimeUtc()")
+        return answer_of(cmd)
+    }
+    match try std.sys.Fs.read("/proc/${number}/stat") {
+        .Ok(raw) => stat_start(std.text.from_utf8_lossy(raw)),
+        .Err(_) => {
+            if std.sys.Fs.exists("/proc/self") ?? false {
+                return .None
+            }
+            let cmd = std.sys.command("ps")
+            std.sys.arg(mut cmd, "-o")
+            std.sys.arg(mut cmd, "lstart=")
+            std.sys.arg(mut cmd, "-p")
+            std.sys.arg(mut cmd, number)
+            answer_of(cmd)
+        },
+    }
+}
+
+priv fn answer_of(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => {
+            let text = std.text.from_utf8_lossy(out.stdout).trim().clone()
+            if out.status is .Code(0) && !text.is_empty() {
+                .Some(text)
+            } else {
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn stat_field(line: str, n: u64) -> Option<str> {
+    let close: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == ')' {
+            close = i
+        }
+    }
+    let rest: str = line[close + 1..line.len()].clone()
+    let at: u64 = 0
+    for part in rest.split(" ") {
+        if !part.is_empty() {
+            if at == n {
+                return .Some(part.trim().clone())
+            }
+            at += 1
+        }
+    }
+    .None
+}
+
+priv fn stat_start(line: str) -> Option<str> {
+    let state = stat_field(line.clone(), 0)?
+    if state == "Z" || state == "X" {
+        return .None
+    }
+    stat_field(line, 19)
+}
+
 pub fn kill_tree(pid: u64) needs { std.sys.Process } {
     if std.os.target() is .Windows {
         let cmd = std.sys.command("taskkill")
@@ -923,6 +1016,134 @@ pub fn kill_tree(pid: u64) needs { std.sys.Process } {
             }
         }
     }
+}
+
+priv fn ignored_signals() -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let text = match try std.sys.Fs.read("/proc/self/status") {
+        .Ok(raw) => {
+            let found = ""
+            for line in std.text.from_utf8_lossy(raw).split("\n") {
+                if line.starts_with("SigIgn:") {
+                    found = line[7..line.len()].trim().clone()
+                }
+            }
+            found
+        },
+        .Err(_) => {
+            let number = ""
+            number.push_u64(std.sys.Process.pid().to_u64())
+            let cmd = std.sys.command("ps")
+            std.sys.arg(mut cmd, "-o")
+            std.sys.arg(mut cmd, "sigignore=")
+            std.sys.arg(mut cmd, "-p")
+            std.sys.arg(mut cmd, number)
+            answer_of(cmd) ?? ""
+        },
+    }
+    let mask: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let digit: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else if c >= 'a' && c <= 'f' {
+            (c - 'a').to_u64() + 10
+        } else {
+            0
+        }
+        mask = (mask & 0x0fff_ffff_ffff_ffff) * 16 + digit
+    }
+    mask
+}
+
+pub fn watch_stop() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.sys.host_is_windows() {
+        return .None
+    }
+    let ignored = ignored_signals()
+    let wanted: Vec<std.sys.Signal> = []
+    for sig in [std.sys.Signal.Term, std.sys.Signal.Int, std.sys.Signal.Hup] {
+        let bit: u64 = (std.sys.Signal.number(sig) - 1).to_u64()
+        if (ignored >> bit) & 1 == 0 {
+            wanted.push(sig)
+        }
+    }
+    if wanted.is_empty() {
+        return .None
+    }
+    match try std.sys.Signals.open(wanted) {
+        .Ok(w) => .Some(w),
+        .Err(_) => .None,
+    }
+}
+
+pub fn unwatch_stop(move watcher: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match move watcher {
+        .Some(w) => match try w.close() {
+            .Ok(_) => {},
+            .Err(_) => {},
+        },
+        .None => {},
+    }
+}
+
+pub fn stop_asked(watcher: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    match watcher {
+        .Some(w) => match try std.sys.Signals.try_recv(w) {
+            .Ok(got) => got.is_some(),
+            .Err(_) => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn children_of(parent: u64) -> Vec<u64> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<u64> = []
+    let wanted = ""
+    wanted.push_u64(parent)
+    match try std.sys.Fs.list("/proc") {
+        .Ok(entries) => for e in entries {
+            let pid: u64 = std.num.parse_u64(e.name) ?? 0
+            if pid == 0 {
+                continue
+            }
+            match try std.sys.Fs.read("/proc/${e.name}/stat") {
+                .Ok(raw) => {
+                    let line = std.text.from_utf8_lossy(raw)
+                    if stat_field(line, 1) == .Some(wanted.clone()) {
+                        out.push(pid)
+                    }
+                },
+                .Err(_) => {},
+            }
+        },
+        .Err(_) => {
+            let cmd = std.sys.command("ps")
+            std.sys.arg(mut cmd, "-A")
+            std.sys.arg(mut cmd, "-o")
+            std.sys.arg(mut cmd, "pid=,ppid=")
+            for line in (answer_of(cmd) ?? "").split("\n") {
+                let words: Vec<str> = []
+                for w in line.split(" ") {
+                    if !w.is_empty() {
+                        words.push(w.clone())
+                    }
+                }
+                if words.len() == 2 && words[1].trim() == wanted {
+                    out.push(std.num.parse_u64(words[0]) ?? 0)
+                }
+            }
+        },
+    }
+    out
+}
+
+pub fn leave_stopped() needs { std.sys.Fs, std.sys.Process } {
+    for pid in children_of(std.sys.Process.pid().to_u64()) {
+        if pid > 0 {
+            kill_tree(pid)
+        }
+    }
+    std.sys.Process.exit(143)
 }
 
 priv fn command_env(root: str, env: [(str, Option<str>)]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -1016,6 +1237,7 @@ pub struct JobResult {
     pub code: Option<i32>
     pub out: str
     pub timed_out: bool
+    pub stopped: bool
     pub slot: u64
 }
 
@@ -1033,10 +1255,10 @@ pub fn start_job(spec: JobSpec) -> Job needs { std.sys.Process, std.sys.Env, std
     if spec.text_in is .Some(t) {
         match try child.write_all(std.bytes.of_str(t)) {
             .Ok(_) => {}
-            .Err(e) => {
+            .Err(e) => if !(e.kind is .BrokenPipe) {
                 child.abort()
                 fail error_io(e.kind, e.path, "cannot write command input")
-            }
+            },
         }
     }
     child.close_stdin()
@@ -1161,10 +1383,10 @@ pub fn finish_job(move j: Job) -> JobResult needs { std.sys.Process } {
     if !err_buf.is_empty() {
         full.push(std.text.from_utf8_lossy(err_buf.view_of()))
     }
-    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, slot }
+    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, stopped: false, slot }
 }
 
-pub fn wait_job(move j: Job) -> JobResult needs { std.sys.Process } {
+pub fn wait_job(move j: Job, watcher: Option<std.sys.SignalWatcher>) -> JobResult needs { std.sys.Process, std.sys.Signals } {
     let Job { meta, out_buf, err_buf, child } = move j
     let id = meta.id.clone()
     let cmd = meta.cmd.clone()
@@ -1172,31 +1394,27 @@ pub fn wait_job(move j: Job) -> JobResult needs { std.sys.Process } {
     let slot = meta.slot
     let mut_timed: bool = false
     let mut_exited: bool = false
-    if meta.timeout_s > 0 {
-        let timeout_ns: u64 = std.u64.saturating_mul(meta.timeout_s, 1_000_000_000)
-        let w: Option<std.sys.Exit> = match try child.wait_within(timeout_ns) {
-            .Ok(v) => v,
-            .Err(_) => std.Option.None,
-        }
-        if w is .Some(_) {
-            mut_exited = true
+    let stopped: bool = false
+    let timeout_ns: u64 = std.u64.saturating_mul(meta.timeout_s, 1_000_000_000)
+    let left: u64 = timeout_ns
+    while !mut_exited && !mut_timed && !stopped {
+        if stop_asked(watcher) {
+            stopped = true
         } else {
-            mut_timed = true
-        }
-    } else {
-        let chunk_ns: u64 = std.u64.saturating_mul(3600, 1_000_000_000)
-        while !mut_exited && !mut_timed {
-            let w: Option<std.sys.Exit> = match try child.wait_within(chunk_ns) {
-                .Ok(v) => v,
-                .Err(_) => {
-                    mut_timed = true
-                    std.Option.None
+            let step: u64 = if timeout_ns > 0 && left < 20_000_000 { left } else { 20_000_000 }
+            match try child.wait_within(step) {
+                .Ok(w) => if w is .Some(_) {
+                    mut_exited = true
+                } else if timeout_ns > 0 {
+                    left -= step
+                    mut_timed = left == 0
                 },
-            }
-            if w is .Some(_) {
-                mut_exited = true
+                .Err(_) => mut_timed = true,
             }
         }
+    }
+    if stopped {
+        mut_timed = true
     }
     let mut_code: Option<i32> = .None
     if mut_timed {
@@ -1253,7 +1471,7 @@ pub fn wait_job(move j: Job) -> JobResult needs { std.sys.Process } {
     if !err_buf.is_empty() {
         full.push(std.text.from_utf8_lossy(err_buf.view_of()))
     }
-    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, slot }
+    JobResult { id, cmd, root, code: mut_code, out: full, timed_out: mut_timed, stopped, slot }
 }
 
 pub fn abort_job(move j: Job) needs { std.sys.Process } {
@@ -1288,7 +1506,7 @@ priv fn uses_clash(uses: [str], active: std.Set<str>) -> bool {
     false
 }
 
-pub fn run_batch(specs: Vec<JobSpec>, limit: u64) -> Vec<JobResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn run_batch(specs: Vec<JobSpec>, limit: u64) -> Vec<JobResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { Error } {
     let max_active: u64 = if limit == 0 { 1 } else { limit }
     let pending: Vec<u64> = []
     for i in 0..specs.len() {
@@ -1298,7 +1516,12 @@ pub fn run_batch(specs: Vec<JobSpec>, limit: u64) -> Vec<JobResult> needs { std.
     let active_uses: std.Set<str> = std.Set.new()
     let results: Vec<JobResult> = []
     let slice_ns: u64 = 10_000_000
+    let watcher = watch_stop()
+    defer unwatch_stop(move watcher)
     while pending.len() > 0 || active.len() > 0 {
+        if stop_asked(watcher) {
+            leave_stopped()
+        }
         let started_any = true
         while started_any && active.len() < max_active && pending.len() > 0 {
             started_any = false
@@ -1413,7 +1636,7 @@ priv fn env_pairs(env: [(str, Option<str>)]) -> Vec<(str, Option<str>)> {
     out
 }
 
-pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, env: [(str, Option<str>)]) -> (Option<i32>, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Signals } fails { Error } {
     let spec = JobSpec {
         id: "cmd".clone(),
         cmd: cmd.clone(),
@@ -1423,8 +1646,13 @@ pub fn run_command(cmd: str, root: str, timeout_s: u64, text_in: Option<str>, en
         env: env_pairs(env),
         uses: [],
     }
+    let watcher = watch_stop()
+    defer unwatch_stop(move watcher)
     let job = start_job(spec)?
-    let res = wait_job(move job)
+    let res = wait_job(move job, watcher)
+    if res.stopped {
+        leave_stopped()
+    }
     (res.code, res.out)
 }
 

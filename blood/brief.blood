@@ -1711,7 +1711,11 @@ pub fn report(root: str, done_override: Option<std.json.Value>) -> str needs { s
             let goal_t = bones_first.contract.py_str_opt(fopt(t, "goal"))
             let needs = join_chars(f_str_list(t, "needs"), ", ")
             let needs_s = if needs.is_empty() { "-".clone() } else { needs }
-            let st_s = task_state_name(s, tid)
+            let st_s = if bones_first.state.given_up(s, tid) {
+                "given up".clone()
+            } else {
+                task_state_name(s, tid)
+            }
             let fails: u64 = 0
             for e in log {
                 if std.text.cmp(fstr_or(e, "type", ""), "task_fail") == .Equal {

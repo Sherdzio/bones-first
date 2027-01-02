@@ -287,6 +287,7 @@ test "rules a given up task does not stop the independent ones" {
         let report = report_text(root.clone())?
         assert std.text.contains(report.clone(), "Status: unfinished")
         assert std.text.contains(report.clone(), "T1, last refusal: still wrong")
+        assert std.text.contains(report.clone(), "| - | given up | 3 |")
         assert std.text.contains(report, "- open, not proven: C2")
         assert refused(gate(root.clone()), "unfinished, this is not a pass")
         assert bones_first.commands_core.cmd_hook_stop(root.clone()).exit_code == 0

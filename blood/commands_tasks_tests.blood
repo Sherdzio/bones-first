@@ -1096,7 +1096,7 @@ test "spawn kills orphaned children listed in spawn.json" {
         let pid_s = ""
         pid_s.push_u64(pid)
         let agents = std.json.object()
-        agents.push(pid_s, .Str("1".clone()))
+        agents.push(pid_s, .Str(bones_first.io.started(pid) ?? ""))
         let top = std.json.object()
         top.push("children", agents.finish())
         let spawn_json = bones_first.io.P(r.clone(), ["spawn.json".clone()])
@@ -1108,6 +1108,47 @@ test "spawn kills orphaned children listed in spawn.json" {
         std.sys.Clock.sleep(std.time.millis(1600))
         let marker = std.path.join_in(std.path.host_flavor(), tmp.clone(), "marker.txt")
         assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "spawn leaves alone a process that only has the number of an old worker" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-stranger")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        std.sys.Env.Test.set("BONES_SCRIPT", "C:\\repo\\scripts\\bones".clone())
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let r = join_path(tmp.clone(), "orphan_project")
+        setup_project(r.clone(), parse_j(ONE_TASK_CONTRACT), true, true)?
+        write_roles_at(roles_path.clone(), .Some(ok_worker_cmd()))?
+        let empty_env: Vec<(str, Option<str>)> = []
+        let spec = bones_first.io.JobSpec {
+            id: "dummy".clone(),
+            cmd: delayed_marker_cmd(),
+            root: tmp.clone(),
+            timeout_s: 0,
+            text_in: .None,
+            env: empty_env,
+            uses: [],
+        }
+        let job = bones_first.io.start_job(spec)?
+        let pid = bones_first.io.detach_job(move job)
+        let pid_s = ""
+        pid_s.push_u64(pid)
+        let agents = std.json.object()
+        agents.push(pid_s, .Str("1".clone()))
+        let top = std.json.object()
+        top.push("children", agents.finish())
+        let spawn_json = bones_first.io.P(r.clone(), ["spawn.json".clone()])
+        bones_first.io.write_json(spawn_json.clone(), top.finish())?
+        let out = bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 })?
+        assert contains_part(out.lines, "T1 is done and merged")
+        let after = std.sys.Fs.read_text(spawn_json)?
+        assert std.text.contains(after, "children")
+        std.sys.Clock.sleep(std.time.millis(1600))
+        let marker = std.path.join_in(std.path.host_flavor(), tmp.clone(), "marker.txt")
+        assert std.sys.Fs.exists(marker)?
     }
 }
 

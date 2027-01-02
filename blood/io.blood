@@ -872,6 +872,66 @@ pub fn record(root: str, kind: str, data: std.json.Value) -> () needs { std.sys.
 }
 
 
+pub fn started(pid: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let number = ""
+    number.push_u64(pid)
+    if std.sys.host_is_windows() {
+        let cmd = std.sys.command("powershell")
+        std.sys.arg(mut cmd, "-NoProfile")
+        std.sys.arg(mut cmd, "-Command")
+        std.sys.arg(mut cmd, "(Get-Process -Id ${number}).StartTime.ToFileTimeUtc()")
+        return answer_of(cmd)
+    }
+    match try std.sys.Fs.read("/proc/${number}/stat") {
+        .Ok(raw) => stat_start(std.text.from_utf8_lossy(raw)),
+        .Err(_) => {
+            if std.sys.Fs.exists("/proc/self") ?? false {
+                return .None
+            }
+            let cmd = std.sys.command("ps")
+            std.sys.arg(mut cmd, "-o")
+            std.sys.arg(mut cmd, "lstart=")
+            std.sys.arg(mut cmd, "-p")
+            std.sys.arg(mut cmd, number)
+            answer_of(cmd)
+        },
+    }
+}
+
+priv fn answer_of(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => {
+            let text = std.text.from_utf8_lossy(out.stdout).trim().clone()
+            if out.status is .Code(0) && !text.is_empty() {
+                .Some(text)
+            } else {
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn stat_start(line: str) -> Option<str> {
+    let close: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == ')' {
+            close = i
+        }
+    }
+    let fields: Vec<str> = []
+    let rest: str = line[close + 1..line.len()].clone()
+    for part in rest.split(" ") {
+        if !part.is_empty() {
+            fields.push(part.clone())
+        }
+    }
+    if fields.len() < 20 || fields[0] == "Z" || fields[0] == "X" {
+        return .None
+    }
+    .Some(fields[19].trim().clone())
+}
+
 pub fn kill_tree(pid: u64) needs { std.sys.Process } {
     if std.os.target() is .Windows {
         let cmd = std.sys.command("taskkill")

@@ -946,8 +946,6 @@ priv fn spawn_children(root: str) -> Map<str, str> needs { std.sys.Fs } {
                 let val = std.buf.get(vs, i)
                 if bones_first.contract.as_str(val) is .Some(s) {
                     out.insert(k, s)
-                } else if bones_first.contract.truthy(val) {
-                    out.insert(k, "1".clone())
                 }
             }
         }
@@ -977,9 +975,9 @@ priv fn pid_text(pid: u64) -> str {
     s
 }
 
-priv fn spawn_add(root: str, pid: u64) needs { std.sys.Fs } fails { bones_first.state.StateError } {
+priv fn spawn_add(root: str, pid: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bones_first.state.StateError } {
     let m = spawn_children(root.clone())
-    m.insert(pid_text(pid), "1".clone())
+    m.insert(pid_text(pid), bones_first.io.started(pid) ?? "")
     spawn_store(root, m)?
 }
 
@@ -992,14 +990,18 @@ priv fn spawn_remove_quiet(root: str, pid: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn cleanup_orphans(root: str) needs { std.sys.Fs, std.sys.Process } {
-    let m = spawn_children(root.clone())
+priv fn kill_recorded(m: Map<str, str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     for k in m.keys_view() {
         let pid: u64 = std.num.parse_u64(k.clone()) ?? 0
-        if pid > 0 {
+        let when = m.lookup_str(k.clone()) ?? ""
+        if pid > 0 && !when.is_empty() && bones_first.io.started(pid) == .Some(when) {
             bones_first.io.kill_tree(pid)
         }
     }
+}
+
+priv fn cleanup_orphans(root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    kill_recorded(spawn_children(root.clone()))
     let empty: Map<str, str> = Map.new()
     match try spawn_store(root, empty) {
         .Ok(_) => {}

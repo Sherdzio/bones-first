@@ -1033,10 +1033,10 @@ pub fn start_job(spec: JobSpec) -> Job needs { std.sys.Process, std.sys.Env, std
     if spec.text_in is .Some(t) {
         match try child.write_all(std.bytes.of_str(t)) {
             .Ok(_) => {}
-            .Err(e) => {
+            .Err(e) => if !(e.kind is .BrokenPipe) {
                 child.abort()
                 fail error_io(e.kind, e.path, "cannot write command input")
-            }
+            },
         }
     }
     child.close_stdin()

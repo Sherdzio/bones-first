@@ -1510,6 +1510,9 @@ pub fn plan_next(s: State, c: std.json.Value) -> str needs { std.sys.Env, std.sy
         .None => "",
     }
     if !bones_first.contract.contract_problems(c, request).is_empty() {
+        if fstr(c, "size") is .Some(sz) && std.text.cmp(sz, "auto") == .Equal {
+            return bones_first.measure.NEXT_AUTO.clone()
+        }
         return "fill in .bones/contract.json, then bones status"
     }
     let size_small: bool = match fstr(c, "size") {

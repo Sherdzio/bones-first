@@ -1036,15 +1036,16 @@ pub fn sharpened_problems(c: std.json.Value, request: str) -> std.Vec<str> {
             e.push("sharpened.understood: that is a copy of the request, not your understanding of it")
         }
     }
+    let planned = has_field(c, "results")
     let prop_val = field_value(x, "professional")
-    if !str_list(prop_val) || !distinct(prop_val, 2) {
+    if !planned && (!str_list(prop_val) || !distinct(prop_val, 2)) {
         e.push("sharpened.professional: at least two things an expert would do here that the request does not mention")
     }
     let raw_val = field_value(x, "raw_material")
-    if !str_list(raw_val) || !truthy(raw_val) || !all_items_text(raw_val, 1) {
+    if !planned && (!str_list(raw_val) || !truthy(raw_val) || !all_items_text(raw_val, 1)) {
         e.push("sharpened.raw_material: what an expert would start from (files, data, sources), not a summary of it")
     }
-    if !text(field_value(x, "outside_check"), 20) {
+    if !planned && !text(field_value(x, "outside_check"), 20) {
         e.push("sharpened.outside_check: what, apart from you and the user, would show that the result is right")
     }
     let proposals_ok = match field(x, "proposals") {
@@ -1633,6 +1634,9 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
         || !(kind == "general" || kind == "code" || kind == "research") {
         e.push("kind: one of general, code, research")
     }
+    if field_str_eq(c, "size", "auto") {
+        return [bones_first.measure.AUTO_PROBLEM.clone()]
+    }
     let small = field_str_eq(c, "size", "small")
     let size_ok = match as_str(field_value(c, "size")) {
         .Some(s) => s == "small" || s == "standard",
@@ -1753,6 +1757,11 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
             e.push("question ${q_repr}: a blocking question needs the user's answer, not an assumption")
         }
     }
+    if has_field(c, "results") {
+        for msg in bones_first.measure.result_problems(c) {
+            e.push(msg.clone())
+        }
+    }
     let ls: std.Vec<std.json.Value> = match field(c, "layers") {
         .Some(lv) => {
             match list_of_objects(lv) {
@@ -1827,7 +1836,7 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
             return e
         }
         if has_field(x, "tasks") {
-            if i == 0 {
+            if i == 0 && !bones_first.measure.no_frame(c) {
                 e.push("${lid}: the first layer is one piece of work: it settles what the tasks rely on")
             }
             let tmsgs = task_problems(x, mut task_ids)
@@ -1866,9 +1875,9 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
             }
             crit.insert(cid.clone())
             let text_val = field_value(k, "text")
-            if !text(text_val, 12) {
+            if !text(text_val, 12) && !bones_first.measure.is_request_text(c, k) {
                 e.push("${cid}: say what must be true, measurable or visible")
-            } else {
+            } else if !bones_first.measure.is_request_text(c, k) {
                 let s = as_str(text_val) ?? ""
                 match vague_search(s) {
                     .Some(hit) => {
@@ -1940,7 +1949,7 @@ pub fn contract_problems(c: std.json.Value, request: str) -> std.Vec<str> {
         }
     }
     if !scales.is_empty() && scales.len() == ls.len() {
-        if scales[0].val != 1.0 {
+        if scales[0].val != 1.0 && !bones_first.measure.no_frame(c) {
             e.push("the first layer must have scale 1: start with the whole")
         }
         let descending = false

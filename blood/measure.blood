@@ -1,0 +1,475 @@
+namespace bones_first.measure
+
+pub const NEXT_LIST: str = "list every separate result the user asked for and the files each will change, looking into the project only as far as that needs, then bones plan"
+
+pub const NEXT_AUTO: str = "fill in .bones/contract.json: every separate result the user asked for, the files each will change, whole_check; then bones plan"
+
+pub const AUTO_PROBLEM: str = "size is auto: list every result with the files it will change, then bones plan"
+
+pub const JUDGE_REQUEST: str = "Do what a user would do with this result, in his own words as given. Try every example of the request and at least five cases the request does not spell out: other spellings and arguments of the same thing, its neighbours, every other place where the same input is read, changed or written. Does each behave as the request means it, and does what has to stay still work?"
+
+priv const MAX_RESULTS: u64 = 200
+priv const SMALL_LIMIT: u64 = 3
+priv const GOAL_CHARS: u64 = 15
+
+priv struct Result1 {
+    priv id: str
+    priv what: str
+    priv files: Vec<str>
+}
+
+priv struct Measure {
+    priv results: u64
+    priv files: Vec<str>
+    priv tokens: u64
+    priv small: bool
+}
+
+priv fn field_or_null(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+priv fn str_of(v: std.json.Value, key: str) -> str {
+    bones_first.contract.as_str(field_or_null(v, key)) ?? ""
+}
+
+priv fn items_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    bones_first.contract.list_items(field_or_null(v, key)) ?? []
+}
+
+priv fn is_todo(s: str) -> bool {
+    std.text.trim(s).starts_with("TODO")
+}
+
+priv fn has(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if std.text.cmp(x, needle) == .Equal {
+            return true
+        }
+    }
+    false
+}
+
+priv fn jtext(s: str) -> std.json.Value {
+    .Str(s.clone())
+}
+
+priv fn jtexts(items: [str]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(.Str(x.clone()))
+    }
+    .List { items: b }
+}
+
+priv fn jvalues(items: [std.json.Value]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn with_field(v: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    let found = false
+    for k in bones_first.contract.object_keys(v) ?? [] {
+        if std.text.cmp(k, key) == .Equal {
+            o.push(k.clone(), val.clone())
+            found = true
+        } else {
+            o.push(k.clone(), field_or_null(v, k))
+        }
+    }
+    if !found {
+        o.push(key.clone(), val)
+    }
+    o.finish()
+}
+
+pub fn no_frame(c: std.json.Value) -> bool {
+    if !bones_first.contract.has_field(c, "results") {
+        return false
+    }
+    match bones_first.contract.as_str(field_or_null(c, "frame")) {
+        .Some(s) => std.text.trim(s).is_empty(),
+        .None => false,
+    }
+}
+
+pub fn one_result(c: std.json.Value) -> bool {
+    items_of(c, "results").len() == 1
+}
+
+pub fn is_request_text(c: std.json.Value, k: std.json.Value) -> bool {
+    let rid = str_of(k, "result")
+    let said = str_of(k, "text")
+    if rid.is_empty() || said.is_empty() {
+        return false
+    }
+    for r in items_of(c, "results") {
+        if std.text.cmp(str_of(r, "id"), rid) == .Equal {
+            return std.text.cmp(std.text.trim(str_of(r, "what")), std.text.trim(said)) == .Equal
+        }
+    }
+    false
+}
+
+priv fn files_problem(r: std.json.Value) -> Option<str> {
+    let raw = field_or_null(r, "files")
+    let items = bones_first.contract.list_items(raw) ?? []
+    if !bones_first.contract.str_list(raw) || items.is_empty() {
+        return .Some("files: the files that will change for it, at least one")
+    }
+    for x in items {
+        let f = bones_first.contract.as_str(x) ?? ""
+        if std.text.trim(f).is_empty() {
+            return .Some("files: an empty name")
+        }
+        if is_todo(f) {
+            return .Some("files: replace the TODO")
+        }
+    }
+    .None
+}
+
+priv fn entry_problems(c: std.json.Value) -> Vec<str> {
+    let e: Vec<str> = []
+    let raw = field_or_null(c, "results")
+    let items = bones_first.contract.list_items(raw) ?? []
+    if !std.json.Value.is_array(raw) || items.is_empty() {
+        e.push("results: list at least one separate thing the user asked for, as {\"id\", \"what\", \"files\"}")
+        return e
+    }
+    if items.len() > MAX_RESULTS {
+        e.push("results: ${items.len()} entries, at most ${MAX_RESULTS}")
+        return e
+    }
+    let seen: Vec<str> = []
+    let n: u64 = 0
+    for r in items {
+        n += 1
+        if !std.json.Value.is_object(r) {
+            e.push("result ${n}: must be {\"id\", \"what\", \"files\"}")
+            continue
+        }
+        let id = str_of(r, "id")
+        if std.text.trim(id).is_empty() || is_todo(id) {
+            e.push("result ${n}: id: needs one, such as R${n}")
+            continue
+        }
+        if has(seen, id) {
+            e.push("result ${id}: the id is used twice")
+            continue
+        }
+        seen.push(id.clone())
+        let what = str_of(r, "what")
+        if std.text.trim(what).is_empty() {
+            e.push("${id}: what: one thing the user asked for, as a text")
+        } else if is_todo(what) {
+            e.push("${id}: what: replace the TODO")
+        }
+        if files_problem(r) is .Some(p) {
+            e.push("${id}: ${p}")
+        }
+    }
+    e
+}
+
+pub fn result_problems(c: std.json.Value) -> Vec<str> {
+    let e = entry_problems(c)
+    if !e.is_empty() {
+        return e
+    }
+    let ids: Vec<str> = []
+    for r in items_of(c, "results") {
+        ids.push(str_of(r, "id"))
+    }
+    let asked: Vec<str> = []
+    for x in bones_first.contract.layers_of(c) {
+        for k in items_of(x, "criteria") {
+            if !bones_first.contract.has_field(k, "result") {
+                continue
+            }
+            let rid = str_of(k, "result")
+            if !has(ids, rid) {
+                e.push("${str_of(k, "id")}: result names no entry of results")
+            } else if bones_first.contract.truthy(field_or_null(k, "judge")) {
+                asked.push(rid)
+            }
+        }
+    }
+    for id in ids {
+        if !has(asked, id) {
+            e.push("${id}: the request itself is not checked: give a layer a judge criterion with \"result\": \"${id}\"")
+        }
+    }
+    e
+}
+
+pub fn input_problems(c: std.json.Value) -> Vec<str> {
+    let e: Vec<str> = []
+    if is_todo(str_of(c, "goal")) {
+        e.push("goal: replace the TODO")
+    }
+    if is_todo(str_of(field_or_null(c, "sharpened"), "understood")) {
+        e.push("sharpened.understood: replace the TODO")
+    }
+    for p in entry_problems(c) {
+        e.push(p.clone())
+    }
+    match bones_first.contract.as_str(field_or_null(c, "whole_check")) {
+        .Some(w) => if is_todo(w) {
+            e.push("whole_check: replace the TODO with a command, or with an empty string")
+        },
+        .None => e.push("whole_check: the command that proves the project as a whole, or an empty string"),
+    }
+    e
+}
+
+pub fn auto_contract(goal: str, kind: str, skip: [str]) -> std.json.Value {
+    let sharpened = std.json.object()
+    sharpened.push("understood", jtext("TODO"))
+    let first = std.json.object()
+    first.push("id", jtext("R1"))
+    first.push("what", jtext("TODO: one separate thing the user asked for, in his words"))
+    first.push("files", jtexts(["TODO: files that will change for it"]))
+    let results: Vec<std.json.Value> = []
+    results.push(first.finish())
+    let none: Vec<str> = []
+    let c = std.json.object()
+    c.push("sharpened", sharpened.finish())
+    c.push("goal", jtext(goal))
+    c.push("kind", jtext(kind))
+    c.push("size", jtext("auto"))
+    c.push("rules", jtexts(none))
+    c.push("out_of_scope", jtexts(none))
+    c.push("questions", jtexts(none))
+    c.push("skip_topics", jtexts(skip))
+    c.push("results", jvalues(results))
+    c.push("whole_check", jtext("TODO: the command that proves the project as a whole, or an empty string if there is none"))
+    c.finish()
+}
+
+priv fn read_results(c: std.json.Value) -> Vec<Result1> {
+    let out: Vec<Result1> = []
+    for r in items_of(c, "results") {
+        let files: Vec<str> = []
+        for x in items_of(r, "files") {
+            let f = bones_first.contract.plain(std.text.trim(bones_first.contract.as_str(x) ?? ""))
+            if !has(files, f) {
+                files.push(f)
+            }
+        }
+        out.push(Result1 { id: str_of(r, "id"), what: str_of(r, "what"), files })
+    }
+    out
+}
+
+priv fn all_files(rs: [Result1]) -> Vec<str> {
+    let seen: std.Set<str> = std.Set.new()
+    let out: Vec<str> = []
+    for r in rs {
+        for f in r.files {
+            if seen.insert(f.clone()) {
+                out.push(f.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn is_small(results: u64, files: u64) -> bool {
+    results == 1 || (files <= SMALL_LIMIT && results <= SMALL_LIMIT)
+}
+
+priv fn measure(root: str, rs: [Result1]) -> Measure needs { std.sys.Fs } {
+    let files = all_files(rs)
+    let tokens = bones_first.evidence.size_of_tree(root, files, [])
+    let small = is_small(rs.len(), files.len())
+    Measure { results: rs.len(), files, tokens, small }
+}
+
+priv fn counted(n: u64, word: str) -> str {
+    if n == 1 {
+        "1 ${word}"
+    } else {
+        "${n} ${word}s"
+    }
+}
+
+priv fn measured_line(m: Measure) -> str {
+    let shape = if m.small { "small" } else { "split" }
+    "Measured: ${counted(m.results, "result")}, ${counted(m.files.len(), "file")}, about ${m.tokens} tokens to read -> ${shape}"
+}
+
+priv fn check_criterion(id: str, said: str, cmd: str) -> std.json.Value {
+    let k = std.json.object()
+    k.push("id", jtext(id))
+    k.push("text", jtext(said))
+    k.push("check", jtext(cmd))
+    k.finish()
+}
+
+priv fn request_criterion(id: str, r: Result1) -> std.json.Value {
+    let k = std.json.object()
+    k.push("id", jtext(id))
+    k.push("text", jtext(r.what))
+    k.push("result", jtext(r.id))
+    k.push("judge", jtext(JUDGE_REQUEST))
+    k.push("watch", jtexts(r.files))
+    k.push("recheck", jtext("at_finish"))
+    k.finish()
+}
+
+priv fn request_criteria(layer: str, first: u64, rs: [Result1]) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..rs.len() {
+        out.push(request_criterion("${layer}.${first + i}", rs[i]))
+    }
+    out
+}
+
+priv fn layer_value(id: str, scale: u64, name: str, cards: [std.json.Value], criteria: [std.json.Value]) -> std.json.Value {
+    let none: Vec<str> = []
+    let l = std.json.object()
+    l.push("id", jtext(id))
+    l.push("scale", std.json.Value.from_u64(scale))
+    l.push("name", jtext(name))
+    l.push("touch", jtexts(none))
+    if !cards.is_empty() {
+        l.push("tasks", jvalues(cards))
+    }
+    l.push("criteria", jvalues(criteria))
+    l.finish()
+}
+
+priv fn named_by(rs: [Result1], f: str) -> u64 {
+    let n: u64 = 0
+    for r in rs {
+        if has(r.files, f) {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn card(n: u64, r: Result1, rs: [Result1]) -> std.json.Value {
+    let own: Vec<str> = []
+    let shared: Vec<str> = []
+    for f in r.files {
+        if named_by(rs, f) > 1 {
+            shared.push(f.clone())
+        } else {
+            own.push(f.clone())
+        }
+    }
+    let goal = if std.text.char_count(std.text.trim(r.what)) < GOAL_CHARS {
+        "The user asked: ${r.what}"
+    } else {
+        r.what.clone()
+    }
+    let none: Vec<str> = []
+    let t = std.json.object()
+    t.push("id", jtext("T${n}"))
+    t.push("goal", jtext(goal))
+    t.push("reads", jtexts(none))
+    t.push("writes", jtexts(own))
+    if !shared.is_empty() {
+        t.push("shares", jtexts(shared))
+    }
+    t.push("gives", jtext("${r.what} works as the user's words say"))
+    t.push("assumes", jtexts(["nothing beyond the user's words"]))
+    t.push("check", jtext("TODO: the command that shows this one is done"))
+    t.finish()
+}
+
+priv fn small_layers(rs: [Result1], whole: str) -> Vec<std.json.Value> {
+    let criteria: Vec<std.json.Value> = []
+    if !whole.is_empty() {
+        criteria.push(check_criterion("L1.1", "the command for the whole project passes", whole))
+    }
+    for k in request_criteria("L1", criteria.len() + 1, rs) {
+        criteria.push(k.clone())
+    }
+    let none: Vec<std.json.Value> = []
+    let out: Vec<std.json.Value> = []
+    out.push(layer_value("L1", 1, "Result", none, criteria))
+    out
+}
+
+priv fn split_layers(rs: [Result1], whole: str, frame: bool) -> Vec<std.json.Value> {
+    let none: Vec<std.json.Value> = []
+    let out: Vec<std.json.Value> = []
+    if frame {
+        let first: Vec<std.json.Value> = []
+        first.push(check_criterion("L1.1", "TODO: the decision or format all parts rest on", "TODO: a command, or use judge + watch"))
+        out.push(layer_value("L1", 1, "Frame", none, first))
+    }
+    let cards: Vec<std.json.Value> = []
+    for i in 0..rs.len() {
+        cards.push(card(i + 1, rs[i], rs))
+    }
+    let together: Vec<std.json.Value> = []
+    if whole.is_empty() {
+        together.push(check_criterion("L2.1", "TODO: what proves all parts together", "TODO: a command, or use judge + watch"))
+    } else {
+        together.push(check_criterion("L2.1", "the command for the whole project passes", whole))
+    }
+    out.push(layer_value("L2", 3, "Parts", cards, together))
+    out.push(layer_value("L3", 4, "Whole", none, request_criteria("L3", 1, rs)))
+    out
+}
+
+priv fn written(c: std.json.Value, rs: [Result1], small: bool) -> std.json.Value {
+    let whole = std.text.trim(str_of(c, "whole_check")).clone()
+    let next = with_field(c, "size", jtext(if small { "small" } else { "standard" }))
+    next = with_field(next, "in_scope", jtexts(all_files(rs)))
+    if small {
+        return with_field(next, "layers", jvalues(small_layers(rs, whole)))
+    }
+    let frame = !no_frame(c)
+    next = with_field(next, "layers", jvalues(split_layers(rs, whole, frame)))
+    with_field(next, "why_no_split", jtext("only the layers without cards: each is one decision or one proof of the whole"))
+}
+
+priv fn refuse(problems: Vec<str>, next: str) -> bones_first.state.StateError {
+    bones_first.state.StateError { problems: problems.clone(), next: next.clone(), user: false }
+}
+
+priv fn plan_impl(root: str, mut lines: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let (s, c) = bones_first.state.load(root)?
+    if s.locked is .Some(_) || !s.order.is_empty() {
+        fail refuse(["plan comes before the lock"], "bones status")
+    }
+    if std.text.cmp(str_of(c, "size"), "auto") != .Equal {
+        fail refuse(["plan works only while size is auto, here it is '${str_of(c, "size")}'"], "bones status")
+    }
+    let problems = input_problems(c)
+    if !problems.is_empty() {
+        fail refuse(problems, "fix .bones/contract.json, then bones plan")
+    }
+    let rs = read_results(c)
+    let m = measure(root, rs)
+    let next = written(c, rs, m.small)
+    let path = bones_first.io.P(root, ["contract.json"])
+    match try bones_first.io.write_json(path, next) {
+        .Ok(_) => {},
+        .Err(e) => fail refuse([e.message.clone()], "check the folder and write rights"),
+    }
+    lines.push(measured_line(m))
+    lines.push("Wrote ${path} with size ${str_of(next, "size")}")
+    if bones_first.contract.contract_problems(next, s.request ?? "").is_empty() {
+        lines.push("NEXT: ${bones_first.state.plan_next(s, next)}")
+    } else {
+        lines.push("NEXT: edit .bones/contract.json: replace every TODO, join or split cards, then bones status")
+    }
+}
+
+pub fn cmd_plan(root: str) -> bones_first.commands_core.CommandResult needs { std.sys.Fs, std.sys.Env } {
+    let lines: Vec<str> = []
+    match try plan_impl(root, mut lines) {
+        .Ok(_) => bones_first.commands_core.okay(lines),
+        .Err(e) => bones_first.commands_core.failed_after(lines, e),
+    }
+}

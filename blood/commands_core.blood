@@ -644,6 +644,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
         fail st_one("a task is already open here", "bones status, or bones archive to put it away")
     }
     let small: bool = std.text.cmp(opts.size.clone(), "small") == .Equal
+    let auto: bool = std.text.cmp(opts.size.clone(), "auto") == .Equal
     let request_opt: Option<str> = opts.request.clone()
     if !small {
         let chosen_names: Vec<str> = []
@@ -731,7 +732,7 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
         },
         .None => "TODO: one sentence, what is true when this is done".clone(),
     }
-    mut_c.push("goal", .Str(goal_text))
+    mut_c.push("goal", .Str(goal_text.clone()))
     mut_c.push("kind", .Str(opts.kind.clone()))
     mut_c.push("size", .Str(opts.size.clone()))
     mut_c.push("rules", jlist_str([]))
@@ -781,7 +782,11 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
     if !small {
         mut_c.push("why_no_split", .Str("TODO: which layers have no tasks, and why one agent does each of them; delete it if all have".clone()))
     }
-    let c = mut_c.finish()
+    let c = if auto {
+        bones_first.measure.auto_contract(goal_text, opts.kind.clone(), skip)
+    } else {
+        mut_c.finish()
+    }
     let cpath = bones_first.io.P(root, ["contract.json"])
     write_json_cmd(cpath.clone(), c.clone())?
     let base_pairs = bones_first.io.manifest(root, [])
@@ -795,6 +800,11 @@ priv fn cmd_init_impl(root_arg: Option<str>, opts: bones_first.cli.InitOptions, 
     init_data.push("request", opt_json_str(request_opt))
     record_cmd(root.clone(), "init", init_data.finish())?
     lines.push("Created ${cpath}")
+    if auto {
+        lines.push("The request is kept word for word. Replace every TODO: what you understood, the results, the files, whole_check. If no decision is shared by the results, add \"frame\": \"\".")
+        lines.push("NEXT: ${bones_first.measure.NEXT_LIST}")
+        return
+    }
     if !small {
         lines.push("The request is kept word for word. First understand and sharpen it (references/request.md), then cut the work (references/split.md). Do both without being asked.")
     }

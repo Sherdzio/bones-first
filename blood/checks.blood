@@ -837,7 +837,7 @@ pub fn guards(root: str, c: std.json.Value, man: [(str, str)], layer: str) -> Ve
         }
     }
     if fstr(c, "size") is .Some(sz) {
-        if std.text.cmp(sz, "small") == .Equal && filtered.len() > SMALL_MAX_FILES {
+        if std.text.cmp(sz, "small") == .Equal && filtered.len() > SMALL_MAX_FILES && !bones_first.measure.one_result(c) {
             let msg = ""
             msg.push_u64(filtered.len())
             msg.push(" files changed: too big for size small (limit ")

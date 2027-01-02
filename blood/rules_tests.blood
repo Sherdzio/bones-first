@@ -480,9 +480,17 @@ test "rules a blocking doubt left open is a question for the verifier" {
         assert refused(check(root.clone()), "verdict failed")
 
         put_text(root.clone(), "b.txt", "b handles the empty file\n")?
-        let gone = "\"verdicts\":[],\"doubts\":[{\"claim\":\"an empty file is not handled\",\"holds\":false,\"observed\":\"the empty file now prints nothing and ends well\"}]"
-        assert judge(root.clone(), gone)?.error is .None
+        let gone: str = "\"verdicts\":[],\"doubts\":[{\"claim\":\"an empty file is not handled\",\"holds\":false,\"observed\":\"the empty file now prints nothing and ends well\"}]"
+        assert judge(root.clone(), gone.clone())?.error is .None
         assert check(root.clone()).error is .None
+        put_text(root.clone(), "b.txt", "b handles the empty file, and says so\n")?
+        assert refused(bones_first.commands_core.cmd_finish(root.clone()), "${id}: verdict stale")
+        let last = bones_first.brief.brief_text(root.clone(), "verifier", .None, .None, .None)?
+        assert last.contains("\"open_blocking_doubts\": [") && last.contains("\"id\": \"all\"")
+        let (s, _) = bones_first.state.load(root.clone())?
+        let locked = s.locked ?? ""
+        put_text(root.clone(), ".bones/all.json", "{\"layer\":\"all\",\"contract\":\"${locked}\",\"by\":\"Vera\",\"tried_to_break\":[\"an empty file\",\"a second run\"],${gone}}")?
+        assert bones_first.commands_core.cmd_verdict(root.clone(), bones_first.cli.FileOptions { file: bones_first.io.P(root.clone(), ["all.json"]) }).error is .None
         assert bones_first.commands_core.cmd_finish(root.clone()).error is .None
         let report = report_text(root)?
         assert std.text.contains(report.clone(), "the doubt does not hold: an empty file is not handled: pass by Vera: the empty file now prints nothing and ends well\n")

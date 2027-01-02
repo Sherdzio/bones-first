@@ -829,15 +829,15 @@ pub fn close_journal(root: str, j: std.json.Value) needs { std.sys.Fs } {
     }
 }
 
-pub fn merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+pub fn merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     begin_merging(root)?
 }
 
-pub fn end_merging(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+pub fn end_merging(move lock: bones_first.io.Lock) needs { std.sys.Fs } {
     bones_first.io.unlock(move lock)
 }
 
-pub fn begin_merging(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
+pub fn begin_merging(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { bones_first.state.StateError } {
     let lock = match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
         .Ok(l) => l,
         .Err(e) => fail err_from_io(e, "wait and try again"),

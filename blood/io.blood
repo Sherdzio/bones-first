@@ -704,22 +704,34 @@ pub fn inside(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 
-pub fn try_lock(path: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { Error } {
-    match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
-        .Ok(fd) => std.sys.Fs.close_quiet(move fd),
+pub struct Lock {
+    fd: std.os.Fd
+}
+
+pub fn try_lock(path: str) -> Option<Lock> needs { std.sys.Fs } fails { Error } {
+    let fd = match try std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow) {
+        .Ok(v) => v,
         .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "cannot open lock file"),
     }
-    match try std.sys.Fs.try_lock_path(path) {
-        .Ok(v) => v,
-        .Err(std.sys.IoError { kind: k, path: p }) => fail error_io(k, p, "this disk cannot lock files"),
+    match try std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) {
+        .Ok(_) => .Some(Lock { fd: move fd }),
+        .Err(std.sys.IoError { kind: k, path: _ }) => {
+            std.sys.Fs.close_quiet(move fd)
+            if k is .WouldBlock {
+                .None
+            } else {
+                fail error_io(k, path.clone(), "this disk cannot lock files")
+            }
+        },
     }
 }
 
-pub fn unlock(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
-    std.sys.Fs.Lock.release(move lock)
+pub fn unlock(move lock: Lock) needs { std.sys.Fs } {
+    let Lock { fd } = move lock
+    std.sys.Fs.close_quiet(move fd)
 }
 
-priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     match try_lock(path)? {
         .Some(l) => l,
         .None => {
@@ -737,7 +749,7 @@ priv fn wait_lock(path: str, start: u64, patience_ms: u64) -> std.sys.Fs.Lock ne
     }
 }
 
-pub fn log_lock(root: str, name: str, patience_ms: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn log_lock(root: str, name: str, patience_ms: u64) -> Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     wait_lock(P(root, [name.clone()]), std.sys.Clock.now(), patience_ms)?
 }
 

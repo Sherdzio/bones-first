@@ -3113,11 +3113,11 @@ priv fn pad4(n: u64) -> str {
     out
 }
 
-priv fn unlock_merge(move lock: std.sys.Fs.Lock) needs { std.sys.Fs } {
+priv fn unlock_merge(move lock: bones_first.io.Lock) needs { std.sys.Fs } {
     bones_first.io.unlock(move lock)
 }
 
-priv fn lock_merge(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
+priv fn lock_merge(root: str) -> bones_first.io.Lock needs { std.sys.Fs, std.sys.Clock } fails { bones_first.state.StateError } {
     match try bones_first.io.log_lock(root, "merge.lock", 7_200_000) {
         .Ok(l) => l,
         .Err(e) => fail from_io(e, "wait and try again"),

@@ -1412,7 +1412,7 @@ pub fn cmd_spawn(root: str, opts: bones_first.cli.SpawnOptions) -> CommandOutput
         .Ok(v) => v,
         .Err(e) => fail from_io(e, "wait and try again"),
     }
-    let lock: std.sys.Fs.Lock = match lock_opt {
+    let lock: bones_first.io.Lock = match lock_opt {
         .Some(l) => l,
         .None => fail st_err("bones spawn is already at work here", "bones tasks"),
     }

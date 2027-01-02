@@ -1202,7 +1202,7 @@ test "spawn refusals and exhausted turns" {
         setup_project(r_lock.clone(), task_contract.clone(), true, true)?
         write_roles_at(roles_path.clone(), .Some("echo ok".clone()))?
         let lockp = bones_first.io.P(r_lock.clone(), ["spawn.lock".clone()])
-        let held: Option<std.sys.Fs.Lock> = match try bones_first.io.try_lock(lockp) {
+        let held: Option<bones_first.io.Lock> = match try bones_first.io.try_lock(lockp) {
             .Ok(v) => v,
             .Err(_) => .None,
         }
@@ -1256,5 +1256,26 @@ test "spawn refusals and exhausted turns" {
             }
         }
         assert mut_fail && mut_tell
+    }
+}
+
+test "spawn does not start while another scheduler holds the lock of the file itself" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("cmd-spawn-two")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tmp: str = t.path()
+        let roles_path = join_path(tmp.clone(), "roles.json")
+        std.sys.Env.Test.set("BONES_ROLES", roles_path.clone())
+        let r = join_path(tmp.clone(), "project")
+        setup_project(r.clone(), parse_j(ONE_TASK_CONTRACT), true, true)?
+        write_roles_at(roles_path.clone(), .Some(ok_worker_cmd()))?
+        let other = std.sys.Fs.open(bones_first.io.P(r.clone(), ["spawn.lock".clone()]), std.sys.OpenHow.ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move other)
+        std.sys.Fs.lock(other, std.os.FlockMode.ExclusiveNonBlocking)?
+        std.sys.Stdio.Capture.clear_stdout()
+        match try bones_first.commands_tasks.cmd_spawn(r.clone(), bones_first.cli.SpawnOptions { timeout: 30 }) {
+            .Err(e) => assert same_list(e.problems, ["bones spawn is already at work here"]),
+            .Ok(_) => assert false,
+        }
     }
 }

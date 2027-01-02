@@ -1,0 +1,360 @@
+namespace bones_first.groups
+
+pub const SIZE: u64 = 6
+priv const AT_ONCE: u64 = 32
+
+priv struct Answer {
+    priv body: std.json.Value
+    priv problem: str
+}
+
+priv struct Asked {
+    priv prompts: Vec<str>
+    priv layer: str
+    priv contract: str
+}
+
+priv fn field_or_null(v: std.json.Value, key: str) -> std.json.Value {
+    bones_first.contract.field(v, key) ?? .Null
+}
+
+priv fn str_of(v: std.json.Value, key: str) -> str {
+    bones_first.contract.as_str(field_or_null(v, key)) ?? ""
+}
+
+priv fn items_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    bones_first.contract.list_items(field_or_null(v, key)) ?? []
+}
+
+priv fn has(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if std.text.cmp(x, needle) == .Equal {
+            return true
+        }
+    }
+    false
+}
+
+priv fn jvalues(items: [std.json.Value]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new()
+    for x in items {
+        b.push(x.clone())
+    }
+    .List { items: b }
+}
+
+priv fn refuse(problem: str, next: str) -> bones_first.state.StateError {
+    bones_first.state.StateError { problems: [problem.clone()], next: next.clone(), user: false }
+}
+
+pub fn chunks(ids: [str]) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let cur: Vec<str> = []
+    for id in ids {
+        cur.push(id.clone())
+        if cur.len() == SIZE {
+            out.push(cur.clone())
+            cur.clear()
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    out
+}
+
+priv fn open_criteria(root: str, layer: Option<str>, only: Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let (s, c) = bones_first.state.load(root)?
+    if s.locked is .None {
+        return []
+    }
+    let wanted: Vec<str> = []
+    if only is .Some(text) {
+        for part in std.text.split(text, ",") {
+            let t = std.text.trim(part)
+            if !t.is_empty() {
+                wanted.push(t.clone())
+            }
+        }
+    }
+    let lid: str = layer.clone() ?? ""
+    if lid.is_empty() {
+        lid = bones_first.state.current(s.clone()) ?? ""
+    }
+    let man = bones_first.io.manifest(root, [])
+    let ignore: Vec<str> = []
+    for x in items_of(c, "ignore") {
+        if bones_first.contract.as_str(x) is .Some(p) {
+            ignore.push(p)
+        }
+    }
+    if !ignore.is_empty() {
+        man = bones_first.io.manifest(root, ignore)
+    }
+    let out: Vec<str> = []
+    for y in bones_first.state.layers_of(c.clone()) {
+        let yid = str_of(y, "id")
+        if !lid.is_empty() {
+            if std.text.cmp(yid, lid) != .Equal {
+                continue
+            }
+        } else if s.closed.lookup_str(yid) is .Some(done) && std.text.cmp(done.how, "accepted by user") == .Equal {
+            continue
+        }
+        for k in items_of(y, "criteria") {
+            let kid = str_of(k, "id")
+            if !wanted.is_empty() && !has(wanted, kid) {
+                continue
+            }
+            if !bones_first.checks.asked(s.clone(), k.clone()) {
+                continue
+            }
+            let state = bones_first.checks.verdict_state(root, s.clone(), k.clone(), man.clone())?
+            if std.text.cmp(state, "fresh") != .Equal {
+                out.push(kid)
+            }
+        }
+    }
+    out
+}
+
+pub fn verifier_groups(root: str, layer: Option<str>, only: Option<str>) -> Vec<Vec<str>> needs { std.sys.Fs, std.sys.Env } fails { bones_first.state.StateError } {
+    let open = open_criteria(root, layer, only)?
+    if open.len() <= SIZE {
+        return []
+    }
+    chunks(open)
+}
+
+priv fn build_prompts(root: str, opts: bones_first.brief.AskOptions, groups: [Vec<str>]) -> Asked needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bones_first.state.StateError } {
+    let (s, c) = bones_first.state.load(root)?
+    let layer: str = opts.layer.clone() ?? ""
+    if layer.is_empty() {
+        layer = bones_first.state.current(s.clone()) ?? "all"
+    }
+    let prompts: Vec<str> = []
+    for g in groups {
+        let prompt = bones_first.brief.brief_text(root, "verifier", opts.layer.clone(), .None, .Some(std.text.join(g.clone(), ",")))?
+        if opts.say is .Some(say) && !say.is_empty() {
+            prompt.push("\n## From the lead\n\n")
+            prompt.push(say)
+            prompt.push("\n")
+        }
+        prompt.push(bones_first.brief.look_only_note(root))
+        prompts.push(prompt)
+    }
+    let contract: str = s.locked.clone() ?? ""
+    Asked { prompts, layer, contract }
+}
+
+priv fn judge_answer(code: Option<i32>, out: str, layer: str, contract: str) -> Answer {
+    let none = std.json.Value.Null
+    if code != .Some(0) || std.text.trim(out).is_empty() {
+        let why = match code {
+            .None => "timed out".clone(),
+            .Some(n) => "exit code ${n}",
+        }
+        return Answer { body: none, problem: "did not answer (${why})" }
+    }
+    let found = match bones_first.brief.find_json(out, "verdicts") {
+        .Some(v) => v,
+        .None => return Answer { body: none, problem: "the answer has no JSON with 'verdicts'" },
+    }
+    if std.text.cmp(str_of(found, "layer"), layer) != .Equal {
+        return Answer { body: none, problem: "the answer is about another layer than ${layer}" }
+    }
+    if std.text.cmp(str_of(found, "contract"), contract) != .Equal {
+        return Answer { body: none, problem: "the answer is about another version of the contract" }
+    }
+    if !bones_first.contract.distinct(field_or_null(found, "tried_to_break"), 2) {
+        return Answer { body: none, problem: "the answer lists less than two attempts in tried_to_break" }
+    }
+    Answer { body: found, problem: "".clone() }
+}
+
+priv fn merged(answers: [Answer], groups: [Vec<str>], layer: str, contract: str, by: str) -> std.json.Value {
+    let asked: Vec<str> = []
+    for g in groups {
+        for id in g {
+            asked.push(id.clone())
+        }
+    }
+    let verdicts: Vec<std.json.Value> = []
+    let tried: Vec<std.json.Value> = []
+    let tried_seen: Vec<str> = []
+    for i in 0..answers.len() {
+        if !answers[i].problem.is_empty() {
+            continue
+        }
+        for v in items_of(answers[i].body, "verdicts") {
+            let id = str_of(v, "criterion")
+            if has(groups[i], id) || !has(asked, id) {
+                verdicts.push(v.clone())
+            }
+        }
+        for t in items_of(answers[i].body, "tried_to_break") {
+            let said = bones_first.contract.py_str(t)
+            if !has(tried_seen, said) {
+                tried_seen.push(said)
+                tried.push(t.clone())
+            }
+        }
+    }
+    let o = std.json.object()
+    o.push("layer", .Str(layer.clone()))
+    o.push("contract", .Str(contract.clone()))
+    o.push("by", .Str(by.clone()))
+    o.push("tried_to_break", jvalues(tried))
+    o.push("verdicts", jvalues(verdicts))
+    o.finish()
+}
+
+priv fn io_refuse(e: bones_first.io.Error, next: str) -> bones_first.state.StateError {
+    refuse(e.message, next)
+}
+
+pub fn ask_verifiers(root: str, opts: bones_first.brief.AskOptions, cfg: bones_first.brief.RoleConfig, groups: [Vec<str>]) -> bones_first.brief.AskResult needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { bones_first.state.StateError } {
+    let (_, c) = bones_first.state.load(root)?
+    let roles_txt: str = bones_first.brief.roles_file() ?? ""
+    let name = cfg.name.clone()
+    let asked = build_prompts(root, opts, groups)?
+    let envs: Vec<(str, Option<str>)> = []
+    for pair in bones_first.brief.role_config_env_pairs(cfg.clone()) {
+        if std.text.cmp(pair.0, "BONES_ROLE") != .Equal {
+            envs.push((pair.0.clone(), pair.1.clone()))
+        }
+    }
+    envs.push(("BONES_ROLE".clone(), .Some("verifier|${root}")))
+    let timeout_s: u64 = if opts.timeout > 0 { opts.timeout.to_u64() } else { 0 }
+    let header = "Asking ${name} (verifier): ${groups.len()} at the same time, up to ${SIZE} questions each ..."
+    let lines: Vec<str> = []
+    lines.push(header.clone())
+    match try std.sys.Stdio.write_out(std.bytes.of_str("${header}\n")) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+    let (before, start) = bones_first.brief.snapshot_before_review(root)?
+    let specs: Vec<bones_first.io.JobSpec> = []
+    for i in 0..asked.prompts.len() {
+        specs.push(bones_first.io.JobSpec {
+            id: "verifier ${i + 1}",
+            cmd: cfg.command.clone(),
+            root: root.clone(),
+            timeout_s,
+            text_in: .Some(asked.prompts[i].clone()),
+            env: envs.clone(),
+            uses: [],
+        })
+    }
+    let at_once: u64 = match bones_first.contract.as_int(field_or_null(c, "max_parallel")) {
+        .Some(n) => if n > 0 { n.to_u64() } else { AT_ONCE },
+        .None => AT_ONCE,
+    }
+    let results = match try bones_first.io.run_batch(specs, at_once) {
+        .Ok(v) => v,
+        .Err(e) => fail io_refuse(e, "fix the command in ${roles_txt}"),
+    }
+    let answers: Vec<Answer> = []
+    let output_no: u64 = 0
+    let output = ""
+    let code: Option<i32> = .Some(0)
+    let good: u64 = 0
+    for i in 0..results.len() {
+        let n = match try bones_first.io.keep_output(root, "ask verifier ${i + 1}: ${name}", results[i].code, results[i].out.clone()) {
+            .Ok(v) => v,
+            .Err(e) => fail io_refuse(e, "check .bones/out"),
+        }
+        let a = judge_answer(results[i].code, results[i].out, asked.layer, asked.contract)
+        if a.problem.is_empty() {
+            good += 1
+        } else {
+            lines.push("Not counted: verifier ${i + 1} of ${results.len()} (${std.text.join(groups[i].clone(), ", ")}): ${a.problem} (bones out ${n})")
+        }
+        if output_no == 0 || !a.problem.is_empty() {
+            output_no = n
+            output = results[i].out.clone()
+            code = results[i].code
+        }
+        answers.push(a)
+    }
+    let (after, by_tasks) = bones_first.brief.snapshot_after_review(root, start)?
+    let touched: Vec<str> = []
+    let extra: Vec<str> = []
+    let existed: std.Set<str> = std.Set.new()
+    for p in before {
+        let _ = existed.insert(p.0.clone())
+    }
+    for f in bones_first.io.changed(before.clone(), after) {
+        if has(by_tasks, f) {
+            continue
+        }
+        if existed.contains_str(f) {
+            touched.push(f.clone())
+        } else {
+            extra.push(f.clone())
+        }
+    }
+    if !extra.is_empty() {
+        let some: Vec<str> = []
+        for f in extra {
+            if some.len() < 12 {
+                some.push(f.clone())
+            }
+        }
+        lines.push("New in the project since then: ${std.text.join(some, ", ")}. If ${name} left it behind, delete it when the review is in")
+    }
+    let record = std.json.object()
+    record.push("role", .Str("verifier".clone()))
+    record.push("name", .Str(name.clone()))
+    match try bones_first.io.record(root, "asked", record.finish()) {
+        .Ok(_) => {},
+        .Err(e) => fail io_refuse(e, "check .bones/log.jsonl"),
+    }
+    if !touched.is_empty() {
+        let problems: Vec<str> = []
+        for f in touched {
+            if problems.len() < 12 {
+                problems.push("${name} changed ${f} although it only had to look")
+            }
+        }
+        fail bones_first.state.StateError { problems, next: "undo these changes and give this role read-only tools".clone(), user: false }
+    }
+    if good == 0 {
+        let problem = answers[answers.len() - 1].problem.clone()
+        if problem.starts_with("did not answer") {
+            fail refuse("${name} ${problem}", "fix the command in ${roles_txt}, or use bones brief verifier")
+        }
+        fail refuse(problem, "ask again, or read bones out ${output_no}")
+    }
+    let answer = merged(answers, groups, asked.layer, asked.contract, "verifier: ${name}")
+    let rdir = bones_first.io.P(root, ["replies"])
+    match try std.sys.Fs.make_dir_all(rdir.clone()) {
+        .Ok(_) => {},
+        .Err(_) => fail refuse("cannot create ${rdir}", "check ${rdir}"),
+    }
+    let log_len: u64 = match try bones_first.io.load_log(root) {
+        .Ok(v) => v.len(),
+        .Err(e) => fail io_refuse(e, "check .bones/log.jsonl"),
+    }
+    let path = bones_first.io.P(root, ["replies", "${log_len + 1}-verifier-all-groups.json"])
+    match try bones_first.io.write_json(path.clone(), answer.clone()) {
+        .Ok(_) => {},
+        .Err(e) => fail io_refuse(e, "check ${path}"),
+    }
+    let notes: Vec<str> = []
+    bones_first.brief.AskResult {
+        role: "verifier".clone(),
+        name,
+        prompt: std.text.join(asked.prompts, "\n"),
+        code,
+        output,
+        output_no,
+        touched,
+        answer: .Some(answer),
+        reply_path: .Some(path),
+        notes,
+        lines,
+        next: "".clone(),
+        extra,
+    }
+}

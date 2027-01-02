@@ -1,7 +1,10 @@
 #!/bin/sh
+# Refuses a push while a bones-first task is open or unfinished.
+# Copy to .git/hooks/pre-push and make it executable.
+# BONES_DIR names the folder of the binary, BONES_BIN the binary itself.
 DIR="${BONES_DIR:-$HOME/.agents/skills/bones-first/blood}"
-BONES="${BONES:-$DIR/bones}"
-if [ ! -x "$BONES" ] && [ -x "$DIR/bones.exe" ]; then BONES="$DIR/bones.exe"; fi
+BIN="${BONES_BIN:-$DIR/bones}"
+if [ ! -x "$BIN" ] && [ -x "$DIR/bones.exe" ]; then BIN="$DIR/bones.exe"; fi
 [ -f .bones/log.jsonl ] || exit 0
-[ -x "$BONES" ] || { echo "bones-first: Blood binary is missing: $BONES" >&2; exit 1; }
-exec "$BONES" gate
+[ -x "$BIN" ] || { echo "bones-first: the binary is missing: $BIN (build it in blood/)" >&2; exit 1; }
+exec "$BIN" gate

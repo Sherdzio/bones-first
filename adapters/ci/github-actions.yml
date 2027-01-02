@@ -1,3 +1,5 @@
+# Proves a finished task again on a clean machine. It only has something to check when the
+# project commits its .bones folder; without .bones/log.jsonl the job passes and says so.
 name: bones-first gate
 on: [pull_request]
 permissions:
@@ -12,7 +14,7 @@ jobs:
       - name: Install Blood
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          sh install.sh --version 0.0.30
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Build bones-first
         run: |
